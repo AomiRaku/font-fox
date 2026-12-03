@@ -100,6 +100,7 @@
 | `reconcile_disabled` | — | `{ extra, missing }`：隔离目录多出的文件、清单里丢失的文件 |
 | `adopt_disabled_files` | `paths` | 收编为禁用记录的数量 |
 | `drop_missing_disabled` | `ids` | 移除失效记录的数量 |
+| `remove_extra_disabled` | `paths` | 删除隔离目录中未登记文件的数量（仅限隔离目录内） |
 
 下载进度通过 Tauri 事件 `update-download` 推送 `{ downloaded, total, speedKbps }`。
 

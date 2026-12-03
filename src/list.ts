@@ -19,6 +19,8 @@ export class VirtualList {
   private prevTops = new Map<string, number>();
   /** 下一次渲染是否要补一段动画（只由展开/收起触发）。 */
   private animateNext = false;
+  /** 上一次渲染的列表总高度，用于末尾收起时的 ghost 高度。 */
+  private prevTotal = 0;
   /** 本次动画的方向：展开时新行从上方轻微下移，收起时下方内容滑上来。 */
   private animateDirection: "expand" | "collapse" = "expand";
 
@@ -44,6 +46,7 @@ export class VirtualList {
     this.animateNext = animate;
     this.animateDirection = direction;
     if (animate) {
+      this.prevTotal = this.total;
       // 记录上一份列表里每一行的位置：这样即使某行当时在可视区外，
       // 展开/收起后也能从「原来的位置」滑到新位置，而不是凭空淡入
       const prev = new Map<string, number>();
@@ -219,7 +222,7 @@ export class VirtualList {
     });
   }
 
-  /** 收起：被移除的行先留在原地淡出，避免瞬间消失。 */
+  /** 收起：被移除的行作为一个整体向上平移并淡出。 */
   private fadeOutRemoved(
     oldNodes: HTMLElement[],
     nextTops: Map<string, number>,
@@ -229,26 +232,36 @@ export class VirtualList {
 
     const ghost = document.createElement("div");
     ghost.className = "rows__ghost";
+    ghost.style.height = `${this.prevTotal}px`;
+    // 固定裁剪在字族标题行底部：整体上移时从标题下方消失，不会盖住标题。
+    const headerBottom = Math.min(
+      ...gone.map((node) => Number.parseFloat(node.style.top) || 0),
+    );
+    ghost.style.clipPath = `inset(${headerBottom}px 0 0 0)`;
+    const inner = document.createElement("div");
+    inner.className = "rows__ghost-inner";
+    inner.style.height = `${this.prevTotal}px`;
     for (const node of gone) {
       const copy = node.cloneNode(true) as HTMLElement;
       copy.classList.remove("row--selected");
-      ghost.appendChild(copy);
+      inner.appendChild(copy);
     }
+    ghost.appendChild(inner);
     this.viewport.appendChild(ghost);
-    // 与展开时同样的 8px 轻微位移：收起时整体向上让开
-    const anim = ghost.animate(
+    // 整块按一个行高上移，行距和整体高度保持不变，终点停在字族标题处。
+    const lift = Math.max(8, Number.parseFloat(gone[0].style.height) || 8);
+    const anim = inner.animate(
       [
         { opacity: 1, transform: "translateY(0)" },
-        { opacity: 0, transform: "translateY(-8px)" },
+        { opacity: 0, transform: `translateY(-${lift}px)` },
       ],
       {
         duration: 160,
-        easing: "cubic-bezier(.2,0,0,1)",
+        easing: "cubic-bezier(0.2, 0, 0, 1)",
         fill: "forwards",
       },
     );
-    const drop = (): void => ghost.remove();
-    anim.addEventListener("finish", drop);
-    window.setTimeout(drop, 400);
+    window.setTimeout(() => ghost.remove(), 400);
+    anim.addEventListener("finish", () => ghost.remove());
   }
 }

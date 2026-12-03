@@ -74,16 +74,64 @@ fn unique_target(file_name: &str) -> PathBuf {
     candidate
 }
 
-/// 同盘移动；跨盘时退回「复制 + 删除」。
+/// 同盘移动；跨盘时退回「复制 + 删除」。目标已存在时不覆盖，复制后删除失败会清掉副本。
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    if to.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(_) => {
-            std::fs::copy(from, to)?;
-            std::fs::remove_file(from)
+            if to.exists() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination already exists",
+                ));
+            }
+            if let Err(err) = std::fs::copy(from, to) {
+                let _ = std::fs::remove_file(to);
+                return Err(err);
+            }
+            if let Err(err) = std::fs::remove_file(from) {
+                let _ = std::fs::remove_file(to);
+                return Err(err);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 以删除权限试探文件是否可移动；不修改文件内容。
+fn ensure_file_available(path: &Path) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 0x0000_0007;
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    match std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(SHARE_ALL)
+        .open(path)
+    {
+        Ok(file) => {
+            drop(file);
+            Ok(())
+        }
+        Err(err) => {
+            let reason = match err.raw_os_error() {
+                Some(5) | Some(32) | Some(33) => "is in use or cannot be modified",
+                _ => "cannot be accessed",
+            };
+            Err(format!("“{name}” {reason}: {err}"))
         }
     }
 }
@@ -102,6 +150,10 @@ pub fn disable(entries: &[FontEntry]) -> Result<usize, String> {
         }
         if !PathBuf::from(&entry.path).is_file() {
             preflight.push(format!("Font file for “{}” does not exist", entry.family));
+            continue;
+        }
+        if let Err(err) = ensure_file_available(Path::new(&entry.path)) {
+            preflight.push(err);
         }
     }
     if !preflight.is_empty() {
@@ -171,6 +223,34 @@ pub fn enable(ids: &[String]) -> Result<usize, String> {
         ));
     }
 
+    let mut preflight: Vec<String> = Vec::new();
+    for id in ids {
+        let Some(record) = records.iter().find(|record| &record.id == id) else {
+            continue;
+        };
+        let quarantine = PathBuf::from(&record.quarantine_path);
+        if !quarantine.is_file() {
+            preflight.push(format!(
+                "Isolated font file for “{}” does not exist",
+                record.family
+            ));
+            continue;
+        }
+        if PathBuf::from(&record.source_path).exists() {
+            preflight.push(format!(
+                "Original font path for “{}” is already occupied",
+                record.family
+            ));
+            continue;
+        }
+        if let Err(err) = ensure_file_available(&quarantine) {
+            preflight.push(err);
+        }
+    }
+    if !preflight.is_empty() {
+        return Err(preflight.join("；"));
+    }
+
     let mut applied: Vec<DisabledRecord> = Vec::new();
     for id in ids {
         let Some(position) = records.iter().position(|record| &record.id == id) else {
@@ -221,6 +301,41 @@ pub fn quarantine_paths(ids: &[String]) -> std::collections::HashMap<String, Str
         .filter(|record| ids.iter().any(|id| id == &record.id))
         .map(|record| (record.id, record.quarantine_path))
         .collect()
+}
+
+/// 删除隔离目录中未登记的额外字体文件；只允许删除隔离目录内的普通文件。
+pub fn remove_extra(paths: &[String]) -> Result<usize, String> {
+    let dir = quarantine_dir();
+    let canonical_dir = dir
+        .canonicalize()
+        .map_err(|err| format!("Unable to resolve disabled directory: {err}"))?;
+    let mut removed = 0usize;
+    for raw in paths {
+        let canonical = match PathBuf::from(raw).canonicalize() {
+            Ok(path) => path,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("Unable to resolve disabled file: {err}")),
+        };
+        let is_manifest = canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("disabled.json"))
+            .unwrap_or(false);
+        if canonical.parent() != Some(canonical_dir.as_path()) || is_manifest {
+            return Err("Refusing to delete a file outside the disabled directory".to_string());
+        }
+        match std::fs::remove_file(&canonical) {
+            Ok(()) => removed += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "Failed to delete {}: {err}",
+                    canonical.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// 恢复全部隔离字体（切换模式前调用）。任何失败都会返回错误，由调用方决定是否继续。
@@ -448,4 +563,57 @@ pub fn drop_missing(ids: &[String]) -> usize {
     let removed = before - records.len();
     let _ = save(&records);
     removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn probes_unlocked_and_locked_files() {
+        let path = std::env::temp_dir().join(format!(
+            "fontfox-mode-lock-{}-{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, b"x").expect("write fixture");
+        assert!(ensure_file_available(&path).is_ok());
+
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("lock fixture");
+        assert!(ensure_file_available(&path).is_err());
+        drop(locked);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn move_file_does_not_overwrite_existing_target() {
+        let base = std::env::temp_dir().join(format!(
+            "fontfox-mode-move-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).expect("create fixture dir");
+        let source = base.join("source.ttf");
+        let target = base.join("target.ttf");
+        std::fs::write(&source, b"source").expect("write source");
+        std::fs::write(&target, b"target").expect("write target");
+
+        assert!(move_file(&source, &target).is_err());
+        assert_eq!(std::fs::read(&source).expect("read source"), b"source");
+        assert_eq!(std::fs::read(&target).expect("read target"), b"target");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

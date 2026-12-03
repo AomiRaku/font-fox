@@ -137,6 +137,9 @@ pub async fn set_fonts_hidden(
         return Err("Font not found.".to_string());
     }
 
+    // 释放预览 mmap，避免应用自身占用字体文件导致动态停用 / 启用误判为被外部程序锁定。
+    crate::preview::clear_caches();
+
     let dynamic = crate::settings::load().disable_mode == "dynamic";
     if dynamic {
         let ids_for_enable = ids.clone();
@@ -773,6 +776,14 @@ pub async fn drop_missing_disabled(ids: Vec<String>) -> usize {
     tauri::async_runtime::spawn_blocking(move || crate::mode::drop_missing(&ids))
         .await
         .unwrap_or(0)
+}
+
+/// 删除隔离目录中未登记的额外字体文件。
+#[tauri::command]
+pub async fn remove_extra_disabled(paths: Vec<String>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::mode::remove_extra(&paths))
+        .await
+        .map_err(|err| format!("Font file operation failed: {err}"))?
 }
 /// 详情面板需要的附加字段（列表接口不再携带）。
 #[derive(Debug, Clone, Serialize)]

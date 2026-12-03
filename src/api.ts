@@ -88,6 +88,10 @@ export const api = {
   /** 删除文件已丢失的禁用清单记录。 */
   dropMissingDisabled: (ids: string[]) => invoke<number>("drop_missing_disabled", { ids }),
 
+  /** 删除隔离目录中未登记的额外字体文件。 */
+  removeExtraDisabled: (paths: string[]) =>
+    invoke<number>("remove_extra_disabled", { paths }),
+
   /** 详情面板需要的附加字段（列表接口不再携带）。 */
   fontExtras: (ids: string[]) =>
     invoke<Array<{ id: string; families: string[]; version: string; copyright: string }>>(

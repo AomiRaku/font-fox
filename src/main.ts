@@ -1181,6 +1181,8 @@ function rebuild(): void {
       const total = members.reduce((sum, item) => sum + item.size, 0);
       // 只要还有一个样式是启用的，总控开关就保持开启
       const enabled = members.some((item) => !item.hidden);
+      const hidden = members.every((item) => item.hidden);
+      const missing = members.every((item) => !item.exists);
 
       const rowKey = `family:${key}`;
       familyMap.set(rowKey, [...members]);
@@ -1199,6 +1201,8 @@ function rebuild(): void {
           language: members[0].language || t("language.unknown"),
           totalSize: formatBytes(total),
           enabled,
+          hidden,
+          missing,
           // 整族都不可操作（受保护或文件缺失）时显示锁
           lockedLabel: members.some((item) => item.exists && !item.protected)
             ? undefined
@@ -1843,7 +1847,7 @@ function syncFamilySwitches(): void {
     const key = head.dataset.familyKey;
     const members = key ? familyMembersOfKey(key) : familyMembers(family);
     if (members.length === 0) continue;
-    const on = members.some((entry) => !entry.hidden);
+    const on = members.some((entry) => !effectiveHidden(entry));
     const sw = head.querySelector<HTMLButtonElement>(".switch");
     if (!sw) continue;
     sw.setAttribute("aria-checked", String(on));
@@ -1862,6 +1866,12 @@ let toggleSeq = 0;
 const toggleVersions = new Map<string, number>();
 /** 正在等待后台写入完成的字体 id：对应行的开关保持禁用，防止重复点击。 */
 const pendingToggleIds = new Set<string>();
+/** 后台写入完成前，开关先显示的预期状态；名称样式仍保持旧状态。 */
+const pendingHiddenStates = new Map<string, boolean>();
+
+function effectiveHidden(entry: FontEntry): boolean {
+  return pendingHiddenStates.get(entry.id) ?? entry.hidden;
+}
 
 /** 目标中是否有字体正在等待禁用 / 启用写入完成。 */
 function isTogglePending(entries: FontEntry[]): boolean {
@@ -1885,6 +1895,23 @@ function syncSwitchPending(): void {
         })();
     switchEl.disabled = pending;
     switchEl.classList.toggle("switch--pending", pending);
+    if (id) {
+      const entry = state.fonts.find((font) => font.id === id);
+      if (entry) {
+        switchEl.setAttribute("aria-checked", String(!effectiveHidden(entry)));
+      }
+    } else {
+      const key = node.dataset.familyKey;
+      const members = key
+        ? familyMembersOfKey(key)
+        : familyMembers(node.dataset.family ?? "");
+      if (members.length > 0) {
+        switchEl.setAttribute(
+          "aria-checked",
+          String(members.some((entry) => !effectiveHidden(entry))),
+        );
+      }
+    }
   }
 }
 
@@ -1893,7 +1920,6 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
   if (targets.length === 0) return;
   // 只要还有显示的，就整体隐藏；全隐藏时整体显示
   const nextHidden = targets.some((e) => !e.hidden);
-  const previousHidden = new Map(targets.map((entry) => [entry.id, entry.hidden]));
   // 后台写入通常只要几毫秒；保留一个最短禁用窗口，避免“看起来没禁用”而被连续点击
   const startedAt = performance.now();
   const minPendingMs = 800;
@@ -1901,12 +1927,15 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
   for (const target of targets) {
     toggleVersions.set(target.id, version);
     pendingToggleIds.add(target.id);
+    // 开关先切到目标状态；名称样式等写入完成后再生效。
+    pendingHiddenStates.set(target.id, nextHidden);
   }
   const superseded = (): boolean =>
     targets.some((target) => toggleVersions.get(target.id) !== version);
 
-  // 先本地生效：开关立即响应，不被 IPC 往返和 WM_FONTCHANGE 广播拖住
-  applyHiddenState(targets, nextHidden);
+  // 开关立即响应，名称和「已停用」归属保持旧状态，直到加载圈消失。
+  for (const target of targets) syncRowSwitch(target);
+  syncFamilySwitches();
   syncSwitchPending();
 
   inflightToggles += 1;
@@ -1922,7 +1951,6 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
       return;
     }
     if (report.errors.length > 0) {
-      restoreHiddenStates(previousHidden);
       outcome = "error";
       message = report.errors.join("；");
     } else {
@@ -1936,9 +1964,7 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
             : t("hidden.manyOff", { count: targets.length });
     }
   } catch (err) {
-    // 写入失败时把界面回滚到原状态；已被更新的点击覆盖则交给新请求处理
     if (!superseded()) {
-      restoreHiddenStates(previousHidden);
       outcome = "error";
       message = errorText(err);
     } else {
@@ -1950,9 +1976,17 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
       await new Promise((resolve) => window.setTimeout(resolve, remaining));
     }
     for (const target of targets) {
-      if (toggleVersions.get(target.id) === version) pendingToggleIds.delete(target.id);
+      if (toggleVersions.get(target.id) === version) {
+        pendingToggleIds.delete(target.id);
+        pendingHiddenStates.delete(target.id);
+      }
+    }
+    // 加载圈消失、名称状态生效、Toast 出现在同一轮更新里。
+    if (outcome === "ok" && !superseded()) {
+      applyHiddenState(targets, nextHidden);
     }
     syncSwitchPending();
+    syncFamilyRowState();
     renderDetailPane();
     inflightToggles -= 1;
   }
@@ -1962,15 +1996,6 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
 }
 
 /** 把隐藏状态落到模型并就地刷新界面（不重建整表，保留开关动画）。 */
-function restoreHiddenStates(previous: Map<string, boolean>): void {
-  for (const entry of state.fonts) {
-    const hidden = previous.get(entry.id);
-    if (hidden !== undefined) entry.hidden = hidden;
-  }
-  applyFilter();
-  renderAll();
-}
-
 function applyHiddenState(targets: FontEntry[], hidden: boolean): void {
   for (const entry of targets) entry.hidden = hidden;
 
@@ -1986,8 +2011,22 @@ function applyHiddenState(targets: FontEntry[], hidden: boolean): void {
   }
   for (const entry of targets) syncRowSwitch(entry);
   syncFamilySwitches();
+  syncFamilyRowState();
   renderDetailPane();
   updateStats();
+}
+
+/** 整族状态变化后，同步字族标题的停用 / 缺失样式。 */
+function syncFamilyRowState(): void {
+  for (const head of dom.rows.querySelectorAll<HTMLElement>(".row--family-head")) {
+    const family = head.dataset.family;
+    if (!family) continue;
+    const key = head.dataset.familyKey;
+    const members = key ? familyMembersOfKey(key) : familyMembers(family);
+    if (members.length === 0) continue;
+    head.classList.toggle("row--hidden", members.every((entry) => entry.hidden));
+    head.classList.toggle("row--missing", members.every((entry) => !entry.exists));
+  }
 }
 
 /** 原地刷新某一行的开关状态（不重建 DOM，保留过渡动画）。 */
@@ -1999,7 +2038,7 @@ function syncRowSwitch(entry: FontEntry): void {
   row.classList.toggle("row--hidden", entry.hidden);
   const sw = row.querySelector<HTMLButtonElement>(".switch");
   if (!sw) return;
-  const on = !entry.hidden;
+  const on = !effectiveHidden(entry);
   sw.setAttribute("aria-checked", String(on));
   sw.title = on
     ? entry.scope === "system"
@@ -3402,8 +3441,8 @@ function askAdoptDisabled(
   extra: Array<{ path: string; fileName: string; family: string; style: string }>,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const shell = buildModal({ title: t("reconcile.extraTitle") });
-    const { overlay, body, footer, close } = shell;
+    const shell = buildModal({ title: t("reconcile.extraTitle"), closable: false });
+    const { overlay, body, footer } = shell;
     body.appendChild(
       el("p", "modal__lead", t("reconcile.extraLead", { count: extra.length })),
     );
@@ -3421,6 +3460,12 @@ function askAdoptDisabled(
       dismissModal(overlay, onKey);
       resolve();
     };
+    const remove = el(
+      "button",
+      "btn btn--ghost-danger modal__footer-delete",
+      t("reconcile.deleteFile"),
+    ) as HTMLButtonElement;
+    remove.type = "button";
     const later = el("button", "btn btn--soft", t("reconcile.later")) as HTMLButtonElement;
     later.type = "button";
     later.addEventListener("click", () => {
@@ -3431,21 +3476,40 @@ function askAdoptDisabled(
     adopt.type = "button";
     adopt.addEventListener("click", () => {
       void (async () => {
+        setBusy(true);
         try {
           await api.adoptDisabledFiles(extra.map((file) => file.path));
           await refresh();
         } catch (err) {
           toast(errorText(err), true);
+          setBusy(false);
+          return;
         }
         dismissModal(overlay, onKey);
         resolve();
       })();
     });
-    footer.append(later, adopt);
-    close?.addEventListener("click", () => {
-      dismissModal(overlay, onKey);
-      resolve();
+    const setBusy = (busy: boolean): void => {
+      remove.disabled = busy;
+      later.disabled = busy;
+      adopt.disabled = busy;
+    };
+    remove.addEventListener("click", () => {
+      void (async () => {
+        setBusy(true);
+        try {
+          await api.removeExtraDisabled(extra.map((file) => file.path));
+          await refresh();
+        } catch (err) {
+          toast(errorText(err), true);
+          setBusy(false);
+          return;
+        }
+        dismissModal(overlay, onKey);
+        resolve();
+      })();
     });
+    footer.append(remove, later, adopt);
     document.addEventListener("keydown", onKey);
     presentModal(overlay);
   });
@@ -3455,7 +3519,7 @@ function askDropMissingDisabled(
   missing: Array<{ id: string; family: string; style: string }>,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const shell = buildModal({ title: t("reconcile.missingTitle") });
+    const shell = buildModal({ title: t("reconcile.missingTitle"), closable: false });
     const { overlay, body, footer } = shell;
     body.appendChild(
       el("p", "modal__lead", t("reconcile.missingLead", { count: missing.length })),
@@ -3482,21 +3546,30 @@ function askDropMissingDisabled(
       dismissModal(overlay, onKey);
       resolve();
     });
-    const drop = el("button", "btn btn--ghost-danger", t("reconcile.drop")) as HTMLButtonElement;
+    const drop = el(
+      "button",
+      "btn btn--ghost-danger modal__footer-delete",
+      t("reconcile.drop"),
+    ) as HTMLButtonElement;
     drop.type = "button";
     drop.addEventListener("click", () => {
       void (async () => {
+        drop.disabled = true;
+        later.disabled = true;
         try {
           await api.dropMissingDisabled(missing.map((record) => record.id));
           await refresh();
         } catch (err) {
           toast(errorText(err), true);
+          drop.disabled = false;
+          later.disabled = false;
+          return;
         }
         dismissModal(overlay, onKey);
         resolve();
       })();
     });
-    footer.append(later, drop);
+    footer.append(drop, later);
     document.addEventListener("keydown", onKey);
     presentModal(overlay);
   });

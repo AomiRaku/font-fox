@@ -181,7 +181,7 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
   动态模式下隔离字体启动时会重新解析字体文件，恢复可变字体轴、语言、格式等元信息，停用后仍可预览和调节。改动隔离目录会触发启动对账弹窗（补充未登记文件 / 清理失效记录）。
 - 动态安装卸载模式只处理用户作用域字体：系统作用域字体需要提权改动 `C:\Windows\Fonts` 与 `HKLM`，
   切换模式时会自动沿用 Inactive Fonts（隐藏）；在日常开关里也会拒绝并提示。
-- 动态模式禁用正在被应用加载的字体时，移动文件会失败并提示；关闭占用字体的程序后重试即可。删除隔离中的字体时使用 `disabled.json` 里的真实路径，删除前会先释放预览 mmap。
+- 动态模式停用 / 启用前先释放预览 mmap，并以独占读方式检查文件是否被其他程序占用；发现占用或原路径已有文件时直接中止，不移动文件。同盘移动；跨盘退回「复制 + 删除」，复制失败或删除失败都会清理目标副本，避免隔离目录留下重复文件。删除隔离中的字体时使用 `disabled.json` 里的真实路径，删除前会先释放预览 mmap。
 - 语言包是 exe 同级的 `lang/<id>.ini`：`predev` / `prebuild` 由 `tools/copy-lang.mjs` 复制，
   `build.rs` 在编译期再兜底一次，打包时按 `bundle.resources` 映射进安装目录。复制时目标目录里
   存在、但 `langBuild` 已没有的 `.ini` 会被删除。改文案编辑 `langBuild/zh-cn.ini`，重新构建后会复制到 exe 同级 `lang/`。
@@ -217,8 +217,8 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
 
 ## 版本号
 
-- 对外版本使用 `major.minor`，不补前导零：当前 **1104.0**，后续例如 `1021.0`、`1220.0`、`2200.13`。
-- 内部需要 semver 的工具（Cargo / Tauri / NSIS）使用 `major.minor.0`，例如 `1104.0.0`；`about` 与 `app_info` 对外显示 `major.minor`。
+- 对外版本使用 `major.minor`，不补前导零：当前 **1137.0**，后续例如 `1021.0`、`1220.0`、`2200.13`。
+- 内部需要 semver 的工具（Cargo / Tauri / NSIS）使用 `major.minor.0`，例如 `1137.0.0`；`about` 与 `app_info` 对外显示 `major.minor`。
 - 发版时同步：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（fontfox 条目）、`src-tauri/tauri.conf.json`。
 
 ## 许可证

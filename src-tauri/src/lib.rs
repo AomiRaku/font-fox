@@ -91,6 +91,7 @@ pub fn run() {
             commands::restart_app,
             commands::adopt_disabled_files,
             commands::drop_missing_disabled,
+            commands::remove_extra_disabled,
         ])
         .run(tauri::generate_context!())
         .expect("FontFox failed to start");

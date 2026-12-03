@@ -538,13 +538,13 @@ button {
 }
 
 .input:focus {
-  background-color: var(--control-bg);
+  background-color: var(--control-bg-active);
   background-size: 100% 3px;
 }
 
 .input--preview {
-  flex: 0 1 200px;
-  width: 200px;
+  flex: 0 1 180px;
+  width: 180px;
   min-width: 120px;
   padding-right: 26px;
 }
@@ -778,6 +778,19 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
   inset: 0 0 auto 0;
 }
 
+/* 收起字族时被移除行的淡出副本：从原位置向上平移并渐隐。 */
+.rows__ghost {
+  position: absolute;
+  inset: 0 0 auto 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.rows__ghost-inner {
+  position: absolute;
+  inset: 0 0 auto 0;
+}
+
 /* 行 */
 
 .row {
@@ -965,9 +978,13 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
 }
 
 .row--missing .cell--name {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--danger) 68%, transparent);
+}
+
+.row--hidden .cell--name .name,
+.row--missing .cell--name .name {
   text-decoration: line-through;
-  text-decoration-color: var(--danger-line);
+  text-decoration-color: color-mix(in srgb, var(--ink) 55%, transparent);
 }
 
 .name {
@@ -2250,6 +2267,11 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
   justify-content: flex-end;
   gap: var(--sp-2);
   padding: 20px var(--sp-5);
+}
+
+/* 对账弹窗的左侧破坏性操作，与右侧确认按钮分开 */
+.modal__footer-delete {
+  margin-right: auto;
 }
 
 /* 关于弹窗的许可页：两边固定高度，切 tab 不跳动 */

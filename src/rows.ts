@@ -375,6 +375,10 @@ export interface FamilyRowOptions {
   totalSize: string;
   /** 总控开关：全部启用为 on。 */
   enabled: boolean;
+  /** 整族都已停用：字族标题跟随普通行变灰。 */
+  hidden?: boolean;
+  /** 整族文件都已缺失：字族标题改用缺失样式。 */
+  missing?: boolean;
   /** 整族都不可操作时传入提示文案，显示锁而不是开关。 */
   lockedLabel?: string;
   /** 参与列表 A/B 交替底色。 */
@@ -417,6 +421,8 @@ export function buildFamilyRow(
       classes.push(options.preview ? "row--preview" : "row--compact");
       if (options.alternate) classes.push("row--alt");
       if (options.expanded) classes.push("row--expanded");
+      if (options.hidden) classes.push("row--hidden");
+      if (options.missing) classes.push("row--missing");
       if (meta === "expand") classes.push("row--meta-out");
       if (meta === "collapse") classes.push("row--meta-in");
       if (options.isSelected?.()) classes.push("row--selected");
