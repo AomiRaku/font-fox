@@ -179,20 +179,20 @@ export class VirtualList {
     // 尊重系统的「减少动态效果」设置
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const moved: Array<{ node: HTMLElement; delta: number }> = [];
+    const fresh: HTMLElement[] = [];
     for (const node of nodes) {
       const key = node.dataset.key ?? "";
       const before = prevTops.get(key);
       const after = nextTops.get(key) ?? 0;
       if (before === undefined) {
-        // 展开时新内容从上方轻微下移到位；收起时不加位移，否则下方内容会像从上往下滑出来
-        const frames =
-          direction === "expand"
-            ? [
-                { opacity: 0, transform: "translateY(-8px)" },
-                { opacity: 1, transform: "translateY(0)" },
-              ]
-            : [{ opacity: 0 }, { opacity: 1 }];
-        node.animate(frames, { duration: 160, easing: "cubic-bezier(.2,0,0,1)" });
+        if (direction === "expand") {
+          fresh.push(node);
+        } else {
+          node.animate(
+            [{ opacity: 0 }, { opacity: 1 }],
+            { duration: 160, easing: "cubic-bezier(.2,0,0,1)" },
+          );
+        }
         continue;
       }
       const raw = before - after;
@@ -202,6 +202,7 @@ export class VirtualList {
       const delta = Math.max(-limit, Math.min(limit, raw));
       moved.push({ node, delta });
     }
+    if (fresh.length > 0) this.animateExpandFresh(fresh);
     if (moved.length === 0) return;
     // 先摆到旧位置，再统一过渡到新位置
     for (const { node, delta } of moved) {
@@ -220,6 +221,48 @@ export class VirtualList {
         }
       }, longest);
     });
+  }
+
+  /** 展开：新行以收起动画的反向方式，从字族标题下方整体滑出并淡入。 */
+  private animateExpandFresh(nodes: HTMLElement[]): void {
+    const ghost = document.createElement("div");
+    ghost.className = "rows__ghost";
+    ghost.style.height = `${this.total}px`;
+    const firstTop = Math.min(
+      ...nodes.map((node) => Number.parseFloat(node.style.top) || 0),
+    );
+    // 固定裁剪在字族标题行底部，展开时不会从标题上方向上冒。
+    ghost.style.clipPath = `inset(${firstTop}px 0 0 0)`;
+    const inner = document.createElement("div");
+    inner.className = "rows__ghost-inner";
+    inner.style.height = `${this.total}px`;
+    for (const node of nodes) {
+      const copy = node.cloneNode(true) as HTMLElement;
+      node.style.visibility = "hidden";
+      copy.style.visibility = "";
+      copy.classList.remove("row--selected");
+      inner.appendChild(copy);
+    }
+    ghost.appendChild(inner);
+    this.viewport.appendChild(ghost);
+    const lift = Math.max(8, Number.parseFloat(nodes[0].style.height) || 8);
+    const anim = inner.animate(
+      [
+        { opacity: 0, transform: `translateY(-${lift}px)` },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      {
+        duration: 160,
+        easing: "cubic-bezier(0.2, 0, 0, 1)",
+        fill: "forwards",
+      },
+    );
+    const finish = (): void => {
+      ghost.remove();
+      for (const node of nodes) node.style.visibility = "";
+    };
+    anim.addEventListener("finish", finish);
+    window.setTimeout(finish, 400);
   }
 
   /** 收起：被移除的行作为一个整体向上平移并淡出。 */
