@@ -3162,13 +3162,14 @@ function openSettings(): void {
   const devSwitch = el("button", "switch") as HTMLButtonElement;
   devSwitch.type = "button";
   devSwitch.setAttribute("role", "switch");
-  devSwitch.setAttribute("aria-checked", String(devToolsEnabled));
+  devSwitch.setAttribute("aria-checked", String(state.settings.devTools));
   devSwitch.setAttribute("aria-label", t("settings.devtools"));
   devSwitch.title = t("settings.devtools");
   devSwitch.appendChild(el("span", "switch__knob"));
   devSwitch.addEventListener("click", () => {
-    devToolsEnabled = !devToolsEnabled;
-    devSwitch.setAttribute("aria-checked", String(devToolsEnabled));
+    state.settings.devTools = !state.settings.devTools;
+    devSwitch.setAttribute("aria-checked", String(state.settings.devTools));
+    scheduleSave();
   });
   advancedInner.appendChild(
     row(t("settings.devtools"), devSwitch, t("settings.devtoolsHint")),
@@ -3607,9 +3608,6 @@ function onListScroll(): void {
   updateGroupPin();
 }
 
-/** 开发者工具开关：只在当前会话有效，退出应用后回到关闭。 */
-let devToolsEnabled = false;
-
 function openDevTools(): void {
   void api.openDevTools().catch((err) => toast(errorText(err), true));
 }
@@ -3679,14 +3677,14 @@ function bindShellBehavior(): void {
     // 开发者工具开关：允许 F5 / Ctrl+R 重载，F12 / F15 打开 DevTools
     if (event.key === "F12" || event.key === "F15") {
       event.preventDefault();
-      if (devToolsEnabled) openDevTools();
+      if (state.settings.devTools) openDevTools();
       return;
     }
     if (event.key === "F7") {
       event.preventDefault();
       return;
     }
-    if (devToolsEnabled && (event.key === "F5" || (mod && key === "r"))) return;
+    if (state.settings.devTools && (event.key === "F5" || (mod && key === "r"))) return;
     // 刷新：开发期保留，方便看改动
     if (!devMode && ((mod && key === "r") || event.key === "F5")) {
       event.preventDefault();
@@ -4164,8 +4162,26 @@ function startRename(collection: Collection, item: HTMLElement): void {
   input.addEventListener("blur", () => commit(true));
 }
 
-/** 删除字体单的确认框。 */
+/** 删除字体单并同步侧栏 / 当前视图。 */
+function deleteCollection(collection: Collection): void {
+  state.library.collections = state.library.collections.filter(
+    (c) => c.id !== collection.id,
+  );
+  scheduleLibrarySave();
+  if (state.view.kind === "collection" && state.view.id === collection.id) {
+    switchView({ kind: "all" });
+  } else {
+    renderSidebar();
+  }
+  toast(t("deleteCollection.done", { name: collection.name }));
+}
+
+/** 删除字体单的确认框；空字体单直接删除。 */
 function confirmDeleteCollection(collection: Collection): void {
+  if (collection.fonts.length === 0) {
+    deleteCollection(collection);
+    return;
+  }
   const shell = buildModal({ title: t("deleteCollection.title"), closable: false });
   const { overlay, body, footer } = shell;
 
@@ -4191,14 +4207,7 @@ function confirmDeleteCollection(collection: Collection): void {
   cancel.addEventListener("click", dismiss);
   remove.addEventListener("click", () => {
     dismiss();
-    state.library.collections = state.library.collections.filter((c) => c.id !== collection.id);
-    scheduleLibrarySave();
-    if (state.view.kind === "collection" && state.view.id === collection.id) {
-      switchView({ kind: "all" });
-    } else {
-      renderSidebar();
-    }
-    toast(t("deleteCollection.done", { name: collection.name }));
+    deleteCollection(collection);
   });
   document.addEventListener("keydown", onKey);
 

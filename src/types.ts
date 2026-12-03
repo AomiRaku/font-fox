@@ -136,6 +136,8 @@ export interface Settings {
   detailOpen: boolean;
   /** 选中 / 取消选择时是否自动展开 / 收起详情面板。 */
   autoDetail: boolean;
+  /** 是否持久启用开发者工具快捷键。 */
+  devTools: boolean;
   /** 字体列表行是否显示悬停底色。 */
   rowHover: boolean;
   /** Mica 模式：关闭 / 仅侧栏 / 整个界面。 */
@@ -201,6 +203,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ignoredUpdateVersion: "",
   detailOpen: true,
   autoDetail: false,
+  devTools: false,
   rowHover: false,
   micaMode: "sidebar",
   disableMode: "dynamic",

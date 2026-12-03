@@ -210,6 +210,9 @@ pub struct Settings {
     /// 选中 / 取消选择时是否自动展开 / 收起详情面板。
     #[serde(default)]
     pub auto_detail: bool,
+    /// 是否持久启用开发者工具快捷键。
+    #[serde(default)]
+    pub dev_tools: bool,
     /// 字体列表行是否显示悬停底色。
     #[serde(default)]
     pub row_hover: bool,
@@ -254,6 +257,7 @@ impl Default for Settings {
             ignored_update_version: String::new(),
             detail_open: true,
             auto_detail: false,
+            dev_tools: false,
             row_hover: false,
             mica_mode: default_mica_mode(),
         }
