@@ -139,9 +139,21 @@ pub struct FontListPayload {
 /// 隐藏 / 显示操作的结果。
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HiddenPath {
+    pub id: String,
+    pub path: String,
+    pub file_name: String,
+    pub exists: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HiddenReport {
     pub changed: usize,
     pub errors: Vec<String>,
+    /// 动态模式下字体文件移动后的新路径。
+    pub paths: Vec<HiddenPath>,
 }
 
 /// 单条删除结果。

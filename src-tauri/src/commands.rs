@@ -17,7 +17,8 @@ use crate::enumerate;
 use crate::inactive;
 use crate::library;
 use crate::model::{
-    DeleteReport, FontEntry, FontListPayload, HiddenReport, PendingDelete, Scope, Settings,
+    DeleteReport, FontEntry, FontListPayload, HiddenPath, HiddenReport, PendingDelete, Scope,
+    Settings,
 };
 use crate::registry;
 use crate::settings as settings_store;
@@ -58,6 +59,19 @@ impl AppState {
             }
         }
     }
+
+    fn set_paths(&self, paths: &[HiddenPath]) {
+        if let Ok(mut cache) = self.fonts.lock() {
+            for entry in cache.iter_mut() {
+                if let Some(change) = paths.iter().find(|change| change.id == entry.id) {
+                    entry.path = change.path.clone();
+                    entry.file_name = change.file_name.clone();
+                    entry.exists = change.exists;
+                    entry.size = change.size;
+                }
+            }
+        }
+    }
 }
 
 fn merge(into: &mut DeleteReport, from: DeleteReport) {
@@ -67,6 +81,20 @@ fn merge(into: &mut DeleteReport, from: DeleteReport) {
     into.elevation_required |= from.elevation_required;
     into.cancelled |= from.cancelled;
     into.errors.extend(from.errors);
+}
+
+fn hidden_path(id: String, path: String) -> HiddenPath {
+    let file = std::path::PathBuf::from(&path);
+    HiddenPath {
+        id,
+        file_name: file
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        exists: file.is_file(),
+        size: std::fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0),
+        path,
+    }
 }
 
 #[derive(Serialize)]
@@ -144,6 +172,11 @@ pub async fn set_fonts_hidden(
     if dynamic {
         let ids_for_enable = ids.clone();
         let entries_for_disable = entries.clone();
+        let before_records = if hidden {
+            None
+        } else {
+            Some(crate::mode::records())
+        };
         let result = tauri::async_runtime::spawn_blocking(move || {
             let _guard = HIDDEN_LOCK
                 .lock()
@@ -161,6 +194,29 @@ pub async fn set_fonts_hidden(
         match result {
             Ok(count) => {
                 report.changed = count;
+                let after_records = if hidden {
+                    crate::mode::records()
+                } else {
+                    Vec::new()
+                };
+                report.paths = ids
+                    .iter()
+                    .filter_map(|id| {
+                        let path = if hidden {
+                            after_records
+                                .iter()
+                                .find(|record| &record.id == id)
+                                .map(|record| record.quarantine_path.clone())
+                        } else {
+                            before_records
+                                .as_ref()
+                                .and_then(|records| records.iter().find(|record| &record.id == id))
+                                .map(|record| record.source_path.clone())
+                        }?;
+                        Some(hidden_path(id.clone(), path))
+                    })
+                    .collect();
+                state.set_paths(&report.paths);
                 state.set_hidden_flags(&ids, hidden);
                 std::thread::spawn(crate::fontchange::broadcast);
             }

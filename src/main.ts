@@ -1134,12 +1134,19 @@ function rebuild(): void {
   const ordered: FontEntry[] = [];
   const meta: RowMeta[] = [];
   const familyMap = new Map<string, FontEntry[]>();
+  // 判断字体所属字族是否本来就有多个样式；即使当前视图只剩一个样式，也要显示样式名。
+  const familyStyleCounts = new Map<string, number>();
+  for (const font of state.fonts) {
+    const familyKey = font.family.trim().toLowerCase() || font.family;
+    familyStyleCounts.set(familyKey, (familyStyleCounts.get(familyKey) ?? 0) + 1);
+  }
 
   /** 一个字族内的字体行（展开时才有）。 */
   const pushFamily = (
     entries: FontEntry[],
     scopeKey: string,
     alternateBase: number,
+    showStyle = false,
   ): void => {
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
@@ -1153,6 +1160,7 @@ function rebuild(): void {
           entries.length > 1,
           i === 0,
           i === entries.length - 1,
+          showStyle || entries.length > 1,
         ),
       );
       meta.push({
@@ -1173,7 +1181,12 @@ function rebuild(): void {
       const expanded = state.expandedFamilies.has(key);
       // 只有一个样式的「字族」直接按普通字体行显示，不做可折叠标题
       if (members.length === 1) {
-        pushFamily(members, scopeKey, alternate);
+        pushFamily(
+          members,
+          scopeKey,
+          alternate,
+          (familyStyleCounts.get(family) ?? 1) > 1,
+        );
         alternate += 1;
         continue;
       }
@@ -1226,7 +1239,7 @@ function rebuild(): void {
 
       alternate += 1; // 标题行本身也占一格
       if (!expanded) continue;
-      pushFamily(members, scopeKey, alternate);
+      pushFamily(members, scopeKey, alternate, true);
       alternate += members.length;
     }
   };
@@ -1946,6 +1959,14 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
       targets.map((e) => e.id),
       nextHidden,
     );
+    for (const change of report.paths ?? []) {
+      const entry = state.fonts.find((font) => font.id === change.id);
+      if (!entry) continue;
+      entry.path = change.path;
+      entry.fileName = change.fileName;
+      entry.exists = change.exists;
+      entry.size = change.size;
+    }
     if (superseded()) {
       outcome = "ignore";
       return;
@@ -4271,6 +4292,15 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
   const allHidden = entries.every((entry) => entry.hidden);
   const togglable = entries.filter((entry) => entry.exists && !entry.protected);
   const allFavorite = entries.every((entry) => isFavorite(entry.id));
+  const addToCollection = (): MenuItem => ({
+    label: t("ctx.addToCollection"),
+    disabled: state.library.collections.length === 0,
+    children: state.library.collections.map((collection) => ({
+      label: collection.name,
+      disabled: entries.every((entry) => collection.fonts.includes(entry.id)),
+      run: () => addEntriesToCollection(entries, collection),
+    })),
+  });
   const items: MenuItem[] = [
     {
       label: t("ctx.view"),
@@ -4294,21 +4324,17 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
       label: allFavorite ? t("ctx.unfavorite") : t("ctx.favorite"),
       run: () => toggleFavorites(entries),
     });
-    items.push({
-      label: t("ctx.addToCollection"),
-      disabled: state.library.collections.length === 0,
-      children: state.library.collections.map((collection) => ({
-        label: collection.name,
-        disabled: entries.every((entry) => collection.fonts.includes(entry.id)),
-        run: () => addEntriesToCollection(entries, collection),
-      })),
-    });
+    items.push(addToCollection());
   } else if (state.view.kind === "favorites") {
     items.push({
       label: t("ctx.unfavorite"),
       run: () => toggleFavorites(entries),
     });
+    items.push(addToCollection());
+  } else if (state.view.kind === "hidden") {
+    items.push(addToCollection());
   } else if (state.view.kind === "collection") {
+    items.push(addToCollection());
     items.push({
       label: t("ctx.removeFromCollection"),
       run: () => removeEntriesFromCollection(entries),

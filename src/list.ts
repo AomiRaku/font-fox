@@ -23,6 +23,23 @@ export class VirtualList {
   private prevTotal = 0;
   /** 本次动画的方向：展开时新行从上方轻微下移，收起时下方内容滑上来。 */
   private animateDirection: "expand" | "collapse" = "expand";
+  /** 最近一次指针位置：重建 DOM 后用它恢复 hover，避免点击展开/收起时闪一下。 */
+  private pointerX = 0;
+  private pointerY = 0;
+  private pointerKnown = false;
+  private readonly onPointerMove = (event: PointerEvent): void => {
+    this.pointerX = event.clientX;
+    this.pointerY = event.clientY;
+    this.pointerKnown = true;
+    this.clearRetainedHover();
+  };
+  private readonly clearRetainedHover = (): void => {
+    for (const node of this.viewport.querySelectorAll(
+      ".row--hover-retained, .family__expand--hover-retained",
+    )) {
+      node.classList.remove("row--hover-retained", "family__expand--hover-retained");
+    }
+  };
 
   /** 上下各多渲染的行数（紧凑 38px ≈ 228px，预览 76px ≈ 456px）。 */
   private static readonly OVERSCAN_ROWS = 2;
@@ -35,6 +52,8 @@ export class VirtualList {
     this.viewport.addEventListener("scroll", () => this.schedule(), {
       passive: true,
     });
+    window.addEventListener("pointermove", this.onPointerMove, { passive: true });
+    window.addEventListener("blur", this.clearRetainedHover);
     new ResizeObserver(() => this.schedule(true)).observe(this.viewport);
   }
 
@@ -166,6 +185,24 @@ export class VirtualList {
       this.prevTops = new Map();
     } else {
       this.prevTops = nextTops;
+    }
+    this.restoreHover();
+  }
+
+  /** 重建 DOM 后恢复指针所在行 / 字族标签的 hover，避免点击切换时丢一帧。 */
+  private restoreHover(): void {
+    this.clearRetainedHover();
+    if (!this.pointerKnown || !this.container.classList.contains("rows--hover")) {
+      return;
+    }
+    const target = document.elementFromPoint(this.pointerX, this.pointerY) as HTMLElement | null;
+    if (!target || !this.viewport.contains(target)) return;
+    const row = target.closest<HTMLElement>(".row");
+    if (!row || !this.viewport.contains(row)) return;
+    row.classList.add("row--hover-retained");
+    const chip = target.closest<HTMLElement>(".family__expand");
+    if (chip && row.contains(chip)) {
+      chip.classList.add("family__expand--hover-retained");
     }
   }
 

@@ -828,6 +828,11 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
   box-shadow: inset 0 0 0 999px var(--row-hover);
 }
 
+/* 重建 DOM 后、下一次指针移动前保持 hover，避免展开/收起时闪一帧 */
+.row.row--hover-retained:not(.row--selected) {
+  box-shadow: inset 0 0 0 999px var(--row-hover);
+}
+
 .rows:not(.rows--hover) .row:hover {
   box-shadow: none;
 }
@@ -1848,13 +1853,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
 }
 
 
-/* 受保护字体：停用按钮位置上的说明文字 */
-.detail__note {
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-
-/* 整族受保护时，锁图标与上下内边距取齐 */
+/* 整族 / 单个受保护字体：锁图标与上下内边距取齐 */
 .detail__lock {
   padding-left: var(--sp-2);
 }
@@ -3111,6 +3110,11 @@ html[data-detail="closed"] .pane--detail {
 }
 
 .family__expand:hover {
+  background: var(--row-selected);
+  color: var(--ink);
+}
+
+.family__expand--hover-retained {
   background: var(--row-selected);
   color: var(--ink);
 }

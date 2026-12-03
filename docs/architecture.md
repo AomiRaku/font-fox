@@ -68,7 +68,7 @@
 | `list_fonts` | — | `{ fonts, lockedFiles }`（详情字段 `families/version/copyright` 置空，按需取） |
 | `font_extras` | `ids` | `[{ id, families, version, copyright }]` |
 | `render_preview` | `path, text, size, color, dpr, maxWidth?, weight?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS` |
-| `set_fonts_hidden` | `ids, hidden` | `{ changed, errors }` |
+| `set_fonts_hidden` | `ids, hidden` | `{ changed, errors, paths }`：动态模式下返回字体移动后的新路径 |
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
 | `export_fonts` | `paths` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |

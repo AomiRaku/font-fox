@@ -44,6 +44,19 @@ export interface DetailContext {
 }
 
 /** 详情面板的操作按钮：图标 + 文案。 */
+/** 受保护字体在操作区显示的锁，和字族详情共用同一尺寸与提示。 */
+function protectedLock(entry: FontEntry): HTMLElement {
+  const lock = el("span", "cell__lock detail__lock");
+  const lockSvg = icon("lock", "lock");
+  const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+  title.textContent = t("switch.protectedTitle", {
+    protection: protectionLabel(entry.protection) || t("detail.protected"),
+  });
+  lockSvg.appendChild(title);
+  lock.appendChild(lockSvg);
+  return lock;
+}
+
 function actionButton(
   iconName: Parameters<typeof icon>[0],
   label: string,
@@ -666,8 +679,8 @@ export function renderDetail(
     toggle.addEventListener("click", () => handlers.toggleHidden([entry]));
     actions.appendChild(toggle);
   } else {
-    // 受保护字体：原「停用」按钮的位置改成一句说明
-    actions.appendChild(el("span", "detail__note", t("detail.protectedNote")));
+    // 受保护字体：与字族详情一致，在停用按钮位置显示锁。
+    actions.appendChild(protectedLock(entry));
   }
 
   const menuItems: MenuItem[] = [];
@@ -803,15 +816,7 @@ export function renderFamilyDetail(
     actions.appendChild(toggle);
   } else if (entries.some((entry) => entry.protected)) {
     // 整族都受保护：锁
-    const lock = el("span", "cell__lock detail__lock");
-    const lockSvg = icon("lock", "lock");
-    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = t("switch.protectedTitle", {
-      protection: protectionLabel(entries[0].protection) || t("detail.protected"),
-    });
-    lockSvg.appendChild(title);
-    lock.appendChild(lockSvg);
-    actions.appendChild(lock);
+    actions.appendChild(protectedLock(entries[0]));
   }
 
   const removable = entries.filter((entry) => entry.exists && !entry.protected);

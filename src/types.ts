@@ -86,9 +86,18 @@ export interface FontListPayload {
   lockedFiles: string[];
 }
 
+export interface HiddenPath {
+  id: string;
+  path: string;
+  fileName: string;
+  exists: boolean;
+  size: number;
+}
+
 export interface HiddenReport {
   changed: number;
   errors: string[];
+  paths: HiddenPath[];
 }
 
 export interface DeleteItem {

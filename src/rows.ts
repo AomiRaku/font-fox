@@ -162,6 +162,7 @@ export function buildCompactRow(
   familySpan = false,
   familyStart = false,
   familyEnd = false,
+  showStyle = familySpan,
 ): HTMLElement {
   const row = el("div", "row row--compact");
   row.dataset.id = entry.id;
@@ -171,7 +172,7 @@ export function buildCompactRow(
   // 名称与样式同一行：样式紧跟在家族名后面，不加粗
   const nameCell = el("div", "cell cell--name");
   nameCell.appendChild(el("span", "name", entry.family));
-  const style = styleLabel(entry);
+  const style = showStyle || entry.variable ? styleLabel(entry) : "";
   if (style) nameCell.appendChild(el("span", "name__style", style));
   row.appendChild(nameCell);
 
@@ -196,6 +197,7 @@ export function buildPreviewRow(
   familySpan = false,
   familyStart = false,
   familyEnd = false,
+  showStyle = familySpan,
 ): HTMLElement {
   const row = el("div", "row row--preview");
   row.dataset.id = entry.id;
@@ -206,7 +208,7 @@ export function buildPreviewRow(
 
   const title = el("div", "row__title");
   title.appendChild(el("span", "row__family", entry.family));
-  const style = styleLabel(entry);
+  const style = showStyle || entry.variable ? styleLabel(entry) : "";
   if (style) title.appendChild(el("span", "row__style", style));
   meta.appendChild(title);
   row.appendChild(meta);
@@ -297,14 +299,15 @@ export function buildFontVirtualRow(
   familySpan = false,
   familyStart = false,
   familyEnd = false,
+  showStyle = familySpan,
 ): VirtualRow {
   return {
     key: entry.id,
     height: viewMode === "preview" ? PREVIEW_ROW_H : ROW_H,
     render: () =>
       viewMode === "preview"
-        ? buildPreviewRow(entry, ctx, alternate, familySpan, familyStart, familyEnd)
-        : buildCompactRow(entry, ctx, alternate, familySpan, familyStart, familyEnd),
+        ? buildPreviewRow(entry, ctx, alternate, familySpan, familyStart, familyEnd, showStyle)
+        : buildCompactRow(entry, ctx, alternate, familySpan, familyStart, familyEnd, showStyle),
   };
 }
 
