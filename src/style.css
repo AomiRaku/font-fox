@@ -269,19 +269,21 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  /* 桌面应用：界面文字默认不可拖动选中，只对正文类内容开放 */
+  /* 桌面应用：界面默认箭头光标且文字不可拖动选中，只对输入控件与正文类内容开放 */
+  cursor: default;
   user-select: none;
   -webkit-user-select: none;
 }
 
 input,
 textarea,
-select,
 [contenteditable="true"],
 .kv__v,
-.modal__pre {
+.modal__pre,
+.update__notes {
   user-select: text;
   -webkit-user-select: text;
+  cursor: text;
 }
 
 button,
@@ -294,6 +296,10 @@ select {
 
 button {
   cursor: default;
+}
+
+a {
+  cursor: pointer;
 }
 
 /* 键盘焦点不画外轮廓：蓝框贴着控件边缘时视觉上很突兀（输入框仍有自身的下划线反馈） */
@@ -3504,8 +3510,6 @@ html[data-theme="dark"] .about__wordmark--dark {
 
 .update__notes {
   white-space: pre-line;
-  user-select: text;
-  -webkit-user-select: text;
   color: var(--ink-soft);
   font-size: var(--fs-sm);
   line-height: 1.65;

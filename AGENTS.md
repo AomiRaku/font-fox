@@ -17,7 +17,7 @@
 - 所有系统操作走 IPC（`src-tauri/src/commands.rs`），前端不直接访问注册表或文件系统。
 - 文案一律经 `t("section.key")`；语言包源目录为 `langBuild/`，`zh-cn.ini` 是基准包；**没有内置回退**，缺失键会显示键名。
 - CSS 只用 `docs/ui-spec.md` 里的令牌（`--sp-*`、`--fs-*`、`--control-h`、`--row-h` 等），不写野值。
-- 光标约定：列表行、分组带、菜单项、侧栏条目用箭头；按钮、开关、输入框清空叉、「N 个样式」标签用手型。
+- 光标约定（Apple HIG）：界面默认与所有非文本控件（按钮、开关、滑块、输入框清空叉、分段控件、列表行、分组带、菜单项、侧栏条目、字族标签等）用箭头（`cursor: default`）；输入框与可选中正文用文本光标（`cursor: text`）；只有链接（`a`、`.link`、`.about__link`、`.update__link`）用手型（`cursor: pointer`）。
 
 ### 注释
 
