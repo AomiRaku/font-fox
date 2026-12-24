@@ -8,12 +8,14 @@
 import add from "@siemens/ix-icons/svg/add.svg?raw";
 import chevronDown from "@siemens/ix-icons/svg/chevron-down.svg?raw";
 import configuration from "@siemens/ix-icons/svg/configuration.svg?raw";
+import documentIcon from "@siemens/ix-icons/svg/document.svg?raw";
 import documentBulk from "./assets/icons/document-bulk-filled.svg?raw";
 import reset from "@siemens/ix-icons/svg/reset.svg?raw";
 import dataTypeString from "@siemens/ix-icons/svg/data-type-string.svg?raw";
 import filter from "@siemens/ix-icons/svg/filter.svg?raw";
 import filterFilled from "@siemens/ix-icons/svg/filter-filled.svg?raw";
 import check from "@siemens/ix-icons/svg/check.svg?raw";
+import checkboxCheck from "./assets/icons/checkbox-check.svg?raw";
 import about from "@siemens/ix-icons/svg/about.svg?raw";
 import cogwheel from "@siemens/ix-icons/svg/cogwheel.svg?raw";
 import earthFilled from "@siemens/ix-icons/svg/earth-filled.svg?raw";
@@ -30,8 +32,10 @@ import copy from "@siemens/ix-icons/svg/copy.svg?raw";
 import contextMenu from "@siemens/ix-icons/svg/context-menu.svg?raw";
 import eyeCancelled from "@siemens/ix-icons/svg/eye-cancelled-filled.svg?raw";
 import eyeFilled from "@siemens/ix-icons/svg/eye-filled.svg?raw";
+import folder from "@siemens/ix-icons/svg/folder.svg?raw";
 import folderOpen from "@siemens/ix-icons/svg/folder-open-filled.svg?raw";
 import githubLogo from "@siemens/ix-icons/svg/github-logo.svg?raw";
+import importIcon from "@siemens/ix-icons/svg/import.svg?raw";
 import lock from "@siemens/ix-icons/svg/lock.svg?raw";
 import minus from "@siemens/ix-icons/svg/minus.svg?raw";
 import moon from "@siemens/ix-icons/svg/moon.svg?raw";
@@ -48,12 +52,14 @@ const SOURCES = {
   add,
   "chevron-down": chevronDown,
   configuration,
+  document: documentIcon,
   "document-bulk": documentBulk,
   reset,
   "data-type-string": dataTypeString,
   filter,
   "filter-filled": filterFilled,
   check,
+  "checkbox-check": checkboxCheck,
   about,
   "context-menu": contextMenu,
   cogwheel,
@@ -68,8 +74,10 @@ const SOURCES = {
   "heart-filled": heartFilled,
   "eye-cancelled-filled": eyeCancelled,
   "eye-filled": eyeFilled,
+  folder,
   "folder-open-filled": folderOpen,
   "github-logo": githubLogo,
+  import: importIcon,
   "table-rows": tableRows,
   "text-alignment-justified": justified,
   "trashcan-filled": trashcan,

@@ -12,6 +12,7 @@ pub mod export;
 pub mod fontchange;
 pub mod i18n;
 pub mod inactive;
+pub mod install;
 pub mod langs;
 pub mod library;
 mod mica;
@@ -39,10 +40,18 @@ pub fn run() {
         };
         std::process::exit(code);
     }
+    if let Some(position) = args.iter().position(|arg| arg == install::ELEVATED_INSTALL_FLAG) {
+        let code = match args.get(position + 1) {
+            Some(path) => install::run_elevated_worker(std::path::Path::new(path)),
+            None => 2,
+        };
+        std::process::exit(code);
+    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
+        .manage(install::InstallState::default())
         .setup(|app| {
             // 上次会话中被 GDI 锁定的字体文件，在这里Retry清理。
             std::thread::spawn(delete::retry_pending);
@@ -63,6 +72,12 @@ pub fn run() {
             commands::load_library,
             commands::save_library,
             commands::export_fonts,
+            commands::pick_install_files,
+            commands::pick_install_folder,
+            commands::scan_install_sources,
+            commands::begin_install_session,
+            commands::install_font_item,
+            commands::end_install_session,
             mica::mica_supported,
             mica::set_window_mica,
             commands::app_info,

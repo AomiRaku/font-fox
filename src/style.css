@@ -3799,3 +3799,385 @@ html[data-theme="dark"] .about__wordmark--dark {
   padding-bottom: var(--sp-3);
   border-bottom: 1px solid var(--line);
 }
+
+/* ── 安装字体向导 ─────────────────────────────────────────────────── */
+.checkbox {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius);
+  background: var(--control-bg);
+  border: 1px solid var(--line-strong);
+  color: var(--bg);
+  transition:
+    background-color 50ms ease-out,
+    border-color 50ms ease-out;
+}
+
+.checkbox.is-checked,
+.checkbox.is-indeterminate {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.checkbox__icon {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.install-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.install-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-5);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--row-alt);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  transition: background-color 50ms ease-out;
+}
+
+.install-option:hover {
+  background: var(--row-hover);
+}
+
+.install-option.is-selected,
+.install-option.is-selected:hover {
+  background: var(--row-selected);
+}
+
+.install-option.is-selected::before {
+  content: "";
+  position: absolute;
+  left: var(--sp-2);
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--indicator-w);
+  height: var(--indicator-h);
+  background: var(--brand);
+}
+
+.install-option__icon {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.install-option:hover .install-option__icon,
+.install-option.is-selected .install-option__icon {
+  color: var(--ink);
+}
+
+.install-option__icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.install-option__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.install-option__name {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.install-option__desc {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.install-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  min-height: 148px;
+}
+
+.install-loading__spinner {
+  width: 24px;
+  height: 24px;
+  border-width: 2.5px;
+}
+
+.install-loading__text {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.install-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.install-select-bar__lead {
+  font-size: var(--fs-base);
+  color: var(--ink);
+}
+
+.install-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: default;
+}
+
+.install-check-inline:hover {
+  color: var(--ink);
+}
+
+.install-check-inline:hover .checkbox:not(.is-checked):not(.is-indeterminate) {
+  background: var(--control-bg-hover);
+}
+
+.install-footer-check {
+  margin-right: auto;
+  min-width: 0;
+  text-align: left;
+}
+
+.modal__footer .btn {
+  flex: 0 0 auto;
+}
+
+.install-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.install-item:hover {
+  box-shadow: inset 0 0 0 999px var(--row-hover);
+}
+
+.install__advanced {
+  margin-right: auto;
+}
+
+.install-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
+.install-check-box {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+}
+
+.install-check-box:hover .checkbox:not(.is-checked):not(.is-indeterminate) {
+  background: var(--control-bg-hover);
+}
+
+.install-check-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.install-check-row__label {
+  font-size: var(--fs-base);
+  color: var(--ink);
+}
+
+.install-check-row__hint {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.install-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0 var(--sp-2);
+}
+
+.install-progress__status {
+  font-size: var(--fs-base);
+  color: var(--ink);
+}
+
+.install-progress__track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius);
+  background: var(--control-bg);
+  overflow: hidden;
+}
+
+.install-progress__fill {
+  width: 0%;
+  height: 100%;
+  border-radius: var(--radius);
+  background: var(--ink);
+  transition: width 120ms ease-out;
+}
+
+.install-progress__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-height: 18px;
+}
+
+.install-progress__current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.install-progress__count {
+  flex: 0 0 auto;
+  font-family: var(--mono-font);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+
+.install-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+
+.install-compare__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  background: var(--row-alt);
+}
+
+.install-compare__title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.install-compare__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.install-compare__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.install-compare__k {
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+}
+
+.install-compare__v {
+  font-size: var(--fs-sm);
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.install-compare__v--mono {
+  font-family: var(--mono-font);
+  font-size: var(--fs-xs);
+}
+
+.install-error-msg {
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  background: var(--row-alt);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.modal__panel--install-detail {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.install-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.install-columns--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.install-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.install-column__head {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.install-column__list {
+  min-height: 170px;
+}
+
+.install-column__empty {
+  padding: var(--sp-4) var(--sp-3);
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}

@@ -8,6 +8,9 @@ import type {
   DeleteReport,
   FontListPayload,
   HiddenReport,
+  InstallCandidate,
+  InstallItemResult,
+  InstallPickerLabels,
   Scope,
   Settings,
 } from "./types";
@@ -31,6 +34,24 @@ export const api = {
 
   exportFonts: (items: Array<{ path: string; fileName: string }>, labels: { title: string; folderTitle: string; fontFiles: string; allFiles: string; overwriteMessage: string }) =>
     invoke<number>("export_fonts", { items, labels }),
+
+  pickInstallFiles: (labels: InstallPickerLabels) =>
+    invoke<string[] | null>("pick_install_files", { labels }),
+
+  pickInstallFolder: (labels: InstallPickerLabels) =>
+    invoke<string | null>("pick_install_folder", { labels }),
+
+  scanInstallSources: (paths: string[], isFolder: boolean) =>
+    invoke<InstallCandidate[]>("scan_install_sources", { paths, isFolder }),
+
+  beginInstallSession: (asSystem: boolean) =>
+    invoke<void>("begin_install_session", { asSystem }),
+
+  installFontItem: (candidate: InstallCandidate, asSystem: boolean, overwrite: boolean) =>
+    invoke<InstallItemResult>("install_font_item", { candidate, asSystem, overwrite }),
+
+  endInstallSession: (installedCount: number) =>
+    invoke<void>("end_install_session", { installedCount }),
   saveSettings: (settings: Settings) =>
     invoke<void>("save_settings", { settings }),
 

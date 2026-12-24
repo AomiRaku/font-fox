@@ -7,8 +7,8 @@
 
 - 单个 Tauri v2 进程 + 一个 WebView2 窗口，前端为无框架 TypeScript。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
-- 删除系统作用域字体时，主进程用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**，
-  由它完成删除；其余操作全部在普通权限下进行。
+- 删除系统作用域字体或将字体安装为系统字体时，主进程用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**，
+  由它完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
 - 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限。
 
 ## 模块
@@ -25,6 +25,7 @@
 | `src/contextmenu.ts` | 右键菜单与二级菜单（「添加到字体单」） |
 | `src/dropdown.ts` | 自定义下拉框 |
 | `src/scrollbar.ts` | 悬浮滚动条（不占轨道、可拖动、可常驻） |
+| `src/install.ts` | 字体安装向导（来源选择、确认清单、高级选项、安装进度、重复/异常暂停、结果与详情弹窗） |
 | `src/preview.ts` | 预览样字缓存：请求 Rust 栅格化的 PNG（data URL），供行与详情面板贴图 |
 | `src/i18n.ts` | 语言包载入、`t()` 插值、静态文案替换 |
 | `src/icons.ts` | SVG 图标注册、归一化（`currentColor`、去 id、展开 style） |
@@ -50,6 +51,7 @@
 | `src-tauri/src/preview.rs` | 预览样字栅格化：cmap 映射、symbol 字体取样、PNG 编码与结果缓存 |
 | `src-tauri/src/delete.rs` | 删除、待清理清单、提权子进程入口 |
 | `src-tauri/src/export.rs` | 字体导出：原生保存/选择文件夹对话框、文件名清洗与重名处理 |
+| `src-tauri/src/install.rs` | 字体安装：原生文件/文件夹选择、目录递归扫描与元数据解析、重复检测、用户/系统字体安装与单次 UAC 提权工作进程 |
 | `src-tauri/src/elevation.rs` | 提权拉起自身子进程 |
 | `src-tauri/src/fontchange.rs` | `WM_FONTCHANGE` 广播（后台线程） |
 | `src-tauri/src/config.rs` | `config.ini` 解析与原子写 |
@@ -73,6 +75,12 @@
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
 | `export_fonts` | `items, labels` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
+| `pick_install_files` | `labels` | 原生多选字体文件对话框，返回选中路径列表或 `null` |
+| `pick_install_folder` | `labels` | 原生单选文件夹对话框，返回选中目录路径或 `null` |
+| `scan_install_sources` | `paths, isFolder` | 扫描并解析候选字体列表（名称、样式、版本、大小、格式、目标注册表名等） |
+| `begin_install_session` | `asSystem` | 初始化安装会话；安装为系统字体且未提权时拉起单个提权工作子进程（取消 UAC 返回 `ELEVATION_CANCELLED`） |
+| `install_font_item` | `candidate, asSystem, overwrite` | 安装单个字体：返回 `installed` / `duplicate`（含已有版本与大小） / `error` |
+| `end_install_session` | `installedCount` | 结束安装会话、关闭提权子进程并按需在后台广播 `WM_FONTCHANGE` |
 | `get_settings` / `save_settings` | `settings` | 设置结构 |
 | `load_library` / `save_library` | `library` | 收藏与字体单 |
 | `about` | — | 版本、许可证名称与全文、NOTICE 全文、第三方许可证全文 |

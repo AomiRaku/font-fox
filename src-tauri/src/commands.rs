@@ -509,6 +509,75 @@ pub async fn export_fonts(
         .map_err(|e| format!("Export failed: {}", e))?
 }
 
+#[tauri::command]
+pub async fn pick_install_files(
+    labels: crate::install::InstallPickerLabels,
+) -> Result<Option<Vec<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::install::pick_files(&labels))
+        .await
+        .map_err(|e| format!("Failed to open file dialog: {e}"))
+}
+
+#[tauri::command]
+pub async fn pick_install_folder(
+    labels: crate::install::InstallPickerLabels,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::install::pick_folder(&labels))
+        .await
+        .map_err(|e| format!("Failed to open folder dialog: {e}"))
+}
+
+#[tauri::command]
+pub async fn scan_install_sources(
+    paths: Vec<String>,
+    is_folder: bool,
+) -> Result<Vec<crate::install::InstallCandidate>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::install::scan_sources(paths, is_folder))
+        .await
+        .map_err(|e| format!("Failed to scan font sources: {e}"))
+}
+
+#[tauri::command]
+pub async fn begin_install_session(app: tauri::AppHandle, as_system: bool) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<crate::install::InstallState>();
+        crate::install::begin_session(&state, as_system)
+    })
+    .await
+    .map_err(|e| format!("Failed to start install session: {e}"))?
+}
+
+#[tauri::command]
+pub async fn install_font_item(
+    app: tauri::AppHandle,
+    candidate: crate::install::InstallCandidate,
+    as_system: bool,
+    overwrite: bool,
+) -> Result<crate::install::InstallItemResult, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<crate::install::InstallState>();
+        crate::install::install_item(&state, &candidate, as_system, overwrite)
+    })
+    .await
+    .map_err(|e| format!("Failed to install font: {e}"))
+}
+
+#[tauri::command]
+pub async fn end_install_session(
+    app: tauri::AppHandle,
+    installed_count: usize,
+) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<crate::install::InstallState>();
+        crate::install::end_session(&state, installed_count);
+    })
+    .await
+    .map_err(|e| format!("Failed to finish install session: {e}"))
+}
+
 /// 对外版本号：内部 semver 为 `major.minor.0`，界面显示为 `major.minor`（minor 补足两位）。
 fn display_version(version: &str) -> String {
     let mut parts = version.split('.');

@@ -190,6 +190,36 @@ export interface AboutPayload {
   thirdPartyText: string;
 }
 
+export interface InstallPickerLabels {
+  filesTitle: string;
+  folderTitle: string;
+  fontFiles: string;
+  allFiles: string;
+}
+
+export interface InstallCandidate {
+  path: string;
+  fileName: string;
+  family: string;
+  style: string;
+  displayName: string;
+  version: string;
+  size: number;
+  format: string;
+  valueName: string;
+}
+
+export type InstallItemResult =
+  | { status: "installed" }
+  | {
+      status: "duplicate";
+      existingName: string;
+      existingVersion: string;
+      existingSize: number;
+      existingFileName: string;
+    }
+  | { status: "error"; message: string };
+
 /** 预览文本为空时使用的默认文案（输入框留空 ≠ 没有预览文字）。 */
 export function defaultPreviewText(): string {
   return t("preview.defaultText");

@@ -13,6 +13,7 @@ import logoUrl from "../docs/img/Logo.svg?url";
 import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
+import { openInstallWizard } from "./install";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
 import { renderDetail, renderFamilyDetail } from "./detail";
 import { protectionLabel } from "./types";
@@ -1664,6 +1665,18 @@ function toggleMoreMenu(): void {
   menu.setAttribute("role", "menu");
 
   const items: Array<{ label: string; icon: IconName; disabled?: boolean; run?: () => void }> = [
+    {
+      label: t("more.install"),
+      icon: "import",
+      run: () =>
+        openInstallWizard({
+          buildModal,
+          presentModal,
+          dismissModal,
+          toast,
+          refresh,
+        }),
+    },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
     { label: t("more.about"), icon: "about", run: () => void openAbout() },
@@ -2320,7 +2333,9 @@ function dismissModal(overlay: HTMLElement): void {
   const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
   if (idx >= 0) modalStack.splice(idx, 1);
   detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
-  detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__list"));
+  for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
+    detachOverlayScrollbar(listEl);
+  }
   overlay.classList.remove("modal--in");
   window.setTimeout(() => overlay.remove(), 140);
 }
@@ -4640,13 +4655,16 @@ function bindWindowControls(): void {
   });
   let closingWindow = false;
   void appWindow.onCloseRequested(async (event) => {
-    if (closingWindow || suppressPersistence || (!saveTimer && !saveDirty && !libraryTimer && !libraryDirty)) {
+    if (closingWindow) {
+      event.preventDefault();
       return;
     }
-    event.preventDefault();
     closingWindow = true;
-    await flushPendingSaves();
-    await appWindow.close();
+    try {
+      await flushPendingSaves();
+    } catch {
+      /* 落盘异常不阻塞窗口关闭 */
+    }
   });
 
   dom.winClose.addEventListener("click", () => {
