@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 羽梦千景 Raku Inkyetta
+
+/**
+ * 独立字体安装程序（`fontfox-installer.exe`）前端入口：
+ * 负责主题 / Mica / 语言包初始化、无边框窗控、原生拖放桥接与弹窗栈管理。
+ */
+
+import "./style.css";
+
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+import { api } from "./api";
+import { icon, mountIcons } from "./icons";
+import { applyStaticTranslations, setLanguagePack, t } from "./i18n";
+import {
+  mountInstallerApp,
+  type DragDropHandler,
+  type InstallModalShell,
+} from "./install";
+import { el } from "./rows";
+import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
+import { DEFAULT_SETTINGS, type ResolvedTheme, type Settings } from "./types";
+
+const byId = <T extends HTMLElement>(id: string): T =>
+  document.getElementById(id) as T;
+
+const appWindow = getCurrentWindow();
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+
+const dom = {
+  stage: byId<HTMLElement>("installer-stage"),
+  winMin: byId<HTMLButtonElement>("win-min"),
+  winClose: byId<HTMLButtonElement>("win-close"),
+};
+
+let settings: Settings = { ...DEFAULT_SETTINGS };
+let nativeTheme: ResolvedTheme | null = null;
+let dragDropHandler: DragDropHandler | null = null;
+let closeIntercept: (() => void) | null = null;
+
+function resolveTheme(): ResolvedTheme {
+  if (settings.theme === "system") {
+    return nativeTheme ?? (systemTheme.matches ? "dark" : "light");
+  }
+  return settings.theme;
+}
+
+function applyTheme(): void {
+  const resolved = resolveTheme();
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = settings.theme;
+  void appWindow.setTheme(resolved).catch(() => undefined);
+}
+
+async function syncWindowMica(): Promise<void> {
+  const mode = settings.micaMode === "full" ? "full" : "off";
+  if (mode === "off") {
+    document.documentElement.dataset.mica = "off";
+    try {
+      await api.setWindowMica("off", resolveTheme() === "dark");
+      await appWindow.setBackgroundColor(resolveTheme() === "dark" ? "#111214" : "#F7F7F8");
+    } catch {
+      /* 平台不支持时保留纯色背景 */
+    }
+    return;
+  }
+  try {
+    const supported = await api.micaSupported();
+    if (!supported) {
+      document.documentElement.dataset.mica = "off";
+      await appWindow.setBackgroundColor(resolveTheme() === "dark" ? "#111214" : "#F7F7F8");
+      return;
+    }
+    await api.setWindowMica("full", resolveTheme() === "dark");
+    document.documentElement.dataset.mica = "full";
+    await appWindow.setBackgroundColor("#00000000");
+  } catch {
+    document.documentElement.dataset.mica = "off";
+  }
+}
+
+async function revealWindow(): Promise<void> {
+  try {
+    const mica = document.documentElement.dataset.mica;
+    await appWindow.setBackgroundColor(
+      mica === "full"
+        ? "#00000000"
+        : resolveTheme() === "dark"
+          ? "#111214"
+          : "#F7F7F8",
+    );
+  } catch {
+    /* 忽略首帧底色设置失败 */
+  }
+  try {
+    await appWindow.show();
+  } catch {
+    /* 窗口已显示 */
+  }
+}
+
+function hideSplash(): void {
+  const splash = document.getElementById("splash");
+  if (!splash) return;
+  requestAnimationFrame(() => {
+    splash.classList.add("is-hidden");
+    window.setTimeout(() => splash.remove(), 220);
+  });
+}
+
+function showAlert(title: string, message: string): void {
+  const shell = buildModal({ title, closable: false });
+  const { overlay, body, footer } = shell;
+  body.appendChild(el("p", "modal__lead", message));
+
+  const ok = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
+  ok.type = "button";
+  const dismiss = (): void => dismissModal(overlay);
+  ok.addEventListener("click", dismiss);
+  footer.appendChild(ok);
+
+  presentModal(overlay, dismiss);
+  ok.focus();
+}
+
+const modalStack: Array<{ overlay: HTMLElement; onEscape?: () => void }> = [];
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (modalStack.length > 0) {
+    event.preventDefault();
+    modalStack[modalStack.length - 1].onEscape?.();
+    return;
+  }
+  if (closeIntercept) {
+    event.preventDefault();
+    closeIntercept();
+  }
+});
+
+function buildModal(options: {
+  title: string;
+  wide?: boolean;
+  narrow?: boolean;
+  closable?: boolean;
+}): InstallModalShell {
+  const overlay = el("div", "modal modal--installer");
+  const panelClass = options.wide
+    ? "modal__panel modal__panel--wide"
+    : options.narrow
+      ? "modal__panel modal__panel--narrow"
+      : "modal__panel";
+  const panel = el("div", panelClass);
+
+  const head = el("div", "modal__head");
+  head.appendChild(el("span", "modal__title", options.title));
+  head.appendChild(el("span", "modal__spacer"));
+  let close: HTMLButtonElement | null = null;
+  if (options.closable !== false) {
+    close = el("button", "modal__close") as HTMLButtonElement;
+    close.type = "button";
+    close.setAttribute("aria-label", t("install.close"));
+    close.appendChild(icon("close"));
+    head.appendChild(close);
+  }
+  panel.appendChild(head);
+
+  const body = el("div", "modal__body");
+  attachOverlayScrollbar(body);
+  panel.appendChild(body);
+  const footer = el("div", "modal__footer");
+  panel.appendChild(footer);
+
+  overlay.appendChild(panel);
+  const dragRegion = el("div", "modal__drag-region");
+  dragRegion.setAttribute("data-tauri-drag-region", "");
+  overlay.appendChild(dragRegion);
+
+  return { overlay, panel, body, head, footer, close };
+}
+
+function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
+  modalStack.push({ overlay, onEscape });
+  document.body.appendChild(overlay);
+  void overlay.offsetWidth;
+  requestAnimationFrame(() => overlay.classList.add("modal--in"));
+}
+
+function dismissModal(overlay: HTMLElement): void {
+  const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
+  if (idx >= 0) modalStack.splice(idx, 1);
+  detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
+  for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
+    detachOverlayScrollbar(listEl);
+  }
+  overlay.classList.remove("modal--in");
+  window.setTimeout(() => overlay.remove(), 140);
+}
+
+function normalizeLocale(value: string): string {
+  return value.trim().toLowerCase().replace(/_/g, "-");
+}
+
+async function resolveLanguageId(setting: string): Promise<string> {
+  if (setting !== "system") return setting;
+  const list = await api.listLanguages().catch(() => []);
+  if (list.length === 0) return "zh-cn";
+
+  const locale = (await api.systemLocale().catch(() => "")) || navigator.language;
+  const normalized = normalizeLocale(locale);
+  if (!normalized) return list[0].id;
+
+  const exact = list.find((item) => normalizeLocale(item.code) === normalized);
+  if (exact) return exact.id;
+
+  const primary = normalized.split("-")[0];
+  if (primary === "zh") {
+    const simplified =
+      normalized.includes("hans") ||
+      normalized === "zh-sg" ||
+      normalized === "zh-my" ||
+      normalized === "zh-cn";
+    const preferred = simplified
+      ? ["zh-cn"]
+      : normalized.includes("hant")
+        ? ["zh-tw", "zh-hk"]
+        : ["zh-hk"];
+    for (const code of preferred) {
+      const match = list.find((item) => normalizeLocale(item.code) === code);
+      if (match) return match.id;
+    }
+  } else {
+    const sameLanguage = list.find(
+      (item) => normalizeLocale(item.code).split("-")[0] === primary,
+    );
+    if (sameLanguage) return sameLanguage.id;
+  }
+
+  const english = list.find((item) => normalizeLocale(item.code) === "en-us");
+  return (english ?? list.find((item) => normalizeLocale(item.code) === "zh-cn") ?? list[0]).id;
+}
+
+async function boot(): Promise<void> {
+  try {
+    settings = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+
+  try {
+    const langId = await resolveLanguageId(settings.language);
+    let pack = await api.loadLanguage(langId);
+    if (Object.keys(pack.entries).length === 0 && langId !== "zh-cn") {
+      pack = await api.loadLanguage("zh-cn");
+    }
+    setLanguagePack(pack);
+    document.documentElement.lang = pack.code || "zh-CN";
+  } catch {
+    /* 缺失语言包时显示键名 */
+  }
+
+  applyStaticTranslations();
+  mountIcons();
+  const title = t("install.title");
+  document.title = title;
+  void appWindow.setTitle(title).catch(() => undefined);
+
+  try {
+    const label = await api.systemTheme();
+    nativeTheme = label === "light" ? "light" : "dark";
+  } catch {
+    nativeTheme = null;
+  }
+  applyTheme();
+  await syncWindowMica();
+
+  void listen<string>("system-theme", (event) => {
+    nativeTheme = event.payload === "light" ? "light" : "dark";
+    if (settings.theme === "system") {
+      applyTheme();
+      if (settings.micaMode === "full") void syncWindowMica();
+    }
+  });
+  systemTheme.addEventListener("change", () => {
+    if (nativeTheme === null && settings.theme === "system") {
+      applyTheme();
+      if (settings.micaMode === "full") void syncWindowMica();
+    }
+  });
+
+  document.documentElement.dataset.focused = String(document.hasFocus());
+  void appWindow.onFocusChanged(({ payload: focused }) => {
+    document.documentElement.dataset.focused = String(focused);
+  });
+
+  document.addEventListener("contextmenu", (event) => event.preventDefault());
+  document.addEventListener("keydown", (event) => {
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+    }
+  }, true);
+
+  dom.winMin.addEventListener("click", () => {
+    void appWindow.minimize();
+  });
+  dom.winClose.addEventListener("click", () => {
+    if (closeIntercept) {
+      closeIntercept();
+      return;
+    }
+    void appWindow.close();
+  });
+  void appWindow.onCloseRequested((event) => {
+    if (closeIntercept) {
+      event.preventDefault();
+      closeIntercept();
+    }
+  });
+
+  void appWindow.onDragDropEvent((event) => {
+    const payload = event.payload;
+    if (payload.type === "enter" || payload.type === "over") {
+      dragDropHandler?.onEnter();
+    } else if (payload.type === "leave") {
+      dragDropHandler?.onLeave();
+    } else if (payload.type === "drop") {
+      dragDropHandler?.onDrop(payload.paths);
+    }
+  });
+
+  mountInstallerApp(dom.stage, {
+    buildModal,
+    presentModal,
+    dismissModal,
+    hasOpenModal: () => modalStack.length > 0,
+    showAlert,
+    closeApp: () => {
+      void appWindow.close();
+    },
+    setDragDropHandler: (handler) => {
+      dragDropHandler = handler;
+    },
+    setCloseIntercept: (handler) => {
+      closeIntercept = handler;
+    },
+  });
+
+  await revealWindow();
+  hideSplash();
+}
+
+window.setTimeout(() => {
+  void appWindow.show();
+  hideSplash();
+}, 2500);
+
+void boot();

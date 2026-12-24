@@ -510,6 +510,25 @@ pub async fn export_fonts(
 }
 
 #[tauri::command]
+pub fn launch_installer(app: tauri::AppHandle) -> Result<(), String> {
+    crate::install::launch_installer(app)
+}
+
+#[tauri::command]
+pub fn notify_install_done(app: tauri::AppHandle) {
+    let state = app.state::<std::sync::Arc<crate::install::InstallState>>();
+    if state.take_installed() {
+        crate::install::notify_install_done();
+    }
+}
+
+#[tauri::command]
+pub fn take_initial_install_paths(app: tauri::AppHandle) -> Vec<String> {
+    let state = app.state::<std::sync::Arc<crate::install::InstallState>>();
+    state.take_initial_paths()
+}
+
+#[tauri::command]
 pub async fn pick_install_files(
     labels: crate::install::InstallPickerLabels,
 ) -> Result<Option<Vec<String>>, String> {
@@ -538,10 +557,19 @@ pub async fn scan_install_sources(
 }
 
 #[tauri::command]
+pub async fn scan_dropped_paths(
+    paths: Vec<String>,
+) -> Result<Vec<crate::install::InstallCandidate>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::install::scan_dropped_paths(paths))
+        .await
+        .map_err(|e| format!("Failed to scan dropped paths: {e}"))?
+}
+
+#[tauri::command]
 pub async fn begin_install_session(app: tauri::AppHandle, as_system: bool) -> Result<(), String> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<crate::install::InstallState>();
+        let state = handle.state::<std::sync::Arc<crate::install::InstallState>>();
         crate::install::begin_session(&state, as_system)
     })
     .await
@@ -557,7 +585,7 @@ pub async fn install_font_item(
 ) -> Result<crate::install::InstallItemResult, String> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<crate::install::InstallState>();
+        let state = handle.state::<std::sync::Arc<crate::install::InstallState>>();
         crate::install::install_item(&state, &candidate, as_system, overwrite)
     })
     .await
@@ -571,7 +599,7 @@ pub async fn end_install_session(
 ) -> Result<(), String> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<crate::install::InstallState>();
+        let state = handle.state::<std::sync::Arc<crate::install::InstallState>>();
         crate::install::end_session(&state, installed_count);
     })
     .await

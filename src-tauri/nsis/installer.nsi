@@ -709,9 +709,11 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-installer.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
+  File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-installer.exe"
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -842,6 +844,7 @@ FunctionEnd
 Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-installer.exe" "${PRODUCTNAME}"
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
@@ -850,6 +853,7 @@ Section Uninstall
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  Delete "$INSTDIR\fontfox-installer.exe"
 
   ; Delete resources
   {{#each resources}}

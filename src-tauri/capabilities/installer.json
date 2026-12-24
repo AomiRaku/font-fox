@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "installer",
+  "description": "FontFox 独立安装程序窗口所需的最小权限集：窗口控制、主题、拖放与事件监听。",
+  "windows": ["installer"],
+  "permissions": [
+    "core:default",
+    "core:event:allow-listen",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-theme",
+    "core:window:allow-set-title",
+    "core:window:allow-show",
+    "core:window:allow-set-background-color",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-destroy"
+  ]
+}

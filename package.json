@@ -13,9 +13,9 @@
     "preview": "vite preview",
     "third-party": "pwsh -NoProfile -File tools/gen-third-party.ps1",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build && node tools/rename-installer.mjs",
-    "tauri:build:exe": "tauri build --no-bundle"
+    "tauri:dev": "cargo build --manifest-path src-tauri/Cargo.toml --bin fontfox-installer && tauri dev",
+    "tauri:build": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --bin fontfox-installer && tauri build && node tools/rename-installer.mjs",
+    "tauri:build:exe": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --bin fontfox-installer && tauri build --no-bundle"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

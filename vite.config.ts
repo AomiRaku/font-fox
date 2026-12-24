@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 羽梦千景 Raku Inkyetta
 
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
 // Tauri 侧 devUrl 固定为 1420；build 输出到 dist 供 tauri bundle 读取。
@@ -28,5 +29,11 @@ export default defineConfig({
     sourcemap: false,
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, "index.html"),
+        installer: resolve(__dirname, "installer.html"),
+      },
+    },
   },
 });

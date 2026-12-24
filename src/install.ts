@@ -2,14 +2,18 @@
 // Copyright (c) 2026 羽梦千景 Raku Inkyetta
 
 /**
- * 字体安装向导：来源选择 → 扫描读取 → 确认清单（含高级选项）→ 进度与冲突/异常交互 → 完成与详情。
+ * 独立字体安装模块界面：拖放区 + 来源选择 → 读取扫描 → 确认清单（含高级选项）→ 进度与冲突/异常/取消交互 → 完成与详情。
  */
 
 import { api, errorText } from "./api";
 import { icon, type IconName } from "./icons";
 import { t } from "./i18n";
 import { el, formatBytes } from "./rows";
-import { attachOverlayScrollbar, refreshOverlayScrollbar } from "./scrollbar";
+import {
+  attachOverlayScrollbar,
+  detachOverlayScrollbar,
+  refreshOverlayScrollbar,
+} from "./scrollbar";
 import type { InstallCandidate } from "./types";
 
 export interface InstallModalShell {
@@ -21,7 +25,13 @@ export interface InstallModalShell {
   close: HTMLButtonElement | null;
 }
 
-export interface InstallWizardHost {
+export type DragDropHandler = {
+  onEnter: () => void;
+  onLeave: () => void;
+  onDrop: (paths: string[]) => void;
+};
+
+export interface InstallerAppHost {
   buildModal: (options: {
     title: string;
     wide?: boolean;
@@ -30,8 +40,11 @@ export interface InstallWizardHost {
   }) => InstallModalShell;
   presentModal: (overlay: HTMLElement, onEscape?: () => void) => void;
   dismissModal: (overlay: HTMLElement) => void;
-  toast: (message: string, danger?: boolean) => void;
-  refresh: () => Promise<boolean>;
+  hasOpenModal: () => boolean;
+  showAlert: (title: string, message: string) => void;
+  closeApp: () => void;
+  setDragDropHandler: (handler: DragDropHandler | null) => void;
+  setCloseIntercept: (handler: (() => void) | null) => void;
 }
 
 type SourceMode = "files" | "folder";
@@ -46,7 +59,7 @@ interface CheckboxControl {
   setState: (checked: boolean, indeterminate?: boolean) => void;
 }
 
-/** 统一 Flat 复选框视觉元素（勾选态显示 check 图标，半选态显示 minus 图标）。 */
+/** 统一 Flat 复选框视觉元素（勾选态显示加粗对勾，半选态显示横杠）。 */
 function createCheckboxVisual(checked: boolean): CheckboxControl {
   const box = el("span", "checkbox") as HTMLSpanElement;
   box.setAttribute("aria-hidden", "true");
@@ -69,121 +82,107 @@ function candidateLabel(candidate: InstallCandidate): string {
   return candidate.style ? `${family} ${candidate.style}` : family;
 }
 
-let wizardActive = false;
-
-/** 打开字体安装向导；同一时间只允许一个安装会话。 */
-export function openInstallWizard(host: InstallWizardHost): void {
-  if (wizardActive) return;
-  wizardActive = true;
-
-  // 高级选项不持久化，每次打开向导重置为默认关闭
+/** 挂载独立安装程序的主界面到指定容器。 */
+export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): void {
+  // 高级选项不持久化，每次安装会话默认关闭
   let asSystem = false;
-  let lastMode: SourceMode | null = null;
 
-  const endWizard = (): void => {
-    wizardActive = false;
+  const clearStage = (): void => {
+    for (const listEl of stage.querySelectorAll<HTMLElement>(".modal__list")) {
+      detachOverlayScrollbar(listEl);
+    }
+    stage.replaceChildren();
   };
 
-  function openSourceModal(): void {
-    const shell = host.buildModal({ title: t("install.title"), closable: false });
-    const { overlay, body, footer } = shell;
+  function showReadingView(): void {
+    host.setDragDropHandler(null);
+    clearStage();
+    const view = el("div", "installer-view installer-view--center");
+    const box = el("div", "install-loading");
+    box.append(
+      el("span", "spinner install-loading__spinner"),
+      el("span", "install-loading__text", t("install.reading")),
+    );
+    view.appendChild(box);
+    stage.appendChild(view);
+  }
 
-    let selected: SourceMode | null = lastMode;
+  async function processDroppedPaths(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    showReadingView();
+    let candidates: InstallCandidate[] = [];
+    try {
+      candidates = await api.scanDroppedPaths(paths);
+    } catch (err) {
+      const msg = errorText(err);
+      showSourceView();
+      host.showAlert(
+        t("dialog.errorTitle"),
+        msg.includes("DROP_MIXED_OR_MULTI_FOLDER") ? t("install.dropInvalid") : msg,
+      );
+      return;
+    }
+    if (candidates.length === 0) {
+      showSourceView();
+      host.showAlert(t("dialog.errorTitle"), t("install.emptyFound"));
+      return;
+    }
+    showConfirmView(candidates);
+  }
+
+  function showSourceView(): void {
+    clearStage();
     let busy = false;
 
-    const renderSourcePicker = (): void => {
-      body.replaceChildren();
-      footer.hidden = false;
+    const view = el("div", "installer-view");
+    const body = el("div", "installer-view__body");
+    const footer = el("div", "installer-view__footer");
 
-      const group = el("div", "install-options");
-      group.setAttribute("role", "radiogroup");
-      group.setAttribute("aria-label", t("install.title"));
+    // 上方虚线拖放区：与下方按钮等宽且更高，接受多个字体文件或单个文件夹
+    const dropzone = el("div", "install-dropzone");
+    dropzone.append(
+      icon("import", "install-dropzone__icon"),
+      el("div", "install-dropzone__title", t("install.dropHint")),
+      el("div", "install-dropzone__sub", t("install.dropSubHint")),
+    );
+    body.appendChild(dropzone);
 
-      const optionSpecs: Array<{
-        mode: SourceMode;
-        iconName: IconName;
-        title: string;
-        desc: string;
-      }> = [
-        {
-          mode: "files",
-          iconName: "document",
-          title: t("install.pickFiles"),
-          desc: t("install.pickFilesDesc"),
-        },
-        {
-          mode: "folder",
-          iconName: "folder",
-          title: t("install.pickFolder"),
-          desc: t("install.pickFolderDesc"),
-        },
-      ];
+    const group = el("div", "install-options");
 
-      const buttons = new Map<SourceMode, HTMLButtonElement>();
-      const syncSelection = (): void => {
-        for (const [mode, btn] of buttons) {
-          const active = selected === mode;
-          btn.classList.toggle("is-selected", active);
-          btn.setAttribute("aria-checked", String(active));
-        }
-        nextBtn.disabled = !selected || busy;
-        nextBtn.className = selected ? "btn btn--primary" : "btn btn--soft";
-      };
-
-      for (const spec of optionSpecs) {
-        const btn = el("button", "install-option") as HTMLButtonElement;
-        btn.type = "button";
-        btn.setAttribute("role", "radio");
-        btn.setAttribute("aria-checked", "false");
-        const iconWrap = el("span", "install-option__icon");
-        iconWrap.appendChild(icon(spec.iconName));
-        const textWrap = el("span", "install-option__text");
-        textWrap.append(
-          el("span", "install-option__name", spec.title),
-          el("span", "install-option__desc", spec.desc),
-        );
-        btn.append(iconWrap, textWrap);
-        btn.addEventListener("click", () => {
-          if (busy) return;
-          selected = spec.mode;
-          lastMode = spec.mode;
-          syncSelection();
-        });
-        buttons.set(spec.mode, btn);
-        group.appendChild(btn);
-      }
-      body.appendChild(group);
-      syncSelection();
-    };
-
-    const renderReadingState = (): void => {
-      body.replaceChildren();
-      footer.hidden = true;
-      const box = el("div", "install-loading");
-      box.append(el("span", "spinner install-loading__spinner"), el("span", "install-loading__text", t("install.reading")));
-      body.appendChild(box);
-    };
+    const optionSpecs: Array<{
+      mode: SourceMode;
+      iconName: IconName;
+      title: string;
+      desc: string;
+    }> = [
+      {
+        mode: "files",
+        iconName: "document",
+        title: t("install.pickFiles"),
+        desc: t("install.pickFilesDesc"),
+      },
+      {
+        mode: "folder",
+        iconName: "folder",
+        title: t("install.pickFolder"),
+        desc: t("install.pickFolderDesc"),
+      },
+    ];
 
     const cancelBtn = el("button", "btn btn--soft", t("install.cancel")) as HTMLButtonElement;
     cancelBtn.type = "button";
-    const nextBtn = el("button", "btn btn--soft", t("install.next")) as HTMLButtonElement;
-    nextBtn.type = "button";
-    footer.append(cancelBtn, nextBtn);
+    footer.appendChild(cancelBtn);
 
-    const closeSource = (): void => {
-      if (busy) return;
-      host.dismissModal(overlay);
-      endWizard();
+    const actionButtons: HTMLButtonElement[] = [];
+    const setBusy = (next: boolean): void => {
+      busy = next;
+      cancelBtn.disabled = next;
+      for (const btn of actionButtons) btn.disabled = next;
     };
 
-    cancelBtn.addEventListener("click", closeSource);
-    nextBtn.addEventListener("click", () => {
-      if (busy || !selected) return;
-      const mode = selected;
-      busy = true;
-      cancelBtn.disabled = true;
-      nextBtn.disabled = true;
-
+    const runPicker = (mode: SourceMode): void => {
+      if (busy) return;
+      setBusy(true);
       void (async () => {
         const labels = {
           filesTitle: t("install.dialogFilesTitle"),
@@ -200,48 +199,76 @@ export function openInstallWizard(host: InstallWizardHost): void {
             picked = folder ? [folder] : null;
           }
         } catch (err) {
-          host.toast(errorText(err), true);
-          busy = false;
-          cancelBtn.disabled = false;
-          nextBtn.disabled = false;
+          setBusy(false);
+          host.showAlert(t("dialog.errorTitle"), errorText(err));
           return;
         }
 
         if (!picked || picked.length === 0) {
-          busy = false;
-          cancelBtn.disabled = false;
-          nextBtn.disabled = false;
+          setBusy(false);
           return;
         }
 
-        renderReadingState();
+        showReadingView();
         let candidates: InstallCandidate[] = [];
         try {
           candidates = await api.scanInstallSources(picked, mode === "folder");
         } catch (err) {
-          host.toast(errorText(err), true);
-          busy = false;
-          cancelBtn.disabled = false;
-          renderSourcePicker();
+          showSourceView();
+          host.showAlert(t("dialog.errorTitle"), errorText(err));
           return;
         }
 
         if (candidates.length === 0) {
-          host.toast(t("install.emptyFound"), true);
-          busy = false;
-          cancelBtn.disabled = false;
-          renderSourcePicker();
+          showSourceView();
+          host.showAlert(t("dialog.errorTitle"), t("install.emptyFound"));
           return;
         }
 
-        host.dismissModal(overlay);
-        openConfirmModal(candidates);
+        showConfirmView(candidates);
       })();
+    };
+
+    for (const spec of optionSpecs) {
+      const btn = el("button", "install-option") as HTMLButtonElement;
+      btn.type = "button";
+      const iconWrap = el("span", "install-option__icon");
+      iconWrap.appendChild(icon(spec.iconName));
+      const textWrap = el("span", "install-option__text");
+      textWrap.append(
+        el("span", "install-option__name", spec.title),
+        el("span", "install-option__desc", spec.desc),
+      );
+      btn.append(iconWrap, textWrap);
+      btn.addEventListener("click", () => runPicker(spec.mode));
+      actionButtons.push(btn);
+      group.appendChild(btn);
+    }
+    body.appendChild(group);
+
+    view.append(body, footer);
+    stage.appendChild(view);
+
+    host.setDragDropHandler({
+      onEnter: () => {
+        if (busy || host.hasOpenModal()) return;
+        dropzone.classList.add("is-dragover");
+      },
+      onLeave: () => {
+        dropzone.classList.remove("is-dragover");
+      },
+      onDrop: (paths) => {
+        dropzone.classList.remove("is-dragover");
+        if (busy || host.hasOpenModal() || paths.length === 0) return;
+        setBusy(true);
+        void processDroppedPaths(paths);
+      },
     });
 
-    renderSourcePicker();
-    host.presentModal(overlay, closeSource);
-    cancelBtn.focus();
+    cancelBtn.addEventListener("click", () => {
+      if (busy) return;
+      host.closeApp();
+    });
   }
 
   function openAdvancedModal(): void {
@@ -292,11 +319,15 @@ export function openInstallWizard(host: InstallWizardHost): void {
     ok.focus();
   }
 
-  function openConfirmModal(candidates: InstallCandidate[]): void {
-    const shell = host.buildModal({ title: t("install.title"), closable: false });
-    const { overlay, body, footer } = shell;
+  function showConfirmView(candidates: InstallCandidate[]): void {
+    host.setDragDropHandler(null);
+    clearStage();
 
     const checked = new Set<number>(candidates.map((_, idx) => idx));
+
+    const view = el("div", "installer-view");
+    const body = el("div", "installer-view__body installer-view__body--list");
+    const footer = el("div", "installer-view__footer");
 
     const selectBar = el("div", "install-select-bar");
     const lead = el("span", "install-select-bar__lead");
@@ -308,8 +339,20 @@ export function openInstallWizard(host: InstallWizardHost): void {
     selectBar.append(lead, selectAllBtn);
     body.appendChild(selectBar);
 
-    const listEl = el("div", "modal__list install-list");
+    const listEl = el("div", "modal__list install-list install-list--page");
     const rowControls: Array<{ row: HTMLButtonElement; visual: CheckboxControl }> = [];
+
+    const advancedLink = el(
+      "button",
+      "link update__link install__advanced",
+      t("install.advanced"),
+    ) as HTMLButtonElement;
+    advancedLink.type = "button";
+    const backBtn = el("button", "btn btn--soft", t("install.prev")) as HTMLButtonElement;
+    backBtn.type = "button";
+    const installBtn = el("button", "btn btn--primary", t("install.install")) as HTMLButtonElement;
+    installBtn.type = "button";
+    footer.append(advancedLink, backBtn, installBtn);
 
     const syncSummary = (): void => {
       const count = checked.size;
@@ -364,25 +407,11 @@ export function openInstallWizard(host: InstallWizardHost): void {
     });
 
     body.appendChild(listEl);
+    view.append(body, footer);
+    stage.appendChild(view);
+
     attachOverlayScrollbar(listEl)?.setInset(2).setPinned(true);
     window.requestAnimationFrame(() => refreshOverlayScrollbar(listEl));
-
-    const advancedLink = el(
-      "button",
-      "link update__link install__advanced",
-      t("install.advanced"),
-    ) as HTMLButtonElement;
-    advancedLink.type = "button";
-    const backBtn = el("button", "btn btn--soft", t("install.prev")) as HTMLButtonElement;
-    backBtn.type = "button";
-    const installBtn = el("button", "btn btn--primary", t("install.install")) as HTMLButtonElement;
-    installBtn.type = "button";
-    footer.append(advancedLink, backBtn, installBtn);
-
-    const closeAll = (): void => {
-      host.dismissModal(overlay);
-      endWizard();
-    };
 
     let installing = false;
     advancedLink.addEventListener("click", () => {
@@ -390,8 +419,7 @@ export function openInstallWizard(host: InstallWizardHost): void {
     });
     backBtn.addEventListener("click", () => {
       if (installing) return;
-      host.dismissModal(overlay);
-      openSourceModal();
+      showSourceView();
     });
     installBtn.addEventListener("click", () => {
       if (installing) return;
@@ -400,7 +428,7 @@ export function openInstallWizard(host: InstallWizardHost): void {
       installing = true;
       installBtn.disabled = true;
       backBtn.disabled = true;
-      void runInstall(selectedList, overlay).then((started) => {
+      void runInstall(selectedList).then((started) => {
         if (!started) {
           installing = false;
           backBtn.disabled = false;
@@ -410,7 +438,6 @@ export function openInstallWizard(host: InstallWizardHost): void {
     });
 
     syncSummary();
-    host.presentModal(overlay, closeAll);
     installBtn.focus();
   }
 
@@ -618,10 +645,14 @@ export function openInstallWizard(host: InstallWizardHost): void {
     doneBtn.type = "button";
     footer.append(detailBtn, doneBtn);
 
+    let closed = false;
     const finish = (): void => {
+      if (closed) return;
+      closed = true;
       host.dismissModal(overlay);
-      endWizard();
-      void host.refresh();
+      if (installed.length > 0) {
+        void api.notifyInstallDone().catch(() => undefined);
+      }
     };
 
     detailBtn.addEventListener("click", () => openDetailModal(installed, failed));
@@ -668,10 +699,7 @@ export function openInstallWizard(host: InstallWizardHost): void {
     });
   }
 
-  async function runInstall(
-    selectedList: InstallCandidate[],
-    confirmOverlay: HTMLElement,
-  ): Promise<boolean> {
+  async function runInstall(selectedList: InstallCandidate[]): Promise<boolean> {
     const shell = host.buildModal({ title: t("install.progressTitle"), closable: false });
     const { overlay: progressOverlay, body, footer } = shell;
 
@@ -730,16 +758,18 @@ export function openInstallWizard(host: InstallWizardHost): void {
 
     cancelBtn.addEventListener("click", requestCancel);
     host.presentModal(progressOverlay, requestCancel);
+    host.setCloseIntercept(requestCancel);
 
     try {
       await api.beginInstallSession(asSystem);
     } catch (err) {
+      host.setCloseIntercept(null);
       host.dismissModal(progressOverlay);
       const msg = errorText(err);
       if (msg.includes("ELEVATION_CANCELLED")) {
-        host.toast(t("install.elevationCancelled"), false);
+        host.showAlert(t("install.cancelledAlertTitle"), t("install.elevationCancelled"));
       } else {
-        host.toast(msg, true);
+        host.showAlert(t("dialog.errorTitle"), msg);
       }
       return false;
     }
@@ -797,7 +827,6 @@ export function openInstallWizard(host: InstallWizardHost): void {
             break;
           }
 
-          // 若当前未落盘且用户在等待期间确认取消，不再弹出重复/异常框
           if (await waitCancelGate()) {
             for (let j = i; j < selectedList.length; j += 1) {
               failed.push({
@@ -833,7 +862,6 @@ export function openInstallWizard(host: InstallWizardHost): void {
             break;
           }
 
-          // status === "error"
           if (errorPolicy === "skip") {
             failed.push({ candidate, reason: result.message });
             processed += 1;
@@ -846,7 +874,6 @@ export function openInstallWizard(host: InstallWizardHost): void {
             continue;
           }
           if (errorPolicy === "retry" && autoRetried) {
-            // 自动重试一次仍失败，暂停交由用户决定，避免死循环
             errorPolicy = null;
           }
 
@@ -868,15 +895,29 @@ export function openInstallWizard(host: InstallWizardHost): void {
       }
     } finally {
       finished = true;
+      host.setCloseIntercept(null);
       closeCancelConfirm();
       await api.endInstallSession(installed.length).catch(() => undefined);
     }
 
     host.dismissModal(progressOverlay);
-    host.dismissModal(confirmOverlay);
+    asSystem = false;
+    showSourceView();
     openDoneModal(installed, failed);
     return true;
   }
 
-  openSourceModal();
+  // 启动时若通过命令行拖入路径，直接读取；否则进入来源选择主界面
+  void api
+    .takeInitialInstallPaths()
+    .then((initialPaths) => {
+      if (initialPaths.length > 0) {
+        void processDroppedPaths(initialPaths);
+      } else {
+        showSourceView();
+      }
+    })
+    .catch(() => {
+      showSourceView();
+    });
 }

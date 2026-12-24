@@ -5,11 +5,12 @@
 
 ## 运行形态
 
-- 单个 Tauri v2 进程 + 一个 WebView2 窗口，前端为无框架 TypeScript。
+- 两个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
+  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），缺少安装程序时仍可独立运行。
+  - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
-- 删除系统作用域字体或将字体安装为系统字体时，主进程用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**，
-  由它完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
-- 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限。
+- 删除系统作用域字体（`fontfox.exe`）或将字体安装为系统字体（`fontfox-installer.exe`）时，各自用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
+- 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe` 与 `fontfox-installer.exe`。
 
 ## 模块
 
@@ -25,7 +26,8 @@
 | `src/contextmenu.ts` | 右键菜单与二级菜单（「添加到字体单」） |
 | `src/dropdown.ts` | 自定义下拉框 |
 | `src/scrollbar.ts` | 悬浮滚动条（不占轨道、可拖动、可常驻） |
-| `src/install.ts` | 字体安装向导（来源选择、确认清单、高级选项、安装进度、重复/异常暂停、结果与详情弹窗） |
+| `src/installer-app.ts` | 独立安装程序入口（`installer.html`）：主题、Mica、语言包、窗控与原生拖放桥接 |
+| `src/install.ts` | 字体安装向导界面（拖放区 + 来源选择、确认清单、高级选项、安装进度、重复/异常/取消交互、完成与详情） |
 | `src/preview.ts` | 预览样字缓存：请求 Rust 栅格化的 PNG（data URL），供行与详情面板贴图 |
 | `src/i18n.ts` | 语言包载入、`t()` 插值、静态文案替换 |
 | `src/icons.ts` | SVG 图标注册、归一化（`currentColor`、去 id、展开 style） |
@@ -36,8 +38,9 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src-tauri/src/main.rs` | 进程入口；`--restore-fonts` 无窗口模式（卸载前恢复字体） |
-| `src-tauri/src/lib.rs` | Tauri 构建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
+| `src-tauri/src/main.rs` | 主程序（`fontfox.exe`）入口；`--restore-fonts` 无窗口模式（卸载前恢复字体） |
+| `src-tauri/src/bin/fontfox-installer.rs` | 独立安装模块（`fontfox-installer.exe`）入口；单实例激活、`--fontfox-elevated-install` 提权工作进程 |
+| `src-tauri/src/lib.rs` | 主程序与安装程序的 Tauri 构建、动态窗口创建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
 | `src-tauri/src/commands.rs` | 全部 IPC 命令实现 |
 | `src-tauri/src/model.rs` | 数据模型与序列化 |
 | `src-tauri/src/enumerate.rs` | 注册表枚举 → `FontEntry`，含文件元数据、保护判定与安装时间 |
@@ -75,12 +78,16 @@
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
 | `export_fonts` | `items, labels` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
-| `pick_install_files` | `labels` | 原生多选字体文件对话框，返回选中路径列表或 `null` |
-| `pick_install_folder` | `labels` | 原生单选文件夹对话框，返回选中目录路径或 `null` |
-| `scan_install_sources` | `paths, isFolder` | 扫描并解析候选字体列表（名称、样式、版本、大小、格式、目标注册表名等） |
-| `begin_install_session` | `asSystem` | 初始化安装会话；安装为系统字体且未提权时拉起单个提权工作子进程（取消 UAC 返回 `ELEVATION_CANCELLED`） |
-| `install_font_item` | `candidate, asSystem, overwrite` | 安装单个字体：返回 `installed` / `duplicate`（含已有版本与大小） / `error` |
-| `end_install_session` | `installedCount` | 结束安装会话、关闭提权子进程并按需在后台广播 `WM_FONTCHANGE` |
+| `launch_installer` | — | 主程序拉起同目录 `fontfox-installer.exe` |
+| `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
+| `take_initial_install_paths` | — | （安装程序）读取并清空命令行传入的初始文件/文件夹路径 |
+| `pick_install_files` | `labels` | （安装程序）原生多选字体文件对话框，返回选中路径列表或 `null` |
+| `pick_install_folder` | `labels` | （安装程序）原生单选文件夹对话框，返回选中目录路径或 `null` |
+| `scan_install_sources` | `paths, isFolder` | （安装程序）扫描并解析候选字体列表（名称、样式、版本、大小、格式、目标注册表名等） |
+| `scan_dropped_paths` | `paths` | （安装程序）校验拖入路径（仅允许多个文件或单个文件夹）并扫描候选字体 |
+| `begin_install_session` | `asSystem` | （安装程序）初始化安装会话；安装为系统字体且未提权时拉起单个提权工作子进程（取消 UAC 返回 `ELEVATION_CANCELLED`） |
+| `install_font_item` | `candidate, asSystem, overwrite` | （安装程序）安装单个字体：返回 `installed` / `duplicate`（含已有版本与大小） / `error` |
+| `end_install_session` | `installedCount` | （安装程序）结束安装会话、关闭提权子进程并按需在后台广播 `WM_FONTCHANGE` |
 | `get_settings` / `save_settings` | `settings` | 设置结构 |
 | `load_library` / `save_library` | `library` | 收藏与字体单 |
 | `about` | — | 版本、许可证名称与全文、NOTICE 全文、第三方许可证全文 |

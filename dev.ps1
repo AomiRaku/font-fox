@@ -60,6 +60,11 @@ if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
 }
 
 Write-Host ""
+Write-Host "[*] 构建独立字体安装模块 (fontfox-installer)……" -ForegroundColor DarkGray
+& cargo build --manifest-path (Join-Path $PSScriptRoot "src-tauri\Cargo.toml") --bin fontfox-installer
+if ($LASTEXITCODE -ne 0) { Stop-WithError "fontfox-installer 构建失败。" }
+
+Write-Host ""
 Write-Host "[*] 启动开发环境；首次编译 Rust 大约需要 1 分钟……" -ForegroundColor DarkGray
 Write-Host "[*] 关闭本窗口即可停止全部进程。" -ForegroundColor DarkGray
 Write-Host ""

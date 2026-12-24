@@ -35,6 +35,10 @@ export const api = {
   exportFonts: (items: Array<{ path: string; fileName: string }>, labels: { title: string; folderTitle: string; fontFiles: string; allFiles: string; overwriteMessage: string }) =>
     invoke<number>("export_fonts", { items, labels }),
 
+  launchInstaller: () => invoke<void>("launch_installer"),
+
+  takeInitialInstallPaths: () => invoke<string[]>("take_initial_install_paths"),
+
   pickInstallFiles: (labels: InstallPickerLabels) =>
     invoke<string[] | null>("pick_install_files", { labels }),
 
@@ -44,6 +48,9 @@ export const api = {
   scanInstallSources: (paths: string[], isFolder: boolean) =>
     invoke<InstallCandidate[]>("scan_install_sources", { paths, isFolder }),
 
+  scanDroppedPaths: (paths: string[]) =>
+    invoke<InstallCandidate[]>("scan_dropped_paths", { paths }),
+
   beginInstallSession: (asSystem: boolean) =>
     invoke<void>("begin_install_session", { asSystem }),
 
@@ -52,6 +59,8 @@ export const api = {
 
   endInstallSession: (installedCount: number) =>
     invoke<void>("end_install_session", { installedCount }),
+
+  notifyInstallDone: () => invoke<void>("notify_install_done"),
   saveSettings: (settings: Settings) =>
     invoke<void>("save_settings", { settings }),
 

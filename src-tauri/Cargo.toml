@@ -6,10 +6,19 @@ authors = ["羽梦千景 Raku Inkyetta"]
 license = "Apache-2.0"
 edition = "2021"
 rust-version = "1.77"
+default-run = "fontfox"
 
 [lib]
 name = "fontfox_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "fontfox"
+path = "src/main.rs"
+
+[[bin]]
+name = "fontfox-installer"
+path = "src/bin/fontfox-installer.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

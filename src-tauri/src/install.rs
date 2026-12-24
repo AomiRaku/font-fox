@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,14 @@ use crate::registry;
 pub const ELEVATED_INSTALL_FLAG: &str = "--fontfox-elevated-install";
 /// UAC 取消的统一错误码，供前端区分取消与异常。
 pub const ELEVATION_CANCELLED: &str = "ELEVATION_CANCELLED";
+/// 拖入多个文件夹或文件与文件夹混合时的统一错误码。
+pub const DROP_MIXED_OR_MULTI_FOLDER: &str = "DROP_MIXED_OR_MULTI_FOLDER";
+/// 主程序找不到独立安装程序时的统一错误码。
+pub const INSTALLER_NOT_FOUND: &str = "INSTALLER_NOT_FOUND";
+/// 独立安装程序至少安装了 1 个字体时的退出码，主程序据此触发重新扫描。
+pub const EXIT_CODE_INSTALLED: i32 = 10;
+/// 独立安装程序可执行文件名（与主程序同目录）。
+pub const INSTALLER_EXE_NAME: &str = "fontfox-installer.exe";
 
 const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "fon", "fnt"];
 const MAX_SCAN_DEPTH: usize = 32;
@@ -72,10 +81,166 @@ pub enum InstallItemResult {
     },
 }
 
-/// 进程级安装会话状态（持有可选的系统作用域提权工作进程）。
+/// 进程级安装会话状态（持有可选的系统作用域提权工作进程、初始 CLI 路径与安装完成标记）。
 #[derive(Default)]
 pub struct InstallState {
     worker: Mutex<Option<ElevatedWorker>>,
+    initial_paths: Mutex<Vec<String>>,
+    installed_any: AtomicBool,
+}
+
+impl InstallState {
+    pub fn with_initial_paths(paths: Vec<String>) -> Self {
+        Self {
+            worker: Mutex::new(None),
+            initial_paths: Mutex::new(paths),
+            installed_any: AtomicBool::new(false),
+        }
+    }
+
+    pub fn take_initial_paths(&self) -> Vec<String> {
+        self.initial_paths
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default()
+    }
+
+    pub fn mark_installed(&self) {
+        self.installed_any.store(true, Ordering::Relaxed);
+    }
+
+    pub fn take_installed(&self) -> bool {
+        self.installed_any.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// 独立安装程序的单实例互斥量守卫；释放时关闭句柄。
+pub struct SingleInstanceGuard {
+    handle: usize,
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        if self.handle != 0 {
+            unsafe { CloseHandle(self.handle as *mut c_void) };
+            self.handle = 0;
+        }
+    }
+}
+
+fn installer_hwnd_file() -> PathBuf {
+    std::env::temp_dir().join("fontfox-installer.hwnd")
+}
+
+/// 记录主窗口 HWND，供二次启动时前置已有实例。
+pub fn record_installer_hwnd(hwnd: isize) {
+    let _ = fs::write(installer_hwnd_file(), hwnd.to_string());
+}
+
+/// 退出时清理 HWND 记录。
+pub fn clear_installer_hwnd() {
+    let _ = fs::remove_file(installer_hwnd_file());
+}
+
+fn focus_existing_installer() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    let Ok(text) = fs::read_to_string(installer_hwnd_file()) else {
+        return;
+    };
+    let Ok(raw) = text.trim().parse::<isize>() else {
+        return;
+    };
+    let hwnd = raw as *mut c_void;
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// 尝试获取独立安装程序单实例锁；若已有实例在运行则激活它并返回 `None`。
+pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "Local\\FontFoxInstallerSingleInstance\0"
+        .encode_utf16()
+        .collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return Some(SingleInstanceGuard { handle: 0 });
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(handle) };
+        focus_existing_installer();
+        return None;
+    }
+    Some(SingleInstanceGuard {
+        handle: handle as usize,
+    })
+}
+
+/// 主程序与独立安装程序之间用于触发字体重扫的命名事件。
+const INSTALL_DONE_EVENT: &str = "Local\\FontFoxInstallDone\0";
+
+/// 主程序启动后台监听线程：安装程序每完成一批安装触发事件时立即向主窗口发送刷新通知。
+pub fn spawn_install_done_watcher(app: tauri::AppHandle) {
+    use tauri::Emitter;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    std::thread::spawn(move || {
+        let name: Vec<u16> = INSTALL_DONE_EVENT.encode_utf16().collect();
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return;
+        }
+        loop {
+            let status = unsafe { WaitForSingleObject(handle, INFINITE) };
+            if status != WAIT_OBJECT_0 {
+                break;
+            }
+            let _ = app.emit("installer-finished", true);
+        }
+    });
+}
+
+/// 独立安装程序关闭「安装完成」弹窗时触发命名事件，通知正在运行的主程序刷新字体列表。
+pub fn notify_install_done() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    let name: Vec<u16> = INSTALL_DONE_EVENT.encode_utf16().collect();
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if !handle.is_null() {
+        unsafe {
+            SetEvent(handle);
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// 主程序唤起同目录 `fontfox-installer.exe`。
+pub fn launch_installer(_app: tauri::AppHandle) -> Result<(), String> {
+    let current = std::env::current_exe()
+        .map_err(|err| format!("Unable to locate main executable: {err}"))?;
+    let dir = current
+        .parent()
+        .ok_or_else(|| "Unable to determine executable directory.".to_string())?;
+    let installer = dir.join(INSTALLER_EXE_NAME);
+    if !installer.is_file() {
+        return Err(INSTALLER_NOT_FOUND.to_string());
+    }
+
+    std::process::Command::new(&installer)
+        .arg("--from-fontfox")
+        .spawn()
+        .map_err(|err| format!("Failed to launch installer: {err}"))?;
+    Ok(())
 }
 
 struct ElevatedWorker {
@@ -429,6 +594,30 @@ pub fn scan_sources(paths: Vec<String>, is_folder: bool) -> Vec<InstallCandidate
             .then_with(|| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()))
     });
     candidates
+}
+
+/// 校验拖入路径（只接受多个文件或单个文件夹），并扫描解析候选字体。
+pub fn scan_dropped_paths(paths: Vec<String>) -> Result<Vec<InstallCandidate>, String> {
+    let mut dirs: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    for raw in paths {
+        let path = Path::new(&raw);
+        if path.is_dir() {
+            dirs.push(raw);
+        } else if path.is_file() {
+            files.push(raw);
+        }
+    }
+    if dirs.len() > 1 || (!dirs.is_empty() && !files.is_empty()) {
+        return Err(DROP_MIXED_OR_MULTI_FOLDER.to_string());
+    }
+    if dirs.len() == 1 {
+        return Ok(scan_sources(dirs, true));
+    }
+    if !files.is_empty() {
+        return Ok(scan_sources(files, false));
+    }
+    Ok(Vec::new())
 }
 
 fn target_dir_for(scope: Scope) -> PathBuf {
@@ -884,6 +1073,7 @@ pub fn install_item(
             Ok(resp) if resp.ok => {
                 let target_path = registry::system_font_dir().join(&candidate.file_name);
                 add_font_resource(&target_path);
+                state.mark_installed();
                 InstallItemResult::Installed
             }
             Ok(resp) => InstallItemResult::Error {
@@ -907,6 +1097,7 @@ pub fn install_item(
                     let _ = crate::mode::drop_missing(&[qid]);
                     let _ = fs::remove_file(qpath);
                 }
+                state.mark_installed();
                 InstallItemResult::Installed
             }
             Err(err) => InstallItemResult::Error { message: err },
@@ -1085,5 +1276,37 @@ mod tests {
         assert_eq!(val["existingVersion"], "1.0");
         assert_eq!(val["existingSize"], 2048);
         assert_eq!(val["existingFileName"], "demo.ttf");
+    }
+
+    #[test]
+    fn rejects_mixed_or_multiple_dropped_folders() {
+        let base = std::env::temp_dir().join(format!(
+            "fontfox-drop-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let file_a = base.join("demo.ttf");
+        fs::create_dir_all(&dir_a).expect("create dir_a");
+        fs::create_dir_all(&dir_b).expect("create dir_b");
+        fs::write(&file_a, b"not-a-font").expect("write file_a");
+
+        let multi_dir = scan_dropped_paths(vec![
+            dir_a.to_string_lossy().to_string(),
+            dir_b.to_string_lossy().to_string(),
+        ]);
+        assert_eq!(multi_dir.err().as_deref(), Some(DROP_MIXED_OR_MULTI_FOLDER));
+
+        let mixed = scan_dropped_paths(vec![
+            dir_a.to_string_lossy().to_string(),
+            file_a.to_string_lossy().to_string(),
+        ]);
+        assert_eq!(mixed.err().as_deref(), Some(DROP_MIXED_OR_MULTI_FOLDER));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -40,24 +40,39 @@ pub fn run() {
         };
         std::process::exit(code);
     }
-    if let Some(position) = args.iter().position(|arg| arg == install::ELEVATED_INSTALL_FLAG) {
-        let code = match args.get(position + 1) {
-            Some(path) => install::run_elevated_worker(std::path::Path::new(path)),
-            None => 2,
-        };
-        std::process::exit(code);
-    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
-        .manage(install::InstallState::default())
         .setup(|app| {
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("FontFox")
+            .inner_size(1180.0, 760.0)
+            .min_inner_size(1120.0, 760.0)
+            .resizable(true)
+            .center()
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .transparent(true)
+            .additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+            )
+            .decorations(false)
+            .visible(false)
+            .shadow(true)
+            .disable_drag_drop_handler()
+            .build()?;
+
             // 上次会话中被 GDI 锁定的字体文件，在这里Retry清理。
             std::thread::spawn(delete::retry_pending);
 
             // 跟随系统「应用模式」：注册表变化时推给前端。
             theme::spawn_watcher(app.handle().clone());
+            // 监听独立安装程序完成信号，即时触发字体列表刷新。
+            install::spawn_install_done_watcher(app.handle().clone());
             update::cleanup_stale_updates();
 
             Ok(())
@@ -72,12 +87,7 @@ pub fn run() {
             commands::load_library,
             commands::save_library,
             commands::export_fonts,
-            commands::pick_install_files,
-            commands::pick_install_folder,
-            commands::scan_install_sources,
-            commands::begin_install_session,
-            commands::install_font_item,
-            commands::end_install_session,
+            commands::launch_installer,
             mica::mica_supported,
             mica::set_window_mica,
             commands::app_info,
@@ -110,6 +120,89 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("FontFox failed to start");
+}
+
+/// 独立字体安装模块（`fontfox-installer.exe`）入口。
+pub fn run_installer() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(position) = args.iter().position(|arg| arg == install::ELEVATED_INSTALL_FLAG) {
+        let code = match args.get(position + 1) {
+            Some(path) => install::run_elevated_worker(std::path::Path::new(path)),
+            None => 2,
+        };
+        std::process::exit(code);
+    }
+
+    let Some(_instance_guard) = install::acquire_single_instance() else {
+        return;
+    };
+
+    let initial_paths: Vec<String> = args
+        .into_iter()
+        .skip(1)
+        .filter(|arg| !arg.starts_with("--") && !arg.trim().is_empty())
+        .collect();
+    let install_state = std::sync::Arc::new(install::InstallState::with_initial_paths(initial_paths));
+    let exit_state = std::sync::Arc::clone(&install_state);
+
+    let app = tauri::Builder::default()
+        .manage(install_state)
+        .setup(|app| {
+            let window = tauri::WebviewWindowBuilder::new(
+                app,
+                "installer",
+                tauri::WebviewUrl::App("installer.html".into()),
+            )
+            .title("FontFox")
+            .inner_size(720.0, 620.0)
+            .resizable(false)
+            .center()
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .transparent(true)
+            .additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+            )
+            .decorations(false)
+            .visible(false)
+            .shadow(true)
+            .build()?;
+
+            if let Ok(hwnd) = window.hwnd() {
+                install::record_installer_hwnd(hwnd.0 as isize);
+            }
+            theme::spawn_watcher(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::system_theme,
+            commands::system_locale,
+            commands::list_languages,
+            commands::load_language,
+            mica::mica_supported,
+            mica::set_window_mica,
+            commands::take_initial_install_paths,
+            commands::pick_install_files,
+            commands::pick_install_folder,
+            commands::scan_install_sources,
+            commands::scan_dropped_paths,
+            commands::begin_install_session,
+            commands::install_font_item,
+            commands::end_install_session,
+            commands::notify_install_done,
+        ])
+        .build(tauri::generate_context!())
+        .expect("FontFox Installer failed to start");
+
+    app.run(move |_, event| {
+        let _keep = &_instance_guard;
+        if let tauri::RunEvent::Exit = event {
+            install::clear_installer_hwnd();
+            if exit_state.take_installed() {
+                install::notify_install_done();
+            }
+        }
+    });
 }
 /// 卸载恢复：失败时弹原生「Retry」对话框（只有Retry，关闭窗口也Retry），
 /// 连续Retry 4 次仍失败则把隔离字体复制到桌面文件夹，并提示手动重新安装。

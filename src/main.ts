@@ -13,7 +13,6 @@ import logoUrl from "../docs/img/Logo.svg?url";
 import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
-import { openInstallWizard } from "./install";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
 import { renderDetail, renderFamilyDetail } from "./detail";
 import { protectionLabel } from "./types";
@@ -189,6 +188,22 @@ let rowHeights: number[] = [];
 
 
 /* ───────────────────────────── 通用 UI ───────────────────────────── */
+
+/** 通用错误模态弹窗：标题「错误」，正文为后端返回内容，仅一个高亮「好」按钮。 */
+function showErrorDialog(message: string): void {
+  const shell = buildModal({ title: t("dialog.errorTitle"), closable: false });
+  const { overlay, body, footer } = shell;
+  body.appendChild(el("p", "modal__lead", message));
+
+  const ok = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
+  ok.type = "button";
+  const dismiss = (): void => dismissModal(overlay);
+  ok.addEventListener("click", dismiss);
+  footer.appendChild(ok);
+
+  presentModal(overlay, dismiss);
+  ok.focus();
+}
 
 /** 右上角提示条：新提示置顶，计时结束后淡出。 */
 function toast(message: string, danger = false): void {
@@ -1668,14 +1683,14 @@ function toggleMoreMenu(): void {
     {
       label: t("more.install"),
       icon: "import",
-      run: () =>
-        openInstallWizard({
-          buildModal,
-          presentModal,
-          dismissModal,
-          toast,
-          refresh,
-        }),
+      run: () => {
+        void api.launchInstaller().catch((err) => {
+          const msg = errorText(err);
+          showErrorDialog(
+            msg.includes("INSTALLER_NOT_FOUND") ? t("install.moduleMissing") : msg,
+          );
+        });
+      },
     },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
@@ -1777,7 +1792,7 @@ function renderDetailPane(): void {
           reveal: (target) => {
             void api
               .revealPath(target.path)
-              .catch((err) => toast(errorText(err), true));
+              .catch((err) => showErrorDialog(errorText(err)));
           },
           invertSelection: () => invertSelection(),
           clearSelection: () => clearSelection(),
@@ -1821,7 +1836,7 @@ function renderDetailPane(): void {
       reveal: (target) => {
         void api
           .revealPath(target.path)
-          .catch((err) => toast(errorText(err), true));
+          .catch((err) => showErrorDialog(errorText(err)));
       },
       invertSelection: () => invertSelection(),
       clearSelection: () => clearSelection(),
@@ -1860,7 +1875,7 @@ async function exportFonts(entries: FontEntry[]): Promise<void> {
     });
     if (count > 0) toast(t("toast.exported", { count }));
   } catch (err) {
-    toast(errorText(err), true);
+    showErrorDialog(errorText(err));
   }
 }
 let refreshSeq = 0;
@@ -1879,8 +1894,8 @@ async function refresh(): Promise<boolean> {
     extrasFetched.clear();
     pool.resetBitmaps();
 
-    for (const warning of payload.lockedFiles) {
-      toast(warning, true);
+    if (payload.lockedFiles.length > 0) {
+      showErrorDialog(payload.lockedFiles.join("\n"));
     }
     applyFilter();
     const ids = new Set(state.fonts.map((f) => f.id));
@@ -1894,7 +1909,7 @@ async function refresh(): Promise<boolean> {
     return true;
   } catch (err) {
     if (seq === refreshSeq) {
-      toast(t("toast.scanFailed", { error: errorText(err) }), true);
+      showErrorDialog(errorText(err));
     }
     return false;
   } finally {
@@ -2081,7 +2096,7 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
   }
   // 等开关恢复可点、后台写入彻底结束后再弹提示，避免和禁用态重叠
   if (outcome === "ok") toast(message);
-  else if (outcome === "error") toast(message, true);
+  else if (outcome === "error") showErrorDialog(message);
 }
 
 /** 清理已不在当前筛选结果中的选中项，避免视图切换/移除后残留幽灵选中。 */
@@ -2177,7 +2192,7 @@ function describeDelete(report: DeleteReport, count: number): void {
     return;
   }
   if (report.errors.length > 0) {
-    toast(report.errors.join("；") , true);
+    showErrorDialog(report.errors.join("\n"));
   }
   if (report.lockedCount > 0) {
     showFontsLockedNotice();
@@ -2200,7 +2215,7 @@ async function performDelete(entries: FontEntry[]): Promise<void> {
     const report = await api.deleteFonts(entries.map((e) => e.id));
     describeDelete(report, entries.length);
   } catch (err) {
-    toast(errorText(err), true);
+    showErrorDialog(errorText(err));
   } finally {
     clearSelection();
     await refresh();
@@ -2211,12 +2226,12 @@ async function cleanMissing(entry: FontEntry): Promise<void> {
   try {
     const report = await api.cleanMissing([entry.id]);
     if (report.errors.length > 0) {
-      toast(report.errors.join("；"), true);
+      showErrorDialog(report.errors.join("\n"));
     } else {
       toast(t("toast.cleaned", { name: entry.family }));
     }
   } catch (err) {
-    toast(errorText(err), true);
+    showErrorDialog(errorText(err));
   } finally {
     await refresh();
   }
@@ -2400,7 +2415,7 @@ const GITHUB_RELEASES = "https://github.com/AomiRaku/font-fox/releases/latest";
 const GITHUB_ISSUES = "https://github.com/AomiRaku/font-fox/issues";
 
 function openExternal(url: string): void {
-  void api.openUrl(url).catch((err) => toast(errorText(err), true));
+  void api.openUrl(url).catch((err) => showErrorDialog(errorText(err)));
 }
 
 /** 独立窗口：开源许可（声明 / 许可证 / 第三方组件）。 */
@@ -2765,7 +2780,7 @@ async function openAbout(): Promise<void> {
   try {
     payload = await api.about();
   } catch (err) {
-    toast(errorText(err), true);
+    showErrorDialog(errorText(err));
     return;
   }
 
@@ -3209,7 +3224,7 @@ function openSettings(): void {
       dismiss();
       openSettings();
     } catch (err) {
-      toast(errorText(err), true);
+      showErrorDialog(errorText(err));
       languageSelect.setValue(state.settings.language);
     }
   }
@@ -3376,7 +3391,7 @@ async function runReset(): Promise<void> {
     await showResetDone();
   } catch (err) {
     suppressPersistence = false;
-    toast(errorText(err), true);
+    showErrorDialog(errorText(err));
   }
 }
 
@@ -3424,7 +3439,7 @@ function askResetExtra(
           await api.moveDisabledToDesktop(extra.map((file) => file.path));
           finish(true);
         } catch (err) {
-          toast(errorText(err), true);
+          showErrorDialog(errorText(err));
           setBusy(false);
         }
       })();
@@ -3436,7 +3451,7 @@ function askResetExtra(
           await api.adoptDisabledFiles(extra.map((file) => file.path));
           finish(true);
         } catch (err) {
-          toast(errorText(err), true);
+          showErrorDialog(errorText(err));
           setBusy(false);
         }
       })();
@@ -3480,7 +3495,7 @@ function askResetMissing(
           dismissModal(overlay);
           resolve(true);
         } catch (err) {
-          toast(errorText(err), true);
+          showErrorDialog(errorText(err));
           drop.disabled = false;
         }
       })();
@@ -3552,7 +3567,7 @@ function showResetDone(): Promise<void> {
     restart.type = "button";
     footer.appendChild(restart);
     restart.addEventListener("click", () => {
-      void api.restartApp().catch((err) => toast(errorText(err), true));
+      void api.restartApp().catch((err) => showErrorDialog(errorText(err)));
       resolve();
     });
     presentModal(overlay);
@@ -3622,7 +3637,7 @@ function askAdoptDisabled(
           await api.adoptDisabledFiles(extra.map((file) => file.path));
           await refresh();
         } catch (err) {
-          toast(errorText(err), true);
+          showErrorDialog(errorText(err));
           setBusy(false);
           return;
         }
@@ -3641,7 +3656,7 @@ function askAdoptDisabled(
           await api.removeExtraDisabled(extra.map((file) => file.path));
           await refresh();
         } catch (err) {
-          toast(errorText(err), true);
+          showErrorDialog(errorText(err));
           setBusy(false);
           return;
         }
@@ -3700,7 +3715,7 @@ function askDropMissingDisabled(
           await api.dropMissingDisabled(missing.map((record) => record.id));
           await refresh();
         } catch (err) {
-          toast(errorText(err), true);
+          showErrorDialog(errorText(err));
           drop.disabled = false;
           later.disabled = false;
           return;
@@ -3726,7 +3741,7 @@ function onListScroll(): void {
 }
 
 function openDevTools(): void {
-  void api.openDevTools().catch((err) => toast(errorText(err), true));
+  void api.openDevTools().catch((err) => showErrorDialog(errorText(err)));
 }
 
 function bindShellBehavior(): void {
@@ -3749,8 +3764,8 @@ function bindShellBehavior(): void {
             run: async () => {
               try {
                 await writeText(selected);
-              } catch {
-                toast(t("toast.clipboardFailed"), true);
+              } catch (err) {
+                showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
               }
             },
           },
@@ -3835,8 +3850,8 @@ function bindInputMenu(input: HTMLInputElement): void {
           run: async () => {
             try {
               await writeText(selected);
-            } catch {
-              toast(t("toast.clipboardFailed"), true);
+            } catch (err) {
+              showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
             }
           },
         },
@@ -3846,8 +3861,8 @@ function bindInputMenu(input: HTMLInputElement): void {
             try {
               const text = await readText();
               if (text) insert(text);
-            } catch {
-              toast(t("toast.clipboardFailed"), true);
+            } catch (err) {
+              showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
             }
           },
         },
@@ -3858,8 +3873,8 @@ function bindInputMenu(input: HTMLInputElement): void {
             try {
               await writeText(selected);
               insert("");
-            } catch {
-              toast(t("toast.clipboardFailed"), true);
+            } catch (err) {
+              showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
             }
           },
         },
@@ -3881,7 +3896,7 @@ function scheduleLibrarySave(): void {
   libraryTimer = window.setTimeout(() => {
     libraryTimer = 0;
     libraryDirty = false;
-    void api.saveLibrary(state.library).catch((err) => toast(errorText(err), true));
+    void api.saveLibrary(state.library).catch((err) => showErrorDialog(errorText(err)));
   }, 250);
 }
 
@@ -4739,6 +4754,10 @@ function bindEvents(): void {
   void listen<string>("system-theme", (event) => {
     nativeTheme = event.payload === "light" ? "light" : "dark";
     syncSystemTheme();
+  });
+  // 独立安装模块完成安装并退出时，自动重新扫描字体库
+  void listen<boolean>("installer-finished", () => {
+    void refresh();
   });
   systemTheme.addEventListener("change", () => {
     if (nativeTheme === null) syncSystemTheme();

@@ -1670,19 +1670,49 @@ html[data-detail-ready="true"] .pane--detail {
   margin-bottom: var(--sp-4);
   padding: var(--sp-4);
   background: color-mix(in srgb, var(--bg-raised) 50%, transparent);
-  border-radius: var(--radius);
+  border-radius: 0;
   overflow: hidden;
 }
 
-/* 字族详情样字：背后叠两层描边牌（向右下偏移 5 / 10px），暗示包含多个样式 */
+.detail__sample > img {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* 字族详情样字：顶层与单字体样式一致（无描边、直角），背后两层向右下偏移 5 / 10px 且裁剪为不重叠的 L 形边带 */
 .detail__sample--stack {
   width: calc(100% - 10px);
   margin-bottom: calc(var(--sp-4) + 10px);
-  box-shadow:
-    5px 5px 0 -1px var(--bg-raised),
-    5px 5px 0 0 var(--line),
-    10px 10px 0 -1px var(--bg-raised),
-    10px 10px 0 0 var(--line);
+  overflow: visible;
+  z-index: 0;
+}
+
+.detail__sample--stack::before,
+.detail__sample--stack::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(100% - 5px) 0,
+    100% 0,
+    100% 100%,
+    0 100%,
+    0 calc(100% - 5px),
+    calc(100% - 5px) calc(100% - 5px)
+  );
+}
+
+.detail__sample--stack::before {
+  transform: translate(5px, 5px);
+  z-index: -1;
+  background: color-mix(in srgb, var(--bg-raised) 32%, transparent);
+}
+
+.detail__sample--stack::after {
+  transform: translate(10px, 10px);
+  z-index: -2;
+  background: color-mix(in srgb, var(--bg-raised) 18%, transparent);
 }
 
 .detail__sample-config {
@@ -3842,7 +3872,7 @@ html[data-theme="dark"] .about__wordmark--dark {
   align-items: center;
   gap: var(--sp-3);
   width: 100%;
-  padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-5);
+  padding: var(--sp-4);
   border: 0;
   border-radius: var(--radius);
   background: var(--row-alt);
@@ -3853,24 +3883,16 @@ html[data-theme="dark"] .about__wordmark--dark {
   transition: background-color 50ms ease-out;
 }
 
-.install-option:hover {
+.install-option:hover:not(:disabled) {
   background: var(--row-hover);
 }
 
-.install-option.is-selected,
-.install-option.is-selected:hover {
+.install-option:active:not(:disabled) {
   background: var(--row-selected);
 }
 
-.install-option.is-selected::before {
-  content: "";
-  position: absolute;
-  left: var(--sp-2);
-  top: 50%;
-  transform: translateY(-50%);
-  width: var(--indicator-w);
-  height: var(--indicator-h);
-  background: var(--brand);
+.install-option:disabled {
+  opacity: 0.45;
 }
 
 .install-option__icon {
@@ -3883,8 +3905,7 @@ html[data-theme="dark"] .about__wordmark--dark {
   color: var(--muted);
 }
 
-.install-option:hover .install-option__icon,
-.install-option.is-selected .install-option__icon {
+.install-option:hover:not(:disabled) .install-option__icon {
   color: var(--ink);
 }
 
@@ -4180,4 +4201,162 @@ html[data-theme="dark"] .about__wordmark--dark {
   text-align: center;
   font-size: var(--fs-xs);
   color: var(--muted);
+}
+
+/* ── 独立安装程序窗口壳与虚线拖放区 ─────────────────────────────── */
+.installer-app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+html[data-mica="full"] .installer-app {
+  background: transparent;
+}
+
+.installer-titlebar {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 20px var(--sp-5) 0;
+  user-select: none;
+}
+
+.installer-titlebar .window-actions {
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  margin-right: 0;
+}
+
+.installer-titlebar__title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+  transition: opacity 120ms ease-out;
+}
+
+html[data-focused="false"] .installer-titlebar__title {
+  opacity: 0.5;
+}
+
+.installer-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.installer-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.installer-view--center {
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-5);
+}
+
+.installer-view__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: 20px var(--sp-5) 0;
+}
+
+.installer-view__body--list {
+  gap: var(--sp-3);
+}
+
+.installer-view__footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: 20px var(--sp-5);
+}
+
+.installer-view__footer .btn {
+  flex: 0 0 auto;
+  height: 34px;
+  min-width: 67px;
+  padding: 0 18px;
+  font-size: var(--fs-base);
+  border-radius: var(--radius);
+}
+
+.install-list--page {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.install-dropzone {
+  flex: 1 1 auto;
+  min-height: 140px;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--row-alt);
+  text-align: center;
+  cursor: default;
+  transition:
+    background-color 50ms ease-out,
+    border-color 50ms ease-out;
+}
+
+.install-dropzone.is-dragover {
+  border-color: var(--brand);
+  background: var(--brand-weak);
+}
+
+.install-dropzone__icon {
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+  transition: color 50ms ease-out;
+}
+
+.install-dropzone.is-dragover .install-dropzone__icon {
+  color: var(--brand);
+}
+
+.install-dropzone__title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.install-dropzone.is-dragover .install-dropzone__title {
+  color: var(--ink);
+}
+
+.install-dropzone__sub {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.modal--installer {
+  padding: var(--sp-4);
 }
