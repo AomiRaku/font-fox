@@ -4,6 +4,7 @@
 /** 轻量右键菜单：单实例、点击外部 / Esc / 滚动即关闭。 */
 
 import { icon, type IconName } from "./icons";
+import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
 
 export interface MenuItem {
   label: string;
@@ -19,7 +20,9 @@ export interface MenuItem {
 }
 
 let openMenu: HTMLElement | null = null;
+let openMenuAnchor: HTMLElement | null = null;
 let openSubmenuEl: HTMLElement | null = null;
+let openSubmenuParent: HTMLElement | null = null;
 let closeTimer = 0;
 let cleanup: (() => void) | null = null;
 
@@ -31,15 +34,27 @@ function labelNode(text: string): HTMLSpanElement {
 }
 
 function closeSubmenu(): void {
-  openSubmenuEl?.remove();
+  openSubmenuParent?.classList.remove("is-open");
+  openSubmenuParent = null;
+  if (!openSubmenuEl) return;
+  detachOverlayScrollbar(openSubmenuEl);
+  openSubmenuEl.remove();
   openSubmenuEl = null;
 }
 
-export function closeContextMenu(): void {
+function scheduleCloseSubmenu(): void {
+  window.clearTimeout(closeTimer);
+  closeTimer = window.setTimeout(closeSubmenu, 120);
+}
+
+/** 关闭当前右键菜单；传入 `within` 时仅关闭锚点位于该容器内的菜单。 */
+export function closeContextMenu(within?: HTMLElement): void {
+  if (within && (!openMenuAnchor || !within.contains(openMenuAnchor))) return;
   window.clearTimeout(closeTimer);
   closeSubmenu();
   openMenu?.remove();
   openMenu = null;
+  openMenuAnchor = null;
   cleanup?.();
   cleanup = null;
 }
@@ -47,7 +62,10 @@ export function closeContextMenu(): void {
 /** 在触发项右侧展开二级菜单，右侧放不下就翻到左边。 */
 function openSubmenu(parent: HTMLElement, items: MenuItem[]): void {
   window.clearTimeout(closeTimer);
+  if (openSubmenuEl && openSubmenuParent === parent) return;
   closeSubmenu();
+  openSubmenuParent = parent;
+  parent.classList.add("is-open");
 
   const menu = document.createElement("div");
   menu.className = "ctx ctx--submenu";
@@ -71,10 +89,12 @@ function openSubmenu(parent: HTMLElement, items: MenuItem[]): void {
     menu.appendChild(button);
   }
   menu.addEventListener("mouseenter", () => window.clearTimeout(closeTimer));
-  menu.addEventListener("mouseleave", () => {
-    closeTimer = window.setTimeout(closeSubmenu, 120);
-  });
+  menu.addEventListener("mouseleave", scheduleCloseSubmenu);
   document.body.appendChild(menu);
+
+  const maxH = Math.max(120, window.innerHeight - 8);
+  menu.style.maxHeight = `${maxH}px`;
+  attachOverlayScrollbar(menu)?.setInset(4).setPinned(true);
 
   const rect = parent.getBoundingClientRect();
   const size = menu.getBoundingClientRect();
@@ -127,9 +147,11 @@ export function openContextMenu(
     if (item.danger) button.classList.add("ctx__item--danger");
     if (item.disabled) {
       button.disabled = true;
+      button.addEventListener("mouseenter", closeSubmenu);
     } else if (item.children && item.children.length > 0) {
       const children = item.children ?? [];
       button.addEventListener("mouseenter", () => openSubmenu(button, children));
+      button.addEventListener("mouseleave", scheduleCloseSubmenu);
     } else {
       button.addEventListener("mouseenter", closeSubmenu);
       button.addEventListener("click", () => {
@@ -140,6 +162,7 @@ export function openContextMenu(
     menu.appendChild(button);
   }
 
+  menu.addEventListener("mouseleave", scheduleCloseSubmenu);
   document.body.appendChild(menu);
 
   // 先量尺寸再落位，避免贴边溢出
@@ -156,8 +179,15 @@ export function openContextMenu(
 
   const onPointerDown = (event: PointerEvent): void => {
     const target = event.target as Node | null;
-    // 二级菜单是独立节点，命中它时不能关掉整组菜单
-    if (menu.contains(target) || openSubmenuEl?.contains(target) || options.anchor?.contains(target)) return;
+    // 二级菜单及其悬浮滚动条是独立节点，命中时不能关掉整组菜单
+    if (
+      menu.contains(target) ||
+      openSubmenuEl?.contains(target) ||
+      options.anchor?.contains(target) ||
+      (target instanceof Element && target.closest(".ovl-scroll"))
+    ) {
+      return;
+    }
     closeContextMenu();
   };
   const onKeyDown = (event: KeyboardEvent): void => {
@@ -166,21 +196,28 @@ export function openContextMenu(
       closeContextMenu();
     }
   };
-  const onScroll = (): void => closeContextMenu();
+  const onScroll = (event: Event): void => {
+    const target = event.target as Node | null;
+    if (target && openSubmenuEl?.contains(target)) return;
+    closeContextMenu();
+  };
+
+  const onDismiss = (): void => closeContextMenu();
 
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKeyDown, true);
-  window.addEventListener("blur", closeContextMenu);
-  window.addEventListener("resize", closeContextMenu);
+  window.addEventListener("blur", onDismiss);
+  window.addEventListener("resize", onDismiss);
   document.addEventListener("scroll", onScroll, true);
 
   cleanup = () => {
     options.onClose?.();
     document.removeEventListener("pointerdown", onPointerDown, true);
     document.removeEventListener("keydown", onKeyDown, true);
-    window.removeEventListener("blur", closeContextMenu);
-    window.removeEventListener("resize", closeContextMenu);
+    window.removeEventListener("blur", onDismiss);
+    window.removeEventListener("resize", onDismiss);
     document.removeEventListener("scroll", onScroll, true);
   };
   openMenu = menu;
+  openMenuAnchor = options.anchor ?? null;
 }

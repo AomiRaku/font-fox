@@ -7,7 +7,8 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +23,9 @@ const DOWNLOAD_BASE: &str = "https://github.com/AomiRaku/font-fox/releases/lates
 const DOWNLOAD_EVENT: &str = "update-download";
 const RELEASE_NOT_FOUND: &str = "RELEASE_NOT_FOUND";
 
-static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
-static DOWNLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// 当前进行中的下载取消标志；取消时立即置位并清空槽位，允许立即换源重试。
+static ACTIVE_DOWNLOAD: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,20 +215,33 @@ fn emit_progress(app: &AppHandle, downloaded: u64, total: u64, speed_kbps: f64) 
     );
 }
 
-fn download_sync(app: &AppHandle, source: &str, version: &str) -> Result<String, String> {
+fn download_sync(
+    app: &AppHandle,
+    source: &str,
+    version: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<String, String> {
     let version = normalize_version(version)?;
     let url = download_url(source, &version);
     let dir = update_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|err| format!("Unable to create download directory: {err}"))?;
-    let path = download_path(&version);
-    let _ = std::fs::remove_file(&path);
+    let seq = DOWNLOAD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    let part_path = dir.join(format!(
+        "FontFox_{version}_x64.{}.{seq}.part",
+        std::process::id()
+    ));
+    let final_path = download_path(&version);
+    let _ = std::fs::remove_file(&part_path);
 
     let mut response = client()?
         .get(url)
         .timeout(Duration::from_secs(300))
         .send()
         .map_err(|err| format!("Update download failed: {err}"))?;
+    if cancel.load(AtomicOrdering::SeqCst) {
+        return Err("Download canceled".to_string());
+    }
     if !response.status().is_success() {
         return Err(format!(
             "Update download failed: HTTP {}",
@@ -234,8 +249,8 @@ fn download_sync(app: &AppHandle, source: &str, version: &str) -> Result<String,
         ));
     }
     let total = response.content_length().unwrap_or(0);
-    let mut file =
-        File::create(&path).map_err(|err| format!("Unable to create installer package: {err}"))?;
+    let mut file = File::create(&part_path)
+        .map_err(|err| format!("Unable to create installer package: {err}"))?;
 
     let mut buffer = vec![0u8; 64 * 1024];
     let mut downloaded = 0u64;
@@ -245,9 +260,9 @@ fn download_sync(app: &AppHandle, source: &str, version: &str) -> Result<String,
     emit_progress(app, 0, total, 0.0);
 
     loop {
-        if DOWNLOAD_CANCEL.load(AtomicOrdering::SeqCst) {
+        if cancel.load(AtomicOrdering::SeqCst) {
             drop(file);
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&part_path);
             return Err("Download canceled".to_string());
         }
         let read = match response.read(&mut buffer) {
@@ -255,13 +270,18 @@ fn download_sync(app: &AppHandle, source: &str, version: &str) -> Result<String,
             Ok(read) => read,
             Err(err) => {
                 drop(file);
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&part_path);
                 return Err(format!("Update download failed: {err}"));
             }
         };
+        if cancel.load(AtomicOrdering::SeqCst) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            return Err("Download canceled".to_string());
+        }
         if let Err(err) = file.write_all(&buffer[..read]) {
             drop(file);
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&part_path);
             return Err(format!("Failed to write installer package: {err}"));
         }
         downloaded += read as u64;
@@ -276,30 +296,56 @@ fn download_sync(app: &AppHandle, source: &str, version: &str) -> Result<String,
         }
     }
 
+    if cancel.load(AtomicOrdering::SeqCst) {
+        drop(file);
+        let _ = std::fs::remove_file(&part_path);
+        return Err("Download canceled".to_string());
+    }
     if let Err(err) = file.flush() {
         drop(file);
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&part_path);
         return Err(format!("Failed to write installer package: {err}"));
     }
     drop(file);
     if total > 0 && downloaded != total {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&part_path);
         return Err("Downloaded installer is incomplete".to_string());
     }
-    let valid = File::open(&path)
+    let valid = File::open(&part_path)
         .and_then(|mut file| {
             let mut magic = [0u8; 2];
             file.read_exact(&mut magic).map(|_| &magic == b"MZ")
         })
         .unwrap_or(false);
     if !valid {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&part_path);
         return Err("Downloaded installer format is invalid".to_string());
     }
-    if let Ok(metadata) = std::fs::metadata(&path) {
+    let _ = std::fs::remove_file(&final_path);
+    if let Err(err) = std::fs::rename(&part_path, &final_path) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err(format!("Failed to finalize installer package: {err}"));
+    }
+    if let Ok(metadata) = std::fs::metadata(&final_path) {
         emit_progress(app, downloaded, total.max(metadata.len()), 0.0);
     }
-    Ok(path.to_string_lossy().to_string())
+    Ok(final_path.to_string_lossy().to_string())
+}
+
+struct DownloadSlotGuard(Arc<AtomicBool>);
+
+impl Drop for DownloadSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = ACTIVE_DOWNLOAD.lock() {
+            if slot
+                .as_ref()
+                .map(|current| Arc::ptr_eq(current, &self.0))
+                .unwrap_or(false)
+            {
+                *slot = None;
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -308,22 +354,45 @@ pub async fn download_update(
     source: String,
     version: String,
 ) -> Result<String, String> {
-    if DOWNLOAD_ACTIVE.swap(true, AtomicOrdering::SeqCst) {
-        return Err("An update is already being downloaded".to_string());
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = ACTIVE_DOWNLOAD
+            .lock()
+            .map_err(|_| "Download state lock is unavailable".to_string())?;
+        if slot.is_some() {
+            return Err("An update is already being downloaded".to_string());
+        }
+        *slot = Some(cancel.clone());
     }
-    DOWNLOAD_CANCEL.store(false, AtomicOrdering::SeqCst);
+    let _guard = DownloadSlotGuard(cancel.clone());
     let app_for_task = app.clone();
+    let cancel_for_task = cancel.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        download_sync(&app_for_task, &source, &version)
+        download_sync(&app_for_task, &source, &version, &cancel_for_task)
     })
     .await;
-    DOWNLOAD_ACTIVE.store(false, AtomicOrdering::SeqCst);
     result.map_err(|err| format!("Update download failed: {err}"))?
 }
 
 #[tauri::command]
 pub fn cancel_update_download() {
-    DOWNLOAD_CANCEL.store(true, AtomicOrdering::SeqCst);
+    if let Ok(mut slot) = ACTIVE_DOWNLOAD.lock() {
+        if let Some(flag) = slot.take() {
+            flag.store(true, AtomicOrdering::SeqCst);
+        }
+    }
+}
+
+/// 去除 `canonicalize()` 产生的 `\\?\` verbatim 前缀，避免 Win32 `ShellExecuteExW` 拒绝启动。
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.as_os_str().to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 fn launch_installer(path: &Path) -> Result<(), String> {
@@ -333,8 +402,9 @@ fn launch_installer(path: &Path) -> Result<(), String> {
     const ERROR_CANCELLED: u32 = 1223;
     const SW_SHOWNORMAL: i32 = 1;
 
+    let clean_path = strip_verbatim_prefix(path);
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-    let file: Vec<u16> = path
+    let file: Vec<u16> = clean_path
         .as_os_str()
         .to_string_lossy()
         .encode_utf16()
@@ -364,18 +434,30 @@ fn launch_installer(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn install_update(app: AppHandle, path: String) -> Result<(), String> {
-    let dir = update_dir();
-    let canonical_dir = dir
-        .canonicalize()
-        .map_err(|err| format!("Update directory does not exist: {err}"))?;
-    let canonical_path = Path::new(&path)
-        .canonicalize()
-        .map_err(|err| format!("Installer package does not exist: {err}"))?;
-    if !canonical_path.starts_with(&canonical_dir) {
-        return Err("Invalid installer path".to_string());
-    }
-    launch_installer(&canonical_path)?;
+pub async fn install_update(app: AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let dir = update_dir();
+        let canonical_dir = dir
+            .canonicalize()
+            .map_err(|err| format!("Update directory does not exist: {err}"))?;
+        let canonical_path = Path::new(&path)
+            .canonicalize()
+            .map_err(|err| format!("Installer package does not exist: {err}"))?;
+        let is_exe = canonical_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if !canonical_path.is_file()
+            || canonical_path.parent() != Some(canonical_dir.as_path())
+            || !is_exe
+        {
+            return Err("Invalid installer path".to_string());
+        }
+        launch_installer(&canonical_path)
+    })
+    .await
+    .map_err(|err| format!("Unable to start installer: {err}"))??;
     app.exit(0);
     Ok(())
 }
@@ -414,6 +496,18 @@ mod tests {
         assert_eq!(
             api_url("github", Some("v1000.3")),
             "https://api.github.com/repos/AomiRaku/font-fox/releases/tags/v1000.3"
+        );
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\Demo\app.exe")),
+            PathBuf::from(r"C:\Users\Demo\app.exe")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\app.exe")),
+            PathBuf::from(r"\\server\share\app.exe")
         );
     }
 }

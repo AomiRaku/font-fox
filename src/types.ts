@@ -64,6 +64,8 @@ export interface FontEntry {
   hinting: boolean;
   /** 可变字体的全部可调轴。 */
   axes: FontAxis[];
+  /** TTC 文件中匹配到的 face 索引（非 TTC 为 0）。 */
+  faceIndex?: number;
   scope: Scope;
   fileName: string;
   path: string;

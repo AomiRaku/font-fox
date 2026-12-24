@@ -151,6 +151,7 @@
             title="分组依据" aria-label="分组依据"
             data-i18n-title="toolbar.group" data-i18n-aria="toolbar.group">
             <span class="icon-slot" data-icon="expand-all"></span>
+            <span id="group-label" class="filter-label" hidden></span>
           </button>
 
           <div id="view-cluster" class="cluster cluster--view" role="group" data-active="compact" aria-label="视图模式" data-i18n-aria="toolbar.viewGroup">
@@ -169,6 +170,7 @@
               class="input input--preview"
               type="text"
               placeholder="输入文字预览" data-i18n-placeholder="toolbar.previewInput"
+              maxlength="512"
               spellcheck="false"
               aria-label="预览文本" data-i18n-aria="toolbar.previewLabel"
             />

@@ -28,6 +28,8 @@ export interface RowContext {
   pool: PreviewPool;
   selectedIds: ReadonlySet<string>;
   favoriteIds: ReadonlySet<string>;
+  isTogglePending?: (id: string) => boolean;
+  effectiveHidden?: (entry: FontEntry) => boolean;
   handlers: RowHandlers;
 }
 
@@ -71,7 +73,7 @@ function lockIcon(title: string): SVGSVGElement {
 }
 
 /** 启用状态开关：开=未被列为 Inactive，关=已隐藏；受保护字体显示锁。 */
-function buildSwitch(entry: FontEntry, handlers: RowHandlers): HTMLElement {
+function buildSwitch(entry: FontEntry, ctx: RowContext): HTMLElement {
   if (!entry.exists) {
     return el("span", "cell__dash", "—");
   }
@@ -84,9 +86,12 @@ function buildSwitch(entry: FontEntry, handlers: RowHandlers): HTMLElement {
     );
     return holder;
   }
-  const on = !entry.hidden;
-  const button = el("button", "switch");
+  const hidden = ctx.effectiveHidden ? ctx.effectiveHidden(entry) : entry.hidden;
+  const on = !hidden;
+  const pending = ctx.isTogglePending?.(entry.id) ?? false;
+  const button = el("button", pending ? "switch switch--pending" : "switch") as HTMLButtonElement;
   button.type = "button";
+  button.disabled = pending;
   button.setAttribute("role", "switch");
   button.setAttribute("aria-checked", String(on));
   button.appendChild(el("span", "switch__knob"));
@@ -98,7 +103,7 @@ function buildSwitch(entry: FontEntry, handlers: RowHandlers): HTMLElement {
       : t("switch.off");
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      handlers.toggleHidden(entry);
+      ctx.handlers.toggleHidden(entry);
     });
   }
   return button;
@@ -184,7 +189,7 @@ export function buildCompactRow(
 
   // 启用开关固定在最后一列
   const switchCell = el("div", "cell cell--switch");
-  switchCell.appendChild(buildSwitch(entry, ctx.handlers));
+  switchCell.appendChild(buildSwitch(entry, ctx));
   row.appendChild(switchCell);
   return row;
 }
@@ -216,7 +221,7 @@ export function buildPreviewRow(
   row.appendChild(previewSample(entry, ctx));
 
   const switchCell = el("div", "cell cell--switch row__switch");
-  switchCell.appendChild(buildSwitch(entry, ctx.handlers));
+  switchCell.appendChild(buildSwitch(entry, ctx));
   row.appendChild(switchCell);
   return row;
 }
@@ -378,6 +383,10 @@ export interface FamilyRowOptions {
   totalSize: string;
   /** 总控开关：全部启用为 on。 */
   enabled: boolean;
+  /** 动态读取当前总控开关状态（含待完成切换的预期态）。 */
+  isEnabled?: () => boolean;
+  /** 动态读取该字族是否有成员正等待后台切换完成。 */
+  isPending?: () => boolean;
   /** 整族都已停用：字族标题跟随普通行变灰。 */
   hidden?: boolean;
   /** 整族文件都已缺失：字族标题改用缺失样式。 */
@@ -493,7 +502,9 @@ export function buildFamilyRow(
         );
         switchCell.appendChild(holder);
       } else {
-        switchCell.appendChild(buildFamilySwitch(options.enabled, options.onToggleHidden));
+        const enabledNow = options.isEnabled ? options.isEnabled() : options.enabled;
+        const pendingNow = options.isPending ? options.isPending() : false;
+        switchCell.appendChild(buildFamilySwitch(enabledNow, options.onToggleHidden, pendingNow));
       }
       row.appendChild(switchCell);
 
@@ -518,9 +529,10 @@ export function buildFamilyRow(
 }
 
 /** 字族总控开关：样式与行内开关一致。 */
-function buildFamilySwitch(enabled: boolean, onChange: () => void): HTMLElement {
-  const button = el("button", "switch");
+function buildFamilySwitch(enabled: boolean, onChange: () => void, pending = false): HTMLElement {
+  const button = el("button", pending ? "switch switch--pending" : "switch") as HTMLButtonElement;
   button.type = "button";
+  button.disabled = pending;
   button.setAttribute("role", "switch");
   button.setAttribute("aria-checked", String(enabled));
   button.title = t(enabled ? "switch.on" : "switch.off");

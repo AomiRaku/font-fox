@@ -12,7 +12,14 @@ use crate::model::DeleteReport;
 /// 提权子进程的命令行开关。
 pub const ELEVATED_FLAG: &str = "--fontfox-elevated-delete";
 
-fn run_as_admin(exe: &Path, parameters: &str) -> Result<(), String> {
+/// 提权执行结果错误类型：区分 UAC 取消与真实执行错误。
+#[derive(Debug)]
+pub enum ElevationError {
+    Cancelled(String),
+    Failed(String),
+}
+
+fn run_as_admin(exe: &Path, parameters: &str) -> Result<(), ElevationError> {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
     use windows_sys::Win32::UI::Shell::{
@@ -46,9 +53,14 @@ fn run_as_admin(exe: &Path, parameters: &str) -> Result<(), String> {
     if ok == 0 {
         let code = unsafe { GetLastError() };
         return Err(if code == ERROR_CANCELLED {
-            "Administrator authorization was canceled; no fonts were deleted.".to_string()
+            ElevationError::Cancelled(
+                "Administrator authorization was canceled; no fonts were deleted.".to_string(),
+            )
         } else {
-            format!("Unable to start elevated process (error code {}).", code)
+            ElevationError::Failed(format!(
+                "Unable to start elevated process (error code {}).",
+                code
+            ))
         });
     }
 
@@ -61,8 +73,11 @@ fn run_as_admin(exe: &Path, parameters: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 提权删除一组字体。返回提权子进程写回的报告。
-pub fn delete_with_elevation(ids: Vec<String>) -> Result<DeleteReport, String> {
+/// 提权删除（或清理注册表残留）一组字体。返回提权子进程写回的报告。
+pub fn delete_with_elevation(
+    ids: Vec<String>,
+    registry_only: bool,
+) -> Result<DeleteReport, ElevationError> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -73,17 +88,20 @@ pub fn delete_with_elevation(ids: Vec<String>) -> Result<DeleteReport, String> {
         stamp
     ));
 
-    let request = ElevationRequest { ids };
+    let request = ElevationRequest { ids, registry_only };
     let text = serde_json::to_string(&request)
-        .map_err(|e| format!("Failed to serialize request: {}", e))?;
+        .map_err(|e| ElevationError::Failed(format!("Failed to serialize request: {}", e)))?;
     std::fs::write(&request_path, text)
-        .map_err(|e| format!("Failed to write elevation request: {}", e))?;
+        .map_err(|e| ElevationError::Failed(format!("Failed to write elevation request: {}", e)))?;
 
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(err) => {
             let _ = std::fs::remove_file(&request_path);
-            return Err(format!("Unable to locate executable path: {}", err));
+            return Err(ElevationError::Failed(format!(
+                "Unable to locate executable path: {}",
+                err
+            )));
         }
     };
     let parameters = format!("{} {}", ELEVATED_FLAG, quote(&request_path));
@@ -94,7 +112,7 @@ pub fn delete_with_elevation(ids: Vec<String>) -> Result<DeleteReport, String> {
     }
 
     let response_path = delete::elevation_response_path(&request_path);
-    let outcome = delete::read_elevation_response(&response_path);
+    let outcome = delete::read_elevation_response(&response_path).map_err(ElevationError::Failed);
     let _ = std::fs::remove_file(&request_path);
     let _ = std::fs::remove_file(&response_path);
     outcome

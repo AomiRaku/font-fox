@@ -21,11 +21,18 @@ const MAX_CACHED_BYTES: usize = 48 * 1024 * 1024;
 const PAD: i32 = 2;
 /// 折行后最多渲染的行数
 const MAX_LINES: usize = 8;
+/// 单次预览文本最大字符数（避免长粘贴撑爆位图）
+const MAX_PREVIEW_CHARS: usize = 512;
+/// 单个 cmap 映射表最多收集的码位数（防止畸形 Format 12/13 表 OOM）
+const MAX_CMAP_ENTRIES: usize = 65_536;
+/// 预览位图最大宽高（设备像素），防止异常度量或长行导致溢出 / OOM
+const MAX_BITMAP_WIDTH: u32 = 4096;
+const MAX_BITMAP_HEIGHT: u32 = 2048;
 
 /// 预览文字 → 实际渲染文字的解析缓存（无字形时取样）。
 static RESOLVED: OnceLock<Mutex<VecDeque<(String, String)>>> = OnceLock::new();
-/// cmap 映射缓存：(路径, 文件时间戳, 映射)。
-type GlyphEntry = (String, String, Arc<HashMap<u32, u16>>);
+/// cmap 映射缓存：(路径, face 索引, 文件时间戳, 映射)。
+type GlyphEntry = (String, u32, String, Arc<HashMap<u32, u16>>);
 static GLYPH_MAPS: OnceLock<Mutex<VecDeque<GlyphEntry>>> = OnceLock::new();
 /// mmap 缓存：(路径, 文件时间戳, 映射)。
 type FileEntry = (String, String, Arc<Mmap>);
@@ -72,8 +79,10 @@ pub fn clear_caches() {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     path: &str,
+    face_index: u32,
     text: &str,
     size: f32,
     color: &str,
@@ -84,9 +93,10 @@ pub fn render(
     fresh: bool,
     fallback: bool,
 ) -> Result<String, String> {
+    let clamped_text: String = text.chars().take(MAX_PREVIEW_CHARS).collect();
     // 默认预览文字在字体里没有字形时，回退到字体自身字符集；
     // 用户手动输入的预览文字则直接报「没有对应字符」。
-    let text = resolve_text(path, text, fallback)?;
+    let text = resolve_text(path, face_index, &clamped_text, fallback)?;
     let mut axis_items: Vec<(&String, &f32)> = axes.iter().collect();
     axis_items.sort_by(|a, b| a.0.cmp(b.0));
     let axis_key = axis_items
@@ -95,7 +105,7 @@ pub fn render(
         .collect::<Vec<_>>()
         .join(",");
     let key = format!(
-        "{path}|{}|{text}|{size}|{dpr}|{color}|{max_width}|{weight}|{axis_key}|{fallback}",
+        "{path}|{face_index}|{}|{text}|{size}|{dpr}|{color}|{max_width}|{weight}|{axis_key}|{fallback}",
         file_stamp(path)
     );
     if !fresh {
@@ -105,8 +115,9 @@ pub fn render(
     }
 
     let mapped = font_map(path)?;
-    let glyphs = glyph_map(path)?;
-    let mut font = FontRef::try_from_slice(&mapped[..])
+    let glyphs = glyph_map(path, face_index)?;
+    let mut font = FontRef::try_from_slice_and_index(&mapped[..], face_index)
+        .or_else(|_| FontRef::try_from_slice(&mapped[..]))
         .map_err(|error| format!("Failed to parse font: {error}"))?;
     if axes.is_empty() {
         if weight > 0.0 {
@@ -129,8 +140,8 @@ pub fn render(
 
 /// 预览文本在该字体里一个字形都没有时，从字体自己的 cmap 取样一行字。
 /// 这样符号 / 图标字体不会预览成空白，而是显示它真正拥有的字符。
-fn resolve_text(path: &str, raw: &str, fallback: bool) -> Result<String, String> {
-    let key = format!("{path}|{}|{raw}|{fallback}", file_stamp(path));
+fn resolve_text(path: &str, face_index: u32, raw: &str, fallback: bool) -> Result<String, String> {
+    let key = format!("{path}|{face_index}|{}|{raw}|{fallback}", file_stamp(path));
     if let Ok(mut cache) = RESOLVED.get_or_init(|| Mutex::new(VecDeque::new())).lock() {
         if let Some(position) = cache.iter().position(|(item, _)| *item == key) {
             if let Some(value) = cache.remove(position) {
@@ -142,7 +153,7 @@ fn resolve_text(path: &str, raw: &str, fallback: bool) -> Result<String, String>
     }
 
     let mut resolved = raw.to_string();
-    if let Ok(glyphs) = glyph_map(path) {
+    if let Ok(glyphs) = glyph_map(path, face_index) {
         // 空格几乎在所有字体里都有，判定覆盖时要忽略空白字符
         let has_any = raw
             .chars()
@@ -203,40 +214,56 @@ fn cmap_sample(glyphs: &HashMap<u32, u16>) -> Option<String> {
     }
 }
 
-/// 字体文件的 cmap 映射（码位 -> 字形 id），包含 symbol 子表。
-fn glyph_map(path: &str) -> Result<Arc<HashMap<u32, u16>>, String> {
+/// 字体文件的 cmap 映射（码位 -> 字形 id）：优先 Unicode 子表，再补充 Windows Symbol 子表，
+/// 跳过 Mac Roman 等非 Unicode 子表，避免 0x80..=0xFF 码位映射错乱。
+fn glyph_map(path: &str, face_index: u32) -> Result<Arc<HashMap<u32, u16>>, String> {
     let stamp = file_stamp(path);
     let cache = GLYPH_MAPS.get_or_init(|| Mutex::new(VecDeque::new()));
     if let Ok(mut list) = cache.lock() {
-        if let Some(position) = list
-            .iter()
-            .position(|(item, item_stamp, _)| item == path && item_stamp == &stamp)
-        {
+        if let Some(position) = list.iter().position(|(item, idx, item_stamp, _)| {
+            item == path && *idx == face_index && item_stamp == &stamp
+        }) {
             let entry = list.remove(position).expect("index valid");
-            let value = entry.2.clone();
+            let value = entry.3.clone();
             list.push_back(entry);
             return Ok(value);
         }
     }
 
     let mapped = font_map(path)?;
-    let face = ttf_parser::Face::parse(&mapped[..], 0)
+    let face = ttf_parser::Face::parse(&mapped[..], face_index)
+        .or_else(|_| ttf_parser::Face::parse(&mapped[..], 0))
         .map_err(|error| format!("Failed to parse font: {error}"))?;
     let mut map: HashMap<u32, u16> = HashMap::new();
     if let Some(cmap) = face.tables().cmap {
-        for table in cmap.subtables {
+        let mut collect = |table: ttf_parser::cmap::Subtable<'_>| {
             table.codepoints(|code| {
+                if code > 0x10_FFFF || map.len() >= MAX_CMAP_ENTRIES {
+                    return;
+                }
                 if let Some(id) = table.glyph_index(code) {
                     if id.0 != 0 {
                         map.entry(code).or_insert(id.0);
                     }
                 }
             });
+        };
+        // 1. Unicode 子表优先（Format 12/13/4 等）
+        for table in cmap.subtables {
+            if table.is_unicode() {
+                collect(table);
+            }
+        }
+        // 2. 补充 Windows Symbol 子表（支持符号 / 图标字体取样）
+        for table in cmap.subtables {
+            if table.platform_id == ttf_parser::PlatformId::Windows && table.encoding_id == 0 {
+                collect(table);
+            }
         }
     }
     let map = Arc::new(map);
     if let Ok(mut list) = cache.lock() {
-        list.push_back((path.to_string(), stamp, map.clone()));
+        list.push_back((path.to_string(), face_index, stamp, map.clone()));
         while list.len() > 8 {
             list.pop_front();
         }
@@ -282,30 +309,57 @@ fn rasterize(
     dpr: f32,
     max_width: f32,
 ) -> Result<String, String> {
-    let scale = (size * dpr).clamp(6.0, 512.0);
+    let raw_scale = size * dpr;
+    if !raw_scale.is_finite() {
+        return Err("Invalid preview size".to_string());
+    }
+    let scale = raw_scale.clamp(6.0, 512.0);
     let px_scale = PxScale::from(scale);
     let scaled = font.as_scaled(px_scale);
     let (red, green, blue) = parse_color(color);
-    let limit = max_width * dpr;
+    let limit = if max_width.is_finite() && max_width > 0.0 {
+        (max_width * dpr).min(MAX_BITMAP_WIDTH as f32)
+    } else {
+        0.0
+    };
 
-    let ascent = scaled.ascent().ceil();
-    let descent = scaled.descent().ceil();
-    let line_height = (ascent - descent).max(scale);
+    let raw_ascent = scaled.ascent();
+    let raw_descent = scaled.descent();
+    if !raw_ascent.is_finite() || !raw_descent.is_finite() {
+        return Err("Font has invalid vertical metrics".to_string());
+    }
+    let ascent = raw_ascent.ceil().clamp(0.0, scale * 4.0);
+    let descent = raw_descent.ceil().clamp(-scale * 4.0, 0.0);
+    let line_height = (ascent - descent).max(scale).min(scale * 4.0);
 
     let lines = layout(font, glyphs, px_scale, text, limit);
     let mut widest = 0.0f32;
     for line in &lines {
         let mut end = 0.0f32;
         if let Some((last_id, last_x)) = line.last() {
-            end = *last_x + scaled.h_advance(*last_id);
+            let adv = scaled.h_advance(*last_id);
+            if last_x.is_finite() && adv.is_finite() {
+                end = *last_x + adv.max(0.0);
+            }
         }
-        widest = widest.max(end);
+        if end.is_finite() {
+            widest = widest.max(end);
+        }
     }
 
-    let width = (widest.ceil() as i32 + PAD * 2).max(8) as u32;
-    let height = ((line_height * lines.len() as f32).ceil() as i32 + PAD * 2).max(8) as u32;
-    let stride = width as usize * 4;
-    let mut pixels = vec![0u8; stride * height as usize];
+    let raw_w = widest.ceil().clamp(0.0, (MAX_BITMAP_WIDTH as i32 - PAD * 2) as f32) as i32;
+    let raw_h = (line_height * lines.len() as f32)
+        .ceil()
+        .clamp(0.0, (MAX_BITMAP_HEIGHT as i32 - PAD * 2) as f32) as i32;
+    let width = raw_w.saturating_add(PAD * 2).clamp(8, MAX_BITMAP_WIDTH as i32) as u32;
+    let height = raw_h.saturating_add(PAD * 2).clamp(8, MAX_BITMAP_HEIGHT as i32) as u32;
+    let stride = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "Preview bitmap dimensions overflow".to_string())?;
+    let total_bytes = stride
+        .checked_mul(height as usize)
+        .ok_or_else(|| "Preview bitmap dimensions overflow".to_string())?;
+    let mut pixels = vec![0u8; total_bytes];
 
     for (line_index, line) in lines.iter().enumerate() {
         let baseline = PAD as f32 + ascent + line_index as f32 * line_height;
@@ -465,7 +519,7 @@ fn tokens(text: &str) -> Vec<String> {
 
 fn parse_color(color: &str) -> (u8, u8, u8) {
     let trimmed = color.trim().trim_start_matches('#');
-    if trimmed.len() >= 6 {
+    if trimmed.is_ascii() && trimmed.len() >= 6 {
         if let (Ok(red), Ok(green), Ok(blue)) = (
             u8::from_str_radix(&trimmed[0..2], 16),
             u8::from_str_radix(&trimmed[2..4], 16),
@@ -521,5 +575,17 @@ fn cache_store(key: String, value: String) {
         if let Some((_, freed)) = cache.data.remove(&oldest) {
             cache.bytes = cache.bytes.saturating_sub(freed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_color_handles_non_ascii_without_panicking() {
+        assert_eq!(parse_color("#1a2b3c"), (0x1a, 0x2b, 0x3c));
+        assert_eq!(parse_color("你好"), (0, 0, 0));
+        assert_eq!(parse_color("#你好世界"), (0, 0, 0));
     }
 }

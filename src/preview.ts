@@ -56,7 +56,7 @@ function keyOf(request: PreviewRequest): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([tag, value]) => `${tag}=${value}`)
     .join(",");
-  return `${request.entry.path}|${request.fontSize}|${request.color}|${dpr}|${request.maxWidth ?? 0}|${request.weight ?? 0}|${axes}|${request.allowFallback !== false}|${request.text}`;
+  return `${request.entry.path}|${request.entry.faceIndex ?? 0}|${request.entry.size}|${request.entry.addedAt}|${request.fontSize}|${request.color}|${dpr}|${request.maxWidth ?? 0}|${request.weight ?? 0}|${axes}|${request.allowFallback !== false}|${request.text}`;
 }
 
 /** 把 `rgb(r, g, b)` / `#rrggbb` 统一成 `#rrggbb`。 */
@@ -183,6 +183,7 @@ export class PreviewPool {
     const dpr = window.devicePixelRatio || 1;
     return invoke<string>("render_preview", {
       path: request.entry.path,
+      faceIndex: request.entry.faceIndex ?? 0,
       text: request.text,
       size: request.fontSize,
       color: request.color,

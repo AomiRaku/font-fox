@@ -99,9 +99,13 @@ fn try_remove_file(path: &Path) -> FileDeleteOutcome {
     }
 }
 
-/// 删除一批字体；`elevated` 表示当前进程已提权。
+/// 删除一批字体；`elevated` 表示当前进程已提权，`subproc` 表示在无窗口提权子进程中执行。
 /// 受保护字体与系统目录中的 HKCU 条目一律拒绝。
 pub fn delete_entries(entries: &[FontEntry], elevated: bool) -> DeleteReport {
+    delete_entries_inner(entries, elevated, false)
+}
+
+fn delete_entries_inner(entries: &[FontEntry], elevated: bool, subproc: bool) -> DeleteReport {
     let mut report = DeleteReport::default();
     let mut to_purge: Vec<FontEntry> = Vec::new();
 
@@ -154,7 +158,10 @@ pub fn delete_entries(entries: &[FontEntry], elevated: bool) -> DeleteReport {
                 FileDeleteOutcome::Removed | FileDeleteOutcome::Missing => item.file_removed = true,
                 FileDeleteOutcome::Locked | FileDeleteOutcome::Denied => {
                     item.file_locked = true;
-                    register_pending(path, &entry.family);
+                    // 提权子进程不写待清理清单（普通权限的 retry_pending 无权删除系统目录文件）
+                    if !subproc && entry.scope == Scope::User {
+                        register_pending(path, &entry.family);
+                    }
                 }
             }
         }
@@ -171,7 +178,7 @@ pub fn delete_entries(entries: &[FontEntry], elevated: bool) -> DeleteReport {
         report.items.push(item);
     }
 
-    if !to_purge.is_empty() {
+    if !to_purge.is_empty() && !subproc {
         inactive::purge(&to_purge);
         std::thread::spawn(crate::fontchange::broadcast);
     }
@@ -246,6 +253,9 @@ pub fn retry_pending() -> usize {
 #[serde(rename_all = "camelCase")]
 pub struct ElevationRequest {
     pub ids: Vec<String>,
+    /// true 表示仅清理文件已缺失的注册表残留。
+    #[serde(default)]
+    pub registry_only: bool,
 }
 
 /// 提权删除的结果体。
@@ -274,7 +284,11 @@ pub fn run_elevated_request(request_path: &Path) -> i32 {
         if entries.is_empty() {
             return Err("No font entries to delete were found.".to_string());
         }
-        Ok(delete_entries(&entries, true))
+        if request.registry_only {
+            Ok(clean_missing(&entries))
+        } else {
+            Ok(delete_entries_inner(&entries, true, true))
+        }
     })();
 
     let payload = match result {

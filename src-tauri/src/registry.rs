@@ -90,12 +90,38 @@ pub fn resolve_font_path(scope: Scope, data: &str) -> PathBuf {
     }
 }
 
-/// 路径是否位于 `%WINDIR%\Fonts` 下。
+/// 规范化路径用于目录边界比对：去除 `\\?\` 前缀、统一反斜杠并消解 `.` / `..`、小写化。
+fn normalized_components(path: &Path) -> Vec<String> {
+    let raw = path.as_os_str().to_string_lossy().replace('/', "\\");
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(|rest| rest.to_string()))
+        .unwrap_or(raw);
+    let mut parts: Vec<String> = Vec::new();
+    for comp in Path::new(&stripped).components() {
+        use std::path::Component;
+        match comp {
+            Component::Prefix(p) => parts.push(p.as_os_str().to_string_lossy().to_lowercase()),
+            Component::RootDir => parts.push("\\".to_string()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.len() > 2 {
+                    parts.pop();
+                }
+            }
+            Component::Normal(s) => parts.push(s.to_string_lossy().to_lowercase()),
+        }
+    }
+    parts
+}
+
+/// 路径是否位于 `%WINDIR%\Fonts` 下（按路径组件前缀比对，避免同前缀目录误判或非规范路径绕过）。
 pub fn is_in_system_font_dir(path: &Path) -> bool {
     let dir = system_font_dir();
-    let dir = dir.as_os_str().to_string_lossy().to_lowercase();
-    let p = path.as_os_str().to_string_lossy().to_lowercase();
-    p.starts_with(&dir)
+    let dir_parts = normalized_components(&dir);
+    let path_parts = normalized_components(path);
+    !dir_parts.is_empty() && path_parts.starts_with(&dir_parts)
 }
 
 /// 去掉注册表值名末尾的 `(TrueType)` 一类后缀。
@@ -147,13 +173,15 @@ pub fn open_fonts_key(scope: Scope) -> std::io::Result<RegKey> {
     hive.open_subkey_with_flags(FONTS_SUBKEY, KEY_READ | KEY_WOW64_64KEY)
 }
 
-/// 按作用域打开字体键（可写）。
+/// 按作用域打开字体键（可写）；用户作用域在键缺失时自动创建。
 pub fn open_fonts_key_writable(scope: Scope) -> std::io::Result<RegKey> {
-    let hive = match scope {
-        Scope::System => RegKey::predef(HKEY_LOCAL_MACHINE),
-        Scope::User => RegKey::predef(HKEY_CURRENT_USER),
-    };
-    hive.open_subkey_with_flags(FONTS_SUBKEY, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY)
+    let flags = KEY_READ | KEY_WRITE | KEY_WOW64_64KEY;
+    match scope {
+        Scope::System => RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(FONTS_SUBKEY, flags),
+        Scope::User => RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey_with_flags(FONTS_SUBKEY, flags)
+            .map(|(key, _)| key),
+    }
 }
 
 /// 一条字体注册表记录。
@@ -302,4 +330,23 @@ pub fn is_elevated() -> bool {
 /// 应用数据目录：`%USERPROFILE%\.FontFox`。
 pub fn app_data_dir() -> PathBuf {
     crate::config::app_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_font_dir_check_respects_boundaries_and_normalization() {
+        let dir = system_font_dir();
+        assert!(is_in_system_font_dir(&dir.join("arial.ttf")));
+        assert!(is_in_system_font_dir(Path::new(&format!(
+            r"\\?\{}\arial.ttf",
+            dir.display()
+        ))));
+        let slash = format!("{}/arial.ttf", dir.display()).replace('\\', "/");
+        assert!(is_in_system_font_dir(Path::new(&slash)));
+        let sibling = PathBuf::from(format!("{}Backup", dir.display())).join("arial.ttf");
+        assert!(!is_in_system_font_dir(&sibling));
+    }
 }

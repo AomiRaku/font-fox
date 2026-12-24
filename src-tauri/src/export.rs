@@ -45,6 +45,7 @@ fn safe_file_name(raw: &str) -> String {
         .collect();
     name = name.trim_matches([' ', '.']).to_string();
     name = name.chars().take(120).collect();
+    name = name.trim_matches([' ', '.']).to_string();
     if name.is_empty() {
         return "font".to_string();
     }
@@ -52,7 +53,8 @@ fn safe_file_name(raw: &str) -> String {
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
         "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
-    if reserved.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    if reserved.iter().any(|word| stem.eq_ignore_ascii_case(word)) {
         name.insert(0, '_');
     }
     name
@@ -211,6 +213,10 @@ mod tests {
         assert_eq!(safe_file_name("A/B:C*D?"), "A_B_C_D_");
         assert_eq!(safe_file_name("  .  "), "font");
         assert_eq!(safe_file_name("CON"), "_CON");
+        assert_eq!(safe_file_name("NUL.Bold"), "_NUL.Bold");
+        assert_eq!(safe_file_name("com1 .Italic"), "_com1 .Italic");
+        let long_trailing = format!("{} .", "a".repeat(119));
+        assert!(!safe_file_name(&long_trailing).ends_with([' ', '.']));
     }
 
     #[test]

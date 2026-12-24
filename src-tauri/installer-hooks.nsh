@@ -21,18 +21,29 @@ Var FontFoxRestoreFailed
   ; 恢复失败时保留 %USERPROFILE%\.FontFox，避免隔离字体被连目录删除
   StrCpy $FontFoxRestoreFailed "0"
   ReadINIStr $0 "$PROFILE\.FontFox\config.ini" "general" "DisableMode"
-  StrCmp $0 "dynamic" FontFoxRestore FontFoxAsk
+  ; 默认禁用模式为 dynamic：仅显式为 windows 时询问，其余情况（dynamic 或缺失 config.ini）一律执行恢复
+  StrCmp $0 "windows" FontFoxAsk FontFoxRestore
 
 FontFoxAsk:
   MessageBox MB_YESNO|MB_ICONQUESTION "是否恢复所有已停用的字体？$\r$\nRestore all disabled fonts?" IDYES FontFoxRestore IDNO FontFoxRestoreDone
 
 FontFoxRestore:
-  IfFileExists "$INSTDIR\fontfox.exe" FontFoxRestoreRun FontFoxRestoreDone
+  IfFileExists "$INSTDIR\fontfox.exe" FontFoxRestoreRun FontFoxRestoreMissing
+
+FontFoxRestoreMissing:
+  ; 主程序缺失且隔离目录仍存在时保留数据目录，避免误删隔离字体
+  IfFileExists "$PROFILE\.FontFox\disabled\*.*" 0 FontFoxRestoreDone
+    StrCpy $FontFoxRestoreFailed "1"
+    Goto FontFoxRestoreDone
 
 FontFoxRestoreRun:
+  ClearErrors
+  StrCpy $1 "1"
   ExecWait '"$INSTDIR\fontfox.exe" --restore-fonts' $1
+  IfErrors FontFoxRestoreMarkFailed
   StrCmp $1 "0" FontFoxRestoreDone
-    StrCpy $FontFoxRestoreFailed "1"
+FontFoxRestoreMarkFailed:
+  StrCpy $FontFoxRestoreFailed "1"
 
 FontFoxRestoreDone:
 !macroend

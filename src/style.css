@@ -984,16 +984,22 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
   font-variant-numeric: tabular-nums;
 }
 
-.row--hidden .cell--name {
+.row--hidden .cell--name,
+.row--hidden .row__family,
+.row--hidden .row__style {
   color: var(--muted);
 }
 
-.row--missing .cell--name {
+.row--missing .cell--name,
+.row--missing .row__family,
+.row--missing .row__style {
   color: color-mix(in srgb, var(--danger) 68%, transparent);
 }
 
 .row--hidden .cell--name .name,
-.row--missing .cell--name .name {
+.row--missing .cell--name .name,
+.row--hidden .row__family,
+.row--missing .row__family {
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--ink) 55%, transparent);
 }
@@ -1032,15 +1038,16 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-base);
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--ink);
 }
 
 .row__style {
   flex: 0 0 auto;
-  font-size: var(--fs-sm);
-  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--ink-soft);
 }
 
 .row__preview {
@@ -1471,7 +1478,7 @@ textarea:disabled {
 /* 「更多」菜单：比通用右键菜单更轻的阴影、字号大一号、只淡入 */
 .more-menu {
   position: fixed;
-  z-index: 120;
+  z-index: 50;
   min-width: 196px;
   padding: 6px;
   background: var(--bg-raised);
@@ -1667,6 +1674,17 @@ html[data-detail-ready="true"] .pane--detail {
   overflow: hidden;
 }
 
+/* 字族详情样字：背后叠两层描边牌（向右下偏移 5 / 10px），暗示包含多个样式 */
+.detail__sample--stack {
+  width: calc(100% - 10px);
+  margin-bottom: calc(var(--sp-4) + 10px);
+  box-shadow:
+    5px 5px 0 -1px var(--bg-raised),
+    5px 5px 0 0 var(--line),
+    10px 10px 0 -1px var(--bg-raised),
+    10px 10px 0 0 var(--line);
+}
+
 .detail__sample-config {
   position: absolute;
   right: var(--sp-2);
@@ -1697,7 +1715,7 @@ html[data-detail-ready="true"] .pane--detail {
 
 .axes-popover {
   position: fixed;
-  z-index: 300;
+  z-index: 50;
   box-sizing: border-box;
   padding: 4px var(--sp-3);
   overflow-y: auto;
@@ -2005,7 +2023,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
   align-items: flex-end;
   gap: var(--sp-2);
   pointer-events: none;
-  z-index: 50;
+  z-index: 200;
 }
 
 .toast {
@@ -2061,7 +2079,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 100;
   display: grid;
   place-items: center;
   padding: var(--sp-6);
@@ -2840,7 +2858,7 @@ html[data-detail="closed"] .pane--detail {
 /* ── 右键菜单 ─────────────────────────────────────────────────────── */
 .ctx {
   position: fixed;
-  z-index: 70;
+  z-index: 120;
   min-width: 168px;
   padding: var(--sp-1) 0;
   background: var(--bg-raised);
@@ -2849,6 +2867,17 @@ html[data-detail="closed"] .pane--detail {
   box-shadow: var(--shadow-menu);
   animation: ctx-fade 50ms linear both;
   user-select: none;
+}
+
+.ctx--submenu {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.ctx--submenu::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 /* 右键菜单顶部的说明行（例如「3 个项目」） */
@@ -2875,7 +2904,8 @@ html[data-detail="closed"] .pane--detail {
   cursor: default;
 }
 
-.ctx__item:hover:not(:disabled) {
+.ctx__item:hover:not(:disabled),
+.ctx__item.is-open {
   background: var(--control-bg-hover);
 }
 
@@ -2929,7 +2959,7 @@ html[data-detail="closed"] .pane--detail {
 /* ── 筛选菜单 ─────────────────────────────────────────────────────── */
 .fmenu {
   position: fixed;
-  z-index: 900;
+  z-index: 55;
   display: flex;
   max-height: calc(8 * var(--fmenu-tab-h));
   border: 1px solid var(--popover-line);
@@ -3265,7 +3295,7 @@ html[data-detail="closed"] .pane--detail {
 /* ── 分组菜单 ─────────────────────────────────────────────────────── */
 .group-menu {
   position: fixed;
-  z-index: 120;
+  z-index: 50;
   min-width: 168px;
   padding: var(--sp-1) 0;
   background: var(--bg-raised);

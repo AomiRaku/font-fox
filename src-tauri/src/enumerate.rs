@@ -56,6 +56,7 @@ fn collect_scope(scope: Scope, out: &mut Vec<RawEntry>) -> Vec<String> {
 ///
 /// 性能目标：500+ 字体在 1–2 秒内完成（解析在 rayon 线程池上并行）。
 pub fn scan() -> FontListPayload {
+    ownership::clear_cache();
     let mut raw: Vec<RawEntry> = Vec::new();
     let mut errors = collect_scope(Scope::System, &mut raw);
     let user_start = raw.len();
@@ -82,10 +83,6 @@ pub fn scan() -> FontListPayload {
     };
 
     let inactive = InactiveSet::load();
-    let system_dir = registry::system_font_dir()
-        .as_os_str()
-        .to_string_lossy()
-        .to_lowercase();
 
     let mut fonts: Vec<FontEntry> = raw
         .par_iter()
@@ -131,8 +128,8 @@ pub fn scan() -> FontListPayload {
                 .filter(|f| !f.is_empty())
                 .unwrap_or_else(|| vec![family.clone()]);
 
-            let path_key = raw.path.to_string_lossy().to_lowercase();
-            let shared_system_file = raw.scope == Scope::User && path_key.starts_with(&system_dir);
+            let shared_system_file =
+                raw.scope == Scope::User && registry::is_in_system_font_dir(&raw.path);
 
             let mut family_names: Vec<String> = families.clone();
             family_names.push(full_name.clone());
@@ -184,6 +181,7 @@ pub fn scan() -> FontListPayload {
                 ligatures: meta.as_ref().map(|m| m.ligatures).unwrap_or(false),
                 hinting: meta.as_ref().map(|m| m.hinting).unwrap_or(false),
                 axes: meta.as_ref().map(|m| m.axes.clone()).unwrap_or_default(),
+                face_index: meta.as_ref().map(|m| m.face_index).unwrap_or(0),
                 scope: raw.scope,
                 file_name,
                 path: raw.path.as_os_str().to_string_lossy().to_string(),

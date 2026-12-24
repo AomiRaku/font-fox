@@ -49,6 +49,7 @@
 | `src-tauri/src/mode.rs` | 动态安装卸载模式：注销注册表值 + 隔离文件，维护 `disabled.json` |
 | `src-tauri/src/preview.rs` | 预览样字栅格化：cmap 映射、symbol 字体取样、PNG 编码与结果缓存 |
 | `src-tauri/src/delete.rs` | 删除、待清理清单、提权子进程入口 |
+| `src-tauri/src/export.rs` | 字体导出：原生保存/选择文件夹对话框、文件名清洗与重名处理 |
 | `src-tauri/src/elevation.rs` | 提权拉起自身子进程 |
 | `src-tauri/src/fontchange.rs` | `WM_FONTCHANGE` 广播（后台线程） |
 | `src-tauri/src/config.rs` | `config.ini` 解析与原子写 |
@@ -67,11 +68,11 @@
 | --- | --- | --- |
 | `list_fonts` | — | `{ fonts, lockedFiles }`（详情字段 `families/version/copyright` 置空，按需取） |
 | `font_extras` | `ids` | `[{ id, families, version, copyright }]` |
-| `render_preview` | `path, text, size, color, dpr, maxWidth?, weight?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS` |
+| `render_preview` | `path, faceIndex?, text, size, color, dpr, maxWidth?, weight?, axes?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS` |
 | `set_fonts_hidden` | `ids, hidden` | `{ changed, errors, paths }`：动态模式下返回字体移动后的新路径 |
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
-| `export_fonts` | `paths` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
+| `export_fonts` | `items, labels` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
 | `get_settings` / `save_settings` | `settings` | 设置结构 |
 | `load_library` / `save_library` | `library` | 收藏与字体单 |
 | `about` | — | 版本、许可证名称与全文、NOTICE 全文、第三方许可证全文 |
@@ -97,7 +98,7 @@
 | `reset_user_data` | — | 删除 `%USERPROFILE%\.FontFox\` 全部内容 |
 | `restart_app` | — | 重启应用 |
 | `set_disable_mode` | `mode`（`windows` / `dynamic`） | `{ mode, migrated, failed, errors }`；内部完成旧模式恢复 → 切换 → 新模式重禁用，任一步失败则回滚并保持原模式 |
-| `reconcile_disabled` | — | `{ extra, missing }`：隔离目录多出的文件、清单里丢失的文件 |
+| `reconcile_disabled` | `force?` | `{ extra, missing }`：隔离目录多出的文件、清单里丢失的文件 |
 | `adopt_disabled_files` | `paths` | 收编为禁用记录的数量 |
 | `drop_missing_disabled` | `ids` | 移除失效记录的数量 |
 | `remove_extra_disabled` | `paths` | 删除隔离目录中未登记文件的数量（仅限隔离目录内） |
@@ -130,7 +131,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`language`、`detailOpen`、`rowHover`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
+- `config.ini`：`viewMode`、`theme`、`language`、`detailOpen`、`autoDetail`、`devTools`、`rowHover`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
   （预览文字只在会话内，不写入配置）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。

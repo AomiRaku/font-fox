@@ -4,8 +4,13 @@
 //! 应用数据目录与配置读写，数据位于 `%USERPROFILE%\.FontFox\`。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use crate::model::Settings;
+
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 配置目录名。
 pub const DIR_NAME: &str = ".FontFox";
@@ -34,6 +39,7 @@ pub fn ensure_dir() -> std::io::Result<PathBuf> {
 /// 极简 INI 读取：忽略 `[section]`、注释与空行，取 `key=value`。
 fn parse_ini(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty()
@@ -163,11 +169,22 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     write_atomic(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }
 
-/// 先写临时文件再替换，避免写一半断电留下半个配置。
+/// 先写唯一临时文件再替换，并用锁串行化，避免并发保存竞态或半截配置。
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("ini.tmp");
-    std::fs::write(&tmp, text.as_bytes())?;
-    std::fs::rename(&tmp, path)
+    let _guard = SAVE_LOCK
+        .lock()
+        .map_err(|_| std::io::Error::other("config save lock poisoned"))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("config.{}.{seq}.ini.tmp", std::process::id()));
+    if let Err(err) = std::fs::write(&tmp, text.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

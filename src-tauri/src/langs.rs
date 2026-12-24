@@ -6,84 +6,87 @@
 use ttf_parser::cmap::Subtable;
 use ttf_parser::Face;
 
-/// 一种语言的判定条件：`chars` 里的字符必须全部被 cmap 覆盖。
+/// 一种语言的判定条件：`variants` 中任一组必需字符全部被 cmap 覆盖即算支持。
 struct Lang {
     name: &'static str,
-    chars: &'static str,
+    variants: &'static [&'static str],
 }
 
 /// 表里顺序即展示顺序：先 CJK，再西欧，再其他。
 const LANGS: &[Lang] = &[
     Lang {
         name: "中文",
-        // 常用汉字抽样：能画出这批高频字，基本就是中文字体
-        chars: "的一是不了在人有我他这个们中来上大为和国地到以说时要就出会可也你对生能而子那得于着下自之年过发后作里用道行所然家种事成方多经去法学如都同现当",
+        // 简体与繁体各给一组高频字：覆盖任一组即视为中文字体，避免纯繁体字体被误判为英语
+        variants: &[
+            "的一是不了在人有我他这个们中来上大为和国地到以说时要就出会可也你对生能而子那得于着下自之年过发后作里用道行所然家种事成方多经去法学如都同现当",
+            "的一是不了在人有我他這個們中來上大為和國地到以說時要就出會可也你對生能而子那得於著下自之年過發後作裡用道行所然家種事成方多經去法學如都同現當",
+        ],
     },
     Lang {
         name: "日文",
-        chars: "あいうえおかきくけこアイウエオ日本語",
+        variants: &["あいうえおかきくけこアイウエオ日本語"],
     },
     Lang {
         name: "韩文",
-        chars: "가나다라마바사아자차카타파하한국어",
+        variants: &["가나다라마바사아자차카타파하한국어"],
     },
-    Lang { name: "英语", chars: "AEIOUaeiou" },
-    Lang { name: "德语", chars: "äöüßÄÖÜ" },
-    Lang { name: "法语", chars: "àâçéèêëîïôùûüœ" },
-    Lang { name: "西班牙语", chars: "ñáéíóúü¿¡" },
-    Lang { name: "葡萄牙语", chars: "ãõáâêôçà" },
-    Lang { name: "意大利语", chars: "àèéìîòóù" },
-    Lang { name: "荷兰语", chars: "ĳĲéë" },
-    Lang { name: "瑞典语", chars: "åäöÅÄÖ" },
-    Lang { name: "挪威语", chars: "åæøÅÆØ" },
-    Lang { name: "丹麦语", chars: "æøåÆØÅ" },
-    Lang { name: "芬兰语", chars: "äöÄÖ" },
-    Lang { name: "波兰语", chars: "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ" },
+    Lang { name: "英语", variants: &["AEIOUaeiou"] },
+    Lang { name: "德语", variants: &["äöüßÄÖÜ"] },
+    Lang { name: "法语", variants: &["àâçéèêëîïôùûüœ"] },
+    Lang { name: "西班牙语", variants: &["ñáéíóúü¿¡"] },
+    Lang { name: "葡萄牙语", variants: &["ãõáâêôçà"] },
+    Lang { name: "意大利语", variants: &["àèéìîòóù"] },
+    Lang { name: "荷兰语", variants: &["ĳĲéë"] },
+    Lang { name: "瑞典语", variants: &["åäöÅÄÖ"] },
+    Lang { name: "挪威语", variants: &["åæøÅÆØ"] },
+    Lang { name: "丹麦语", variants: &["æøåÆØÅ"] },
+    Lang { name: "芬兰语", variants: &["äöÄÖ"] },
+    Lang { name: "波兰语", variants: &["ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"] },
     Lang {
         name: "捷克语",
-        chars: "ěščřžýáíéůúňťďĚŠČŘŽÝÁÍÉ",
+        variants: &["ěščřžýáíéůúňťďĚŠČŘŽÝÁÍÉ"],
     },
     Lang {
         name: "匈牙利语",
-        chars: "áéíóöőúüűÁÉÍÓÖŐÚÜŰ",
+        variants: &["áéíóöőúüűÁÉÍÓÖŐÚÜŰ"],
     },
     Lang {
         name: "罗马尼亚语",
-        chars: "ăâîșțĂÂÎȘȚ",
+        variants: &["ăâîșțĂÂÎȘȚ"],
     },
     Lang {
         name: "土耳其语",
-        chars: "çğıöşüÇĞİÖŞÜ",
+        variants: &["çğıöşüÇĞİÖŞÜ"],
     },
     Lang {
         name: "越南语",
-        chars: "ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệ",
+        variants: &["ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệ"],
     },
     Lang {
         name: "俄语",
-        chars: "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+        variants: &["абвгдеёжзийклмнопрстуфхцчшщъыьэюя"],
     },
-    Lang { name: "乌克兰语", chars: "іїєґІЇЄҐ" },
+    Lang { name: "乌克兰语", variants: &["іїєґІЇЄҐ"] },
     Lang {
         name: "希腊语",
-        chars: "αβγδεζηθικλμνξοπρστυφχψω",
+        variants: &["αβγδεζηθικλμνξοπρστυφχψω"],
     },
     Lang {
         name: "希伯来语",
-        chars: "אבגדהוזחטיכלמנסעפצקרשת",
+        variants: &["אבגדהוזחטיכלמנסעפצקרשת"],
     },
     Lang {
         name: "阿拉伯语",
-        chars: "ابتثجحخدذرزسشصضطظعغفقكلمنهوي",
+        variants: &["ابتثجحخدذرزسشصضطظعغفقكلمنهوي"],
     },
-    Lang { name: "波斯语", chars: "پچژگ" },
+    Lang { name: "波斯语", variants: &["پچژگ"] },
     Lang {
         name: "印地语",
-        chars: "अआइईउऊएऐओऔकखगघङ",
+        variants: &["अआइईउऊएऐओऔकखगघङ"],
     },
     Lang {
         name: "泰语",
-        chars: "กขคงจฉชซญดตถทธนบปผพฟภมยรลวศสหอฮ",
+        variants: &["กขคงจฉชซญดตถทธนบปผพฟภมยรลวศสหอฮ"],
     },
 ];
 
@@ -109,10 +112,12 @@ pub fn detect(face: &Face) -> Vec<&'static str> {
     LANGS
         .iter()
         .filter(|lang| {
-            let mut needed: Vec<char> = lang.chars.chars().collect();
-            needed.sort_unstable();
-            needed.dedup();
-            needed.iter().all(|c| has(*c))
+            lang.variants.iter().any(|chars| {
+                let mut needed: Vec<char> = chars.chars().collect();
+                needed.sort_unstable();
+                needed.dedup();
+                needed.iter().all(|c| has(*c))
+            })
         })
         .map(|lang| lang.name)
         .collect()
@@ -126,7 +131,10 @@ mod tests {
     fn table_is_sane() {
         assert!(LANGS.len() >= 20, "语言表太小");
         for lang in LANGS {
-            assert!(!lang.chars.is_empty(), "{} 没有必需字符", lang.name);
+            assert!(!lang.variants.is_empty(), "{} 没有必需字符集", lang.name);
+            for chars in lang.variants {
+                assert!(!chars.is_empty(), "{} 包含空字符集", lang.name);
+            }
         }
     }
 

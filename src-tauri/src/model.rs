@@ -102,6 +102,9 @@ pub struct FontEntry {
     /// 可变字体的全部可调轴。
     #[serde(default)]
     pub axes: Vec<FontAxis>,
+    /// TTC 文件中匹配到的 face 索引（非 TTC 为 0）。
+    #[serde(default)]
+    pub face_index: u32,
     pub scope: Scope,
     pub file_name: String,
     /// 解析后的绝对路径（`\` 分隔）。

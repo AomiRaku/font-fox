@@ -151,8 +151,12 @@ export class OverlayScrollbar {
     this.el.style.height = `${m.height}px`;
     this.el.style.right = `${Math.max(2, Math.round(window.innerWidth - rect.right + 2))}px`;
     this.el.style.zIndex = String(this.stackingZ());
-    // 内容变短后如果已经不需要滚动条，直接隐藏
-    if (rect.height >= this.target.scrollHeight - 1) this.el.classList.remove("is-visible");
+    // 内容变短后如果已经不需要滚动条，直接隐藏；常驻模式挂载并可滚动时自动显示
+    if (rect.height >= this.target.scrollHeight - 1) {
+      this.el.classList.remove("is-visible");
+    } else if (this.pinned) {
+      this.el.classList.add("is-visible");
+    }
   }
 
   private onThumbDown = (event: PointerEvent): void => {
@@ -170,7 +174,7 @@ export class OverlayScrollbar {
     const m = this.metrics();
     if (!m || m.travel <= 0) return;
     const rect = this.target.getBoundingClientRect();
-    const y = event.clientY - this.dragOffset - rect.top;
+    const y = event.clientY - this.dragOffset - rect.top - this.inset;
     const ratio = Math.min(1, Math.max(0, y / m.travel));
     this.target.scrollTop = ratio * m.maxScroll;
   };

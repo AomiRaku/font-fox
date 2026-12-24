@@ -17,6 +17,13 @@ fn cache() -> &'static Mutex<HashMap<String, bool>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 清空所有权缓存，确保每次全量扫描重新探测文件所有者。
+pub fn clear_cache() {
+    if let Ok(mut guard) = cache().lock() {
+        guard.clear();
+    }
+}
+
 /// 路径 → 是否系统自带；结果按路径缓存，扫描时同一文件只探测一次。
 pub fn is_system_owned(path: &Path) -> bool {
     let key = path.to_string_lossy().to_lowercase();

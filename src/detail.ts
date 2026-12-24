@@ -236,6 +236,7 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
 
   // 等面板挂进 DOM 拿到可用宽度，再按该宽度折行渲染
   requestAnimationFrame(() => {
+    if (!box.isConnected) return;
     const style = getComputedStyle(box);
     const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
     available = Math.max(120, box.clientWidth - (Number.isFinite(padding) ? padding : 0));
@@ -382,6 +383,10 @@ function axisControl(
     if (!dragging) return;
     dragging = false;
     slider.classList.remove("is-dragging");
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
     apply({ ...values }, false);
   };
 
@@ -453,6 +458,7 @@ function openAxesPanel(
   entry: FontEntry,
   anchor: HTMLElement,
   button: HTMLButtonElement,
+  values: Record<string, number>,
   apply: (axes: Record<string, number>, live: boolean) => void,
 ): void {
   closeAxesPanel();
@@ -471,14 +477,16 @@ function openAxesPanel(
     "btn btn--icon axes-popover__reset",
   );
   reset.addEventListener("click", () => {
-    apply(previewAxes(entry), false);
+    const defaults = previewAxes(entry);
+    for (const key of Object.keys(values)) delete values[key];
+    Object.assign(values, defaults);
+    apply({ ...values }, false);
     closeAxesPanel();
-    openAxesPanel(entry, anchor, button, apply);
+    openAxesPanel(entry, anchor, button, values, apply);
   });
   head.appendChild(reset);
   panel.appendChild(head);
 
-  const values = previewAxes(entry);
   for (const axis of axesOf(entry)) {
     panel.appendChild(axisControl(axis, values, apply));
   }
@@ -501,6 +509,7 @@ function openAxesPanel(
   const onKey = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return;
     event.preventDefault();
+    event.stopPropagation();
     closeAxesPanel();
     button.focus();
   };
@@ -521,6 +530,8 @@ function axesConfigButton(
   box: HTMLElement,
   apply: (axes: Record<string, number>, live: boolean) => void,
 ): HTMLButtonElement {
+  // 同一选中字体期间保留已调轴值，关闭再打开面板时与样字保持同步
+  const values = previewAxes(entry);
   const button = iconButton(
     "configuration",
     t("detail.axes"),
@@ -532,7 +543,7 @@ function axesConfigButton(
     if (axesPanel && axesPanelButton === button) {
       closeAxesPanel();
     } else {
-      openAxesPanel(entry, box, button, apply);
+      openAxesPanel(entry, box, button, values, apply);
     }
   });
   return button;
@@ -624,6 +635,7 @@ export function renderDetail(
   handlers: DetailHandlers,
 ): void {
   closeAxesPanel();
+  closeContextMenu(container);
   container.replaceChildren();
 
   if (entries.length === 0) {
@@ -778,6 +790,7 @@ export function renderFamilyDetail(
   handlers: DetailHandlers,
 ): void {
   closeAxesPanel();
+  closeContextMenu(container);
   container.replaceChildren();
   if (entries.length === 0) {
     container.appendChild(emptyState());

@@ -117,20 +117,35 @@ pub fn restore_fonts_for_uninstall_with_retry() -> Result<usize, String> {
     }
 }
 
-/// 把隔离目录里的字体文件复制到 `桌面\FontFox Uninstalled Fonts`。
-/// 返回 (目标文件夹, 复制成功数量)；复制失败只影响数量，不阻断卸载。
+/// 获取用户真实的桌面路径（兼容 OneDrive 重定向与自定义桌面位置）。
 fn desktop_folder() -> Option<std::path::PathBuf> {
-    let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?);
-    let direct = profile.join("Desktop");
-    if direct.is_dir() {
-        Some(direct)
-    } else {
-        let one_drive = profile.join("OneDrive").join("Desktop");
-        if one_drive.is_dir() {
-            Some(one_drive)
-        } else {
-            Some(direct)
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath};
+
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, std::ptr::null_mut(), &mut raw) };
+    if hr == 0 && !raw.is_null() {
+        let mut len = 0usize;
+        unsafe {
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let path = std::path::PathBuf::from(String::from_utf16_lossy(
+                std::slice::from_raw_parts(raw, len),
+            ));
+            CoTaskMemFree(raw as *const std::ffi::c_void);
+            if path.is_dir() {
+                return Some(path);
+            }
         }
+    }
+
+    let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?);
+    let one_drive = profile.join("OneDrive").join("Desktop");
+    if one_drive.is_dir() {
+        Some(one_drive)
+    } else {
+        Some(profile.join("Desktop"))
     }
 }
 
@@ -155,7 +170,7 @@ fn unique_destination(dir: &std::path::Path, src: &std::path::Path) -> std::path
     target
 }
 
-/// 把指定文件移动到 `桌面\FontFox Uninstalled Fonts`，返回 (目录, 成功数量)。
+/// 把指定的隔离目录内字体文件移动到 `桌面\FontFox Uninstalled Fonts`，返回 (目录, 成功数量)。
 pub fn move_files_to_desktop(paths: &[String]) -> Result<(String, usize), String> {
     let desktop =
         desktop_folder().ok_or_else(|| "Unable to locate the desktop folder".to_string())?;
@@ -166,13 +181,25 @@ pub fn move_files_to_desktop(paths: &[String]) -> Result<(String, usize), String
     let mut moved = 0usize;
     let mut errors: Vec<String> = Vec::new();
     for raw in paths {
-        let source = std::path::PathBuf::from(raw);
-        if !source.is_file() {
-            continue;
-        }
+        let source = match crate::mode::validate_quarantine_file(raw) {
+            Ok(path) => path,
+            Err(_) if !std::path::Path::new(raw).exists() => continue,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
         let target = unique_destination(&target_dir, &source);
         let result = std::fs::rename(&source, &target).or_else(|_| {
-            std::fs::copy(&source, &target).and_then(|_| std::fs::remove_file(&source))
+            if let Err(err) = std::fs::copy(&source, &target) {
+                let _ = std::fs::remove_file(&target);
+                return Err(err);
+            }
+            if let Err(err) = std::fs::remove_file(&source) {
+                let _ = std::fs::remove_file(&target);
+                return Err(err);
+            }
+            Ok(())
         });
         match result {
             Ok(()) => moved += 1,

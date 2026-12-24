@@ -41,6 +41,8 @@ pub struct FontMeta {
     pub axes: Vec<FontAxis>,
     /// 文件内所有 face 的家族名（TTC 时会有多个）。
     pub families: Vec<String>,
+    /// 选中的 face 在 TTC 中的索引（单 face 字体为 0）。
+    pub face_index: u32,
     pub format: String,
 }
 
@@ -352,16 +354,39 @@ pub fn read_meta(path: &Path, hint: &str) -> Option<FontMeta> {
         }
 
         let mut score = 0i32;
-        for candidate in [&family, &full] {
+        // 除当前界面语言外，同时比对英文及其他语言 name 记录，避免中文系统下英文注册表值名漏匹配 TTC face
+        let mut match_names: Vec<String> = vec![family.clone(), full.clone()];
+        for name in face.names() {
+            if !matches!(
+                name.name_id,
+                name_id::FAMILY | name_id::TYPOGRAPHIC_FAMILY | name_id::FULL_NAME
+            ) {
+                continue;
+            }
+            if let Some(value) = name.to_string() {
+                let value = value.trim();
+                if !value.is_empty() && !match_names.iter().any(|existing| existing == value) {
+                    match_names.push(value.to_string());
+                }
+            }
+        }
+        let mut exact_hit = false;
+        let mut partial_hit = false;
+        for candidate in &match_names {
             let key = crate::system_fonts::normalize(candidate);
             if key.is_empty() {
                 continue;
             }
             if key == hint_key {
-                score += 100;
+                exact_hit = true;
             } else if hint_key.contains(&key) || key.contains(&hint_key) {
-                score += 40;
+                partial_hit = true;
             }
+        }
+        if exact_hit {
+            score += 100;
+        } else if partial_hit {
+            score += 40;
         }
         if index == 0 {
             score += 1;
@@ -395,6 +420,7 @@ pub fn read_meta(path: &Path, hint: &str) -> Option<FontMeta> {
             style,
             full_name: full,
             families: Vec::new(),
+            face_index: index,
         };
 
         match &best {

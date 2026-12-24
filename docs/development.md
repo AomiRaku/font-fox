@@ -23,7 +23,7 @@ Windows 字体管理器：枚举本机全部字体，可就地停用 / 启用、
 
 | 能力 | 说明 |
 | --- | --- |
-| 双源字体枚举 | 同时读 `HKLM` / `HKCU` 的 `...\CurrentVersion\Fonts`，解析文件 `name` / `fvar` / `GSUB` 拿家族名、样式、语言、版本、版权、可变字体轴范围；`.ttc` 按 face 展开 |
+| 双源字体枚举 | 同时读 `HKLM` / `HKCU` 的 `...\CurrentVersion\Fonts`，解析文件 `name` / `fvar` / `GSUB` 拿家族名、样式、语言、版本、版权、可变字体轴范围；`.ttc` 按注册表名称匹配对应 face 并记录 `faceIndex` |
 | 紧凑 / 预览视图 | 38px 紧凑行或 76px 预览行（行内样字 24px，由 Rust 栅格化），虚拟滚动只渲染可视区 |
 | 排序 | 字体名称 / 语言 / 大小 / 状态，点击表头切换升降序 |
 | 分组 | 六种依据：不分组（默认）/ 启用状态 / 样式类型 / 可修改性 / 安装位置 / 安装时间；分组带可折叠、吸顶 |
@@ -45,7 +45,7 @@ Windows 字体管理器：枚举本机全部字体，可就地停用 / 启用、
 - **字体解析**：`ttf-parser` 只读 `name` / `fvar` / `GSUB`，支持 `.ttc` 多 face 匹配
 - **前端**：Vite 7 + TypeScript（无框架，手写虚拟滚动与悬浮滚动条）
 - **图标**：`@siemens/ix-icons`（MIT），自绘图标可放入 `src/assets/icons/`；构建时内联，不发起网络请求
-- **窗口**：不透明、无边框（`decorations: false`、`shadow: true`、`backgroundColor: #F7F7F8`）；
+- **窗口**：透明无边框（`decorations: false`、`shadow: true`、`transparent: true`、`backgroundColor: #00000000`），供 Windows 11 云母材质透出背景；
   DWM 负责系统圆角、描边、阴影与窗口动画，页面不画窗口外壳。保持系统默认圆角，
   不要覆盖 `DWMWA_WINDOW_CORNER_PREFERENCE`：Windows 11 上 `ROUNDSMALL` 或直角偏好会明显缩小 DWM 阴影
 - **打包**：NSIS，机器级安装（安装 / 卸载需要管理员权限；应用本身清单为 `asInvoker`）
@@ -181,7 +181,7 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
   动态模式下隔离字体启动时会重新解析字体文件，恢复可变字体轴、语言、格式等元信息，停用后仍可预览和调节。改动隔离目录会触发启动对账弹窗（补充未登记文件 / 清理失效记录）。
 - 动态安装卸载模式只处理用户作用域字体：系统作用域字体需要提权改动 `C:\Windows\Fonts` 与 `HKLM`，
   切换模式时会自动沿用 Inactive Fonts（隐藏）；在日常开关里也会拒绝并提示。
-- 动态模式停用 / 启用前先释放预览 mmap，并以独占读方式检查文件是否被其他程序占用；发现占用或原路径已有文件时直接中止，不移动文件。同盘移动；跨盘退回「复制 + 删除」，复制失败或删除失败都会清理目标副本，避免隔离目录留下重复文件。删除隔离中的字体时使用 `disabled.json` 里的真实路径，删除前会先释放预览 mmap。
+- 动态模式停用 / 启用前先释放预览 mmap，并以删除权限试探文件是否被其他程序占用；停用时同步调用 `RemoveFontResourceW`、启用时同步调用 `AddFontResourceW`，让当前会话 GDI 字体表即时更新。发现占用或原路径已有文件时直接中止，不移动文件。同盘移动；跨盘退回「复制 + 删除」，复制失败或删除失败都会清理目标副本，避免隔离目录留下重复文件。删除隔离中的字体时使用 `disabled.json` 里的真实路径，删除前会先释放预览 mmap。
 - 语言包是 exe 同级的 `lang/<id>.ini`：`predev` / `prebuild` 由 `tools/copy-lang.mjs` 复制，
   `build.rs` 在编译期再兜底一次，打包时按 `bundle.resources` 映射进安装目录。复制时目标目录里
   存在、但 `langBuild` 已没有的 `.ini` 会被删除。改文案编辑 `langBuild/zh-cn.ini`，重新构建后会复制到 exe 同级 `lang/`。

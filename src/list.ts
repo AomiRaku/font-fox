@@ -307,6 +307,7 @@ export class VirtualList {
     oldNodes: HTMLElement[],
     nextTops: Map<string, number>,
   ): void {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const gone = oldNodes.filter((node) => !nextTops.has(node.dataset.key ?? ""));
     if (gone.length === 0) return;
 

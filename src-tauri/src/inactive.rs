@@ -36,19 +36,29 @@ impl InactiveSet {
         self.raw.is_empty()
     }
 
-    /// 用于比对的候选键：家族名、完整名、注册表值名、文件名。
-    fn candidate_keys(entry: &FontEntry) -> Vec<String> {
-        let mut out = Vec::with_capacity(4);
-        for value in [
-            &entry.family,
-            &entry.full_name,
-            &entry.display_name,
-            &entry.file_name,
-        ] {
+    /// 仅匹配单个样式的候选键（排除纯家族名，避免牵连同族其他样式）。
+    fn style_keys(entry: &FontEntry) -> Vec<String> {
+        let family_key = normalize(&entry.family);
+        let mut out = Vec::with_capacity(3);
+        for value in [&entry.display_name, &entry.full_name] {
             let key = normalize(value);
-            if !key.is_empty() && !out.contains(&key) {
+            if !key.is_empty() && key != family_key && !out.contains(&key) {
                 out.push(key);
             }
+        }
+        let file_key = normalize(&entry.file_name);
+        if !file_key.is_empty() && !out.contains(&file_key) {
+            out.push(file_key);
+        }
+        out
+    }
+
+    /// 用于比对的候选键：样式键 + 兼容系统设置的家族名键。
+    fn candidate_keys(entry: &FontEntry) -> Vec<String> {
+        let mut out = Self::style_keys(entry);
+        let family_key = normalize(&entry.family);
+        if !family_key.is_empty() && !out.contains(&family_key) {
+            out.push(family_key);
         }
         out
     }
@@ -62,10 +72,21 @@ impl InactiveSet {
             .any(|k| self.keys.contains(k))
     }
 
-    /// 隐藏时写入单个样式的标识：展示名 / 完整名称 / 文件名，绝不能写家族名，
-    /// 否则一个样式被停用会连带整族。
+    /// 隐藏时写入单个样式的唯一标识：优先取与家族名不同的展示名 / 完整名称，其次取文件名，
+    /// 避免把家族名写入 Inactive Fonts 导致同族全部样式被连带隐藏。
     fn identifier_for(entry: &FontEntry) -> String {
-        for value in [&entry.display_name, &entry.full_name, &entry.file_name] {
+        let family_key = normalize(&entry.family);
+        for value in [&entry.display_name, &entry.full_name] {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && normalize(trimmed) != family_key {
+                return trimmed.to_string();
+            }
+        }
+        let file = entry.file_name.trim();
+        if !file.is_empty() {
+            return file.to_string();
+        }
+        for value in [&entry.display_name, &entry.full_name] {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_string();
@@ -115,16 +136,31 @@ pub fn hide(entries: &[FontEntry]) -> Result<usize, String> {
 }
 
 /// 把给定字体从隐藏列表移除。返回实际移除的条目数。
+/// 优先只移除样式级标识；仅当某字体没有样式级命中（即由系统按家族名隐藏）时才移除家族名键。
 pub fn show(entries: &[FontEntry]) -> Result<usize, String> {
-    // 文件名键同样唯一，保留候选键里的全部条目
-    let keys: Vec<Vec<String>> = entries.iter().map(InactiveSet::candidate_keys).collect();
+    let style_sets: Vec<Vec<String>> = entries.iter().map(InactiveSet::style_keys).collect();
+    let family_keys: Vec<String> = entries
+        .iter()
+        .map(|entry| normalize(&entry.family))
+        .collect();
 
     apply(|items| {
         let before = items.len();
-        items.retain(|item| {
-            let key = normalize(item);
-            !keys.iter().any(|candidates| candidates.contains(&key))
-        });
+        let existing: HashSet<String> = items.iter().map(|s| normalize(s)).collect();
+        let mut to_remove: HashSet<String> = HashSet::new();
+        for (styles, family) in style_sets.iter().zip(family_keys.iter()) {
+            let mut matched_style = false;
+            for key in styles {
+                if existing.contains(key) {
+                    to_remove.insert(key.clone());
+                    matched_style = true;
+                }
+            }
+            if !matched_style && !family.is_empty() && existing.contains(family) {
+                to_remove.insert(family.clone());
+            }
+        }
+        items.retain(|item| !to_remove.contains(&normalize(item)));
         before - items.len()
     })
 }
@@ -142,12 +178,23 @@ pub fn set_hidden(entries: &[FontEntry], hidden: bool) -> HiddenReport {
     report
 }
 
-/// 删除字体时同步清理隐藏状态，避免留下指向已删字体的标识。
+/// 删除字体时同步清理样式级隐藏状态，不移除家族名键以免误启用同族其它已停用样式。
 pub fn purge(entries: &[FontEntry]) {
     if entries.is_empty() {
         return;
     }
-    let _ = show(entries);
+    let to_remove: HashSet<String> = entries
+        .iter()
+        .flat_map(InactiveSet::style_keys)
+        .collect();
+    if to_remove.is_empty() {
+        return;
+    }
+    let _ = apply(|items| {
+        let before = items.len();
+        items.retain(|item| !to_remove.contains(&normalize(item)));
+        before - items.len()
+    });
 }
 
 #[cfg(test)]
@@ -172,6 +219,7 @@ mod tests {
             ligatures: true,
             hinting: false,
             axes: Vec::new(),
+            face_index: 0,
             scope: Scope::User,
             file_name: file.to_string(),
             path: format!("C:\\fonts\\{}", file),
@@ -204,8 +252,10 @@ mod tests {
     }
 
     #[test]
-    fn identifier_prefers_family() {
+    fn identifier_prefers_style_over_family() {
         let e = entry("Foo Family", "Foo Family Regular", "foo.ttf");
-        assert_eq!(InactiveSet::identifier_for(&e), "Foo Family");
+        assert_eq!(InactiveSet::identifier_for(&e), "Foo Family Regular");
+        let regular = entry("Arial", "Arial", "arial.ttf");
+        assert_eq!(InactiveSet::identifier_for(&regular), "arial.ttf");
     }
 }

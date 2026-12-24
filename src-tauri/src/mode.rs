@@ -33,16 +33,66 @@ pub fn quarantine_dir() -> PathBuf {
     config::app_dir().join("disabled")
 }
 
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Mutex;
+
+static MODE_IO_SEQ: AtomicU64 = AtomicU64::new(0);
+/// 串行化所有涉及 `disabled.json` 与 `Inactive Fonts` 的读写操作。
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 获取字体停用/隔离状态全局锁。
+pub fn lock_state() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    STATE_LOCK
+        .lock()
+        .map_err(|_| "Font state lock is unavailable.".to_string())
+}
+
+/// 通知当前会话 GDI 字体表加载/卸载单个字体文件。
+fn add_font_resource(path: &Path) {
+    use windows_sys::Win32::Graphics::Gdi::AddFontResourceW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        AddFontResourceW(wide.as_ptr());
+    }
+}
+
+fn remove_font_resource(path: &Path) {
+    use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceW;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        RemoveFontResourceW(wide.as_ptr());
+    }
+}
+
 /// 清单与字体文件放在同一个目录里，便于整体搬运或删除。
 fn index_file() -> PathBuf {
     quarantine_dir().join("disabled.json")
 }
 
-pub fn records() -> Vec<DisabledRecord> {
-    let Ok(text) = std::fs::read_to_string(index_file()) else {
-        return Vec::new();
+/// 严格读取禁用清单：文件不存在时返回空列表；存在但读取或解析失败时返回错误，避免静默清空。
+pub fn read_records_checked() -> Result<Vec<DisabledRecord>, String> {
+    let path = index_file();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("Unable to read disabled list: {err}")),
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    serde_json::from_str(&text)
+        .map_err(|err| format!("Disabled list is corrupted: {err}"))
+}
+
+pub fn records() -> Vec<DisabledRecord> {
+    read_records_checked().unwrap_or_default()
 }
 
 fn save(records: &[DisabledRecord]) -> Result<(), String> {
@@ -51,8 +101,43 @@ fn save(records: &[DisabledRecord]) -> Result<(), String> {
         .map_err(|err| format!("Unable to create disabled directory: {err}"))?;
     let text = serde_json::to_string_pretty(records)
         .map_err(|err| format!("Unable to serialize disabled list: {err}"))?;
-    std::fs::write(dir.join("disabled.json"), text)
-        .map_err(|err| format!("Unable to write disabled list: {err}"))
+    let seq = MODE_IO_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    let tmp = dir.join(format!("disabled.{}.{seq}.tmp", std::process::id()));
+    let target = dir.join("disabled.json");
+    if let Err(err) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Unable to write disabled list: {err}"));
+    }
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Unable to replace disabled list: {err}"));
+    }
+    Ok(())
+}
+
+fn is_manifest_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    name.eq_ignore_ascii_case("disabled.json") || name.to_ascii_lowercase().ends_with(".tmp")
+}
+
+/// 校验路径位于隔离目录直接子级、为普通文件且非清单/临时文件。
+pub fn validate_quarantine_file(raw: &str) -> Result<PathBuf, String> {
+    let dir = quarantine_dir();
+    let canonical_dir = dir
+        .canonicalize()
+        .map_err(|err| format!("Unable to resolve disabled directory: {err}"))?;
+    let canonical = PathBuf::from(raw)
+        .canonicalize()
+        .map_err(|err| format!("Unable to resolve disabled file: {err}"))?;
+    if !canonical.is_file()
+        || canonical.parent() != Some(canonical_dir.as_path())
+        || is_manifest_name(&canonical)
+    {
+        return Err("Refusing to operate on a file outside the disabled directory".to_string());
+    }
+    Ok(canonical)
 }
 
 fn unique_target(file_name: &str) -> PathBuf {
@@ -160,13 +245,15 @@ pub fn disable(entries: &[FontEntry]) -> Result<usize, String> {
         return Err(preflight.join("；"));
     }
 
-    let mut records = records();
+    let mut records = read_records_checked()?;
     let mut applied: Vec<DisabledRecord> = Vec::new();
 
     for entry in entries {
         let source = PathBuf::from(&entry.path);
         let target = unique_target(&entry.file_name);
+        remove_font_resource(&source);
         if let Err(err) = move_file(&source, &target) {
+            add_font_resource(&source);
             rollback_disable(&applied);
             return Err(format!(
                 "Failed to move “{}”: {}; changes were rolled back",
@@ -175,6 +262,7 @@ pub fn disable(entries: &[FontEntry]) -> Result<usize, String> {
         }
         if let Err(err) = registry::delete_font_value(entry.scope, &entry.value_name) {
             let _ = move_file(&target, &source);
+            add_font_resource(&source);
             rollback_disable(&applied);
             return Err(format!("{}; changes were rolled back", err));
         }
@@ -205,12 +293,13 @@ fn rollback_disable(applied: &[DisabledRecord]) {
         let quarantine = PathBuf::from(&record.quarantine_path);
         let _ = move_file(&quarantine, &source);
         let _ = registry::write_font_value(Scope::User, &record.value_name, &record.source_path);
+        add_font_resource(&source);
     }
 }
 
 /// 启用：文件移回原位 → 写回注册表值。任一失败时回滚本次已恢复的条目并返回错误。
 pub fn enable(ids: &[String]) -> Result<usize, String> {
-    let mut records = records();
+    let mut records = read_records_checked()?;
     let missing: Vec<String> = ids
         .iter()
         .filter(|id| !records.iter().any(|record| &record.id == *id))
@@ -274,6 +363,7 @@ pub fn enable(ids: &[String]) -> Result<usize, String> {
             rollback_enable(&applied);
             return Err(format!("{}; changes were rolled back", err));
         }
+        add_font_resource(&source);
         applied.push(record);
         records.remove(position);
     }
@@ -290,6 +380,7 @@ fn rollback_enable(applied: &[DisabledRecord]) {
     for record in applied.iter().rev() {
         let source = PathBuf::from(&record.source_path);
         let quarantine = PathBuf::from(&record.quarantine_path);
+        remove_font_resource(&source);
         let _ = registry::delete_font_value(Scope::User, &record.value_name);
         let _ = move_file(&source, &quarantine);
     }
@@ -303,26 +394,29 @@ pub fn quarantine_paths(ids: &[String]) -> std::collections::HashMap<String, Str
         .collect()
 }
 
-/// 删除隔离目录中未登记的额外字体文件；只允许删除隔离目录内的普通文件。
+/// 删除隔离目录中未登记的额外字体文件；只允许删除隔离目录内且不在禁用清单中的普通文件。
 pub fn remove_extra(paths: &[String]) -> Result<usize, String> {
-    let dir = quarantine_dir();
-    let canonical_dir = dir
-        .canonicalize()
-        .map_err(|err| format!("Unable to resolve disabled directory: {err}"))?;
+    let known: std::collections::HashSet<String> = read_records_checked()?
+        .into_iter()
+        .filter_map(|record| {
+            Path::new(&record.quarantine_path)
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+        })
+        .collect();
     let mut removed = 0usize;
     for raw in paths {
-        let canonical = match PathBuf::from(raw).canonicalize() {
+        let canonical = match validate_quarantine_file(raw) {
             Ok(path) => path,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(format!("Unable to resolve disabled file: {err}")),
+            Err(_) if !Path::new(raw).exists() => continue,
+            Err(err) => return Err(err),
         };
-        let is_manifest = canonical
+        let file_key = canonical
             .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| name.eq_ignore_ascii_case("disabled.json"))
-            .unwrap_or(false);
-        if canonical.parent() != Some(canonical_dir.as_path()) || is_manifest {
-            return Err("Refusing to delete a file outside the disabled directory".to_string());
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if known.contains(&file_key) {
+            return Err("Refusing to delete a font file that is registered in disabled.json".to_string());
         }
         match std::fs::remove_file(&canonical) {
             Ok(()) => removed += 1,
@@ -338,13 +432,28 @@ pub fn remove_extra(paths: &[String]) -> Result<usize, String> {
     Ok(removed)
 }
 
-/// 恢复全部隔离字体（切换模式前调用）。任何失败都会返回错误，由调用方决定是否继续。
+/// 恢复全部隔离字体（切换模式 / 卸载 / 重置前调用）。
+/// 清单损坏或隔离目录残留未登记字体文件时同样返回错误，避免卸载钩子误删文件。
 pub fn restore_all() -> Result<usize, String> {
-    let ids: Vec<String> = records().into_iter().map(|record| record.id).collect();
-    if ids.is_empty() {
-        return Ok(0);
+    let records = read_records_checked()?;
+    let ids: Vec<String> = records.into_iter().map(|record| record.id).collect();
+    let restored = if ids.is_empty() { 0 } else { enable(&ids)? };
+
+    let mut remaining = 0usize;
+    if let Ok(entries) = std::fs::read_dir(quarantine_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && !is_manifest_name(&path) {
+                remaining += 1;
+            }
+        }
     }
-    enable(&ids)
+    if remaining > 0 {
+        return Err(format!(
+            "{remaining} unindexed font file(s) remain in the disabled directory"
+        ));
+    }
+    Ok(restored)
 }
 
 /// 把隔离中的字体拼成 `FontEntry`，让列表里仍能看到并重新启用它们。
@@ -396,6 +505,7 @@ pub fn merged_entries(fonts: &mut Vec<FontEntry>) {
             ligatures: meta.as_ref().map(|m| m.ligatures).unwrap_or(false),
             hinting: meta.as_ref().map(|m| m.hinting).unwrap_or(false),
             axes: meta.as_ref().map(|m| m.axes.clone()).unwrap_or_default(),
+            face_index: meta.as_ref().map(|m| m.face_index).unwrap_or(0),
             scope: Scope::User,
             file_name: path
                 .file_name()
@@ -505,24 +615,21 @@ pub fn reconcile() -> ReconcileReport {
     ReconcileReport { extra, missing }
 }
 
-/// 把多出来的文件收编成禁用记录（原路径按用户字体目录 + 文件名推断）。
-pub fn adopt(paths: &[String]) -> usize {
-    let mut records = records();
+/// 把多出来的文件收编成禁用记录（仅限隔离目录内文件，原路径按用户字体目录 + 文件名推断）。
+pub fn adopt(paths: &[String]) -> Result<usize, String> {
+    let mut records = read_records_checked()?;
     let mut added = 0usize;
     for raw in paths {
-        let path = PathBuf::from(raw);
-        if !path.is_file() {
-            continue;
-        }
-        let file_name = path
+        let canonical = validate_quarantine_file(raw)?;
+        let file_name = canonical
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default();
-        let stem = path
+        let stem = canonical
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        let meta = crate::parse::read_meta(&path, &stem);
+        let meta = crate::parse::read_meta(&canonical, &stem);
         let family = meta
             .as_ref()
             .map(|m| m.family.clone())
@@ -539,6 +646,7 @@ pub fn adopt(paths: &[String]) -> usize {
             continue;
         }
         let source_path = crate::registry::user_font_dir().join(&file_name);
+        let stored_path = quarantine_dir().join(&file_name);
         records.push(DisabledRecord {
             id,
             value_name,
@@ -546,22 +654,28 @@ pub fn adopt(paths: &[String]) -> usize {
             style,
             display_name: stem,
             source_path: source_path.to_string_lossy().to_string(),
-            quarantine_path: raw.clone(),
-            size: std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
+            quarantine_path: stored_path.to_string_lossy().to_string(),
+            size: std::fs::metadata(&canonical).map(|meta| meta.len()).unwrap_or(0),
         });
         added += 1;
     }
-    let _ = save(&records);
-    added
+    if added > 0 {
+        save(&records)?;
+    }
+    Ok(added)
 }
 
 /// 删除文件已丢失的记录（用户确认后调用）。
 pub fn drop_missing(ids: &[String]) -> usize {
-    let mut records = records();
+    let Ok(mut records) = read_records_checked() else {
+        return 0;
+    };
     let before = records.len();
     records.retain(|record| !ids.iter().any(|id| id == &record.id));
     let removed = before - records.len();
-    let _ = save(&records);
+    if removed > 0 {
+        let _ = save(&records);
+    }
     removed
 }
 

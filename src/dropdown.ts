@@ -55,7 +55,9 @@ export function createDropdown(
     button.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", onOutside, true);
     document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("resize", close);
+    window.removeEventListener("blur", close);
     closeOpen = null;
   };
 
@@ -65,9 +67,16 @@ export function createDropdown(
     close();
   };
 
+  const onScroll = (event: Event): void => {
+    const target = event.target as Node | null;
+    if (target && menu?.contains(target)) return;
+    close();
+  };
+
   const onKey = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       close();
       button.focus();
     }
@@ -117,7 +126,8 @@ export function createDropdown(
     document.body.appendChild(box);
     const rect = button.getBoundingClientRect();
     box.style.minWidth = `${Math.round(rect.width)}px`;
-    box.style.left = `${Math.max(4, Math.round(rect.left))}px`;
+    const maxLeft = Math.max(4, window.innerWidth - box.offsetWidth - 4);
+    box.style.left = `${Math.min(maxLeft, Math.max(4, Math.round(rect.left)))}px`;
     const top = Math.round(rect.bottom + 2);
     box.style.top = `${top}px`;
     if (top + box.offsetHeight > window.innerHeight - 4) {
@@ -127,7 +137,9 @@ export function createDropdown(
     button.setAttribute("aria-expanded", "true");
     document.addEventListener("pointerdown", onOutside, true);
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
     closeOpen = close;
   };
 

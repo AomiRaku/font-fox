@@ -100,6 +100,7 @@ fn parse(text: &str) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let mut meta = BTreeMap::new();
     let mut section = String::from("ui");
 
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
@@ -129,7 +130,21 @@ fn parse(text: &str) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     (meta, entries)
 }
 
+fn is_safe_lang_id(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\', ':', '\0']) {
+        return false;
+    }
+    let mut comps = std::path::Path::new(name).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 fn candidates(name: &str) -> Vec<PathBuf> {
+    if !is_safe_lang_id(name) {
+        return Vec::new();
+    }
     let file = format!("{name}.ini");
     let mut paths = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -214,5 +229,15 @@ mod tests {
         assert_eq!(pack.id, "does-not-exist");
         assert_eq!(pack.code, "does-not-exist");
         assert!(pack.entries.is_empty());
+    }
+
+    #[test]
+    fn strips_utf8_bom_and_blocks_path_traversal() {
+        let (meta, entries) = parse("\u{FEFF}[meta]\nLanguageCode=zh-TW\n[app]\nname=FontFox\n");
+        assert_eq!(meta.get("languagecode").map(String::as_str), Some("zh-TW"));
+        assert_eq!(entries.get("app.name").map(String::as_str), Some("FontFox"));
+        assert!(candidates(r"..\config").is_empty());
+        assert!(candidates(r"C:\Windows\win").is_empty());
+        assert!(candidates("a/b").is_empty());
     }
 }

@@ -6,8 +6,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-static HIDDEN_LOCK: Mutex<()> = Mutex::new(());
-
 use serde::Serialize;
 use tauri::Manager;
 
@@ -123,13 +121,17 @@ pub struct AboutPayload {
     pub third_party_text: String,
 }
 
+fn scan_with_merged() -> FontListPayload {
+    let mut payload = enumerate::scan();
+    crate::mode::merged_entries(&mut payload.fonts);
+    payload
+}
+
 #[tauri::command]
 pub async fn list_fonts(app: tauri::AppHandle) -> Result<FontListPayload, String> {
-    let mut payload = tauri::async_runtime::spawn_blocking(enumerate::scan)
+    let mut payload = tauri::async_runtime::spawn_blocking(scan_with_merged)
         .await
         .map_err(|e| format!("Failed to scan fonts: {}", e))?;
-    // 动态模式下被隔离的字体不在注册表里，补进列表才能重新启用
-    crate::mode::merged_entries(&mut payload.fonts);
     let state = app.state::<AppState>();
     state.replace(payload.fonts.clone());
 
@@ -151,7 +153,7 @@ pub async fn set_fonts_hidden(
     let state = app.state::<AppState>();
     let mut entries = state.cached(&ids);
     if entries.len() != ids.len() {
-        let payload = tauri::async_runtime::spawn_blocking(enumerate::scan)
+        let payload = tauri::async_runtime::spawn_blocking(scan_with_merged)
             .await
             .map_err(|e| format!("Failed to scan fonts: {}", e))?;
         state.replace(payload.fonts.clone());
@@ -170,69 +172,83 @@ pub async fn set_fonts_hidden(
 
     let dynamic = crate::settings::load().disable_mode == "dynamic";
     if dynamic {
-        let ids_for_enable = ids.clone();
-        let entries_for_disable = entries.clone();
-        let before_records = if hidden {
-            None
-        } else {
-            Some(crate::mode::records())
-        };
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            let _guard = HIDDEN_LOCK
-                .lock()
-                .map_err(|_| "Font state lock is unavailable.".to_string())?;
-            if hidden {
-                crate::mode::disable(&entries_for_disable)
-            } else {
-                crate::mode::enable(&ids_for_enable)
-            }
-        })
-        .await
-        .map_err(|e| format!("Font file operation failed: {}", e))?;
+        let ids_clone = ids.clone();
+        let entries_clone = entries.clone();
+        let report = tauri::async_runtime::spawn_blocking(move || -> Result<HiddenReport, String> {
+            let _guard = crate::mode::lock_state()?;
+            let mut report = HiddenReport::default();
 
-        let mut report = HiddenReport::default();
-        match result {
-            Ok(count) => {
-                report.changed = count;
-                let after_records = if hidden {
-                    crate::mode::records()
-                } else {
-                    Vec::new()
-                };
-                report.paths = ids
-                    .iter()
-                    .filter_map(|id| {
-                        let path = if hidden {
-                            after_records
+            // 启用时兼容从 Windows 基础模式带入的 Inactive Fonts 系统字体
+            if !hidden {
+                let records = crate::mode::records();
+                let (isolated, legacy_inactive): (Vec<FontEntry>, Vec<FontEntry>) = entries_clone
+                    .into_iter()
+                    .partition(|entry| records.iter().any(|r| r.id == entry.id));
+
+                if !isolated.is_empty() {
+                    let isolated_ids: Vec<String> = isolated.iter().map(|e| e.id.clone()).collect();
+                    match crate::mode::enable(&isolated_ids) {
+                        Ok(count) => {
+                            report.changed += count;
+                            for id in &isolated_ids {
+                                if let Some(record) = records.iter().find(|r| &r.id == id) {
+                                    report.paths.push(hidden_path(
+                                        id.clone(),
+                                        record.source_path.clone(),
+                                    ));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            report.errors.push(err);
+                            return Ok(report);
+                        }
+                    }
+                }
+                if !legacy_inactive.is_empty() {
+                    let inactive_report = inactive::set_hidden(&legacy_inactive, false);
+                    report.changed += inactive_report.changed;
+                    report.errors.extend(inactive_report.errors);
+                }
+                return Ok(report);
+            }
+
+            match crate::mode::disable(&entries_clone) {
+                Ok(count) => {
+                    report.changed = count;
+                    let after_records = crate::mode::records();
+                    report.paths = ids_clone
+                        .iter()
+                        .filter_map(|id| {
+                            let path = after_records
                                 .iter()
                                 .find(|record| &record.id == id)
-                                .map(|record| record.quarantine_path.clone())
-                        } else {
-                            before_records
-                                .as_ref()
-                                .and_then(|records| records.iter().find(|record| &record.id == id))
-                                .map(|record| record.source_path.clone())
-                        }?;
-                        Some(hidden_path(id.clone(), path))
-                    })
-                    .collect();
-                state.set_paths(&report.paths);
-                state.set_hidden_flags(&ids, hidden);
-                std::thread::spawn(crate::fontchange::broadcast);
+                                .map(|record| record.quarantine_path.clone())?;
+                            Some(hidden_path(id.clone(), path))
+                        })
+                        .collect();
+                }
+                Err(err) => report.errors.push(err),
             }
-            Err(err) => report.errors.push(err),
+            Ok(report)
+        })
+        .await
+        .map_err(|e| format!("Font file operation failed: {}", e))??;
+
+        if report.errors.is_empty() {
+            state.set_paths(&report.paths);
+            state.set_hidden_flags(&ids, hidden);
+            std::thread::spawn(crate::fontchange::broadcast);
         }
         return Ok(report);
     }
 
     let report = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = match HIDDEN_LOCK.lock() {
+        let _guard = match crate::mode::lock_state() {
             Ok(guard) => guard,
-            Err(_) => {
+            Err(err) => {
                 let mut report = HiddenReport::default();
-                report
-                    .errors
-                    .push("Font state lock is unavailable.".to_string());
+                report.errors.push(err);
                 return report;
             }
         };
@@ -257,6 +273,7 @@ pub async fn delete_fonts(app: tauri::AppHandle, ids: Vec<String>) -> Result<Del
     }
     // 动态模式下请求删除的可能是隔离中的字体：用隔离目录里的真实路径
     let quarantine = crate::mode::quarantine_paths(&ids);
+    let quarantined_ids: std::collections::HashSet<String> = quarantine.keys().cloned().collect();
     for entry in entries.iter_mut() {
         if let Some(path) = quarantine.get(&entry.id) {
             entry.path = path.clone();
@@ -274,6 +291,7 @@ pub async fn delete_fonts(app: tauri::AppHandle, ids: Vec<String>) -> Result<Del
 
     if !user_entries.is_empty() {
         let result = tauri::async_runtime::spawn_blocking(move || {
+            let _guard = crate::mode::lock_state().ok();
             delete::delete_entries(&user_entries, elevated)
         })
         .await
@@ -284,6 +302,7 @@ pub async fn delete_fonts(app: tauri::AppHandle, ids: Vec<String>) -> Result<Del
     if !system_entries.is_empty() {
         if elevated {
             let result = tauri::async_runtime::spawn_blocking(move || {
+                let _guard = crate::mode::lock_state().ok();
                 delete::delete_entries(&system_entries, true)
             })
             .await
@@ -291,14 +310,38 @@ pub async fn delete_fonts(app: tauri::AppHandle, ids: Vec<String>) -> Result<Del
             merge(&mut report, result);
         } else {
             let system_ids: Vec<String> = system_entries.iter().map(|e| e.id.clone()).collect();
+            let system_for_purge = system_entries.clone();
             match tauri::async_runtime::spawn_blocking(move || {
-                elevation::delete_with_elevation(system_ids)
+                elevation::delete_with_elevation(system_ids, false)
             })
             .await
             {
-                Ok(Ok(result)) => merge(&mut report, result),
-                Ok(Err(err)) => {
+                Ok(Ok(result)) => {
+                    let purged_ids: std::collections::HashSet<String> = result
+                        .items
+                        .iter()
+                        .filter(|item| item.registry_removed || item.file_removed)
+                        .map(|item| item.id.clone())
+                        .collect();
+                    if !purged_ids.is_empty() {
+                        let to_purge: Vec<FontEntry> = system_for_purge
+                            .into_iter()
+                            .filter(|e| purged_ids.contains(&e.id))
+                            .collect();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let _guard = crate::mode::lock_state().ok();
+                            inactive::purge(&to_purge);
+                        })
+                        .await;
+                        std::thread::spawn(crate::fontchange::broadcast);
+                    }
+                    merge(&mut report, result);
+                }
+                Ok(Err(elevation::ElevationError::Cancelled(err))) => {
                     report.cancelled = true;
+                    report.errors.push(err);
+                }
+                Ok(Err(elevation::ElevationError::Failed(err))) => {
                     report.errors.push(err);
                 }
                 Err(err) => {
@@ -310,20 +353,33 @@ pub async fn delete_fonts(app: tauri::AppHandle, ids: Vec<String>) -> Result<Del
         }
     }
 
-    // 只为真正删除成功的条目清理隔离记录；删除失败的不能丢记录
+    // 清理隔离记录：已成功删除、已登记待清理（重启即删）、或文件已缺失的隔离字体都应移除记录
     let removed_ids: Vec<String> = report
         .items
         .iter()
-        .filter(|item| item.registry_removed || item.file_removed)
+        .filter(|item| {
+            item.registry_removed
+                || item.file_removed
+                || item.file_locked
+                || (quarantined_ids.contains(&item.id) && item.error.is_none())
+        })
         .map(|item| item.id.clone())
         .collect();
     if !removed_ids.is_empty() {
-        crate::mode::drop_missing(&removed_ids);
+        let dropped = tauri::async_runtime::spawn_blocking(move || {
+            let _guard = crate::mode::lock_state().ok();
+            crate::mode::drop_missing(&removed_ids)
+        })
+        .await
+        .unwrap_or(0);
+        if dropped > 0 && report.removed_count == 0 {
+            report.removed_count = dropped;
+        }
     }
 
-    // 删除后重新扫描，保证列表、隐藏状态、残留标记都是最新的。
-    if report.removed_count > 0 {
-        if let Ok(payload) = tauri::async_runtime::spawn_blocking(enumerate::scan).await {
+    // 删除后重新扫描（含隔离记录），保证列表、隐藏状态、残留标记都是最新的。
+    if report.removed_count > 0 || report.locked_count > 0 {
+        if let Ok(payload) = tauri::async_runtime::spawn_blocking(scan_with_merged).await {
             state.replace(payload.fonts);
         }
     }
@@ -331,7 +387,7 @@ pub async fn delete_fonts(app: tauri::AppHandle, ids: Vec<String>) -> Result<Del
     Ok(report)
 }
 
-/// 仅清理注册表残留（文件已经不存在的条目）。
+/// 仅清理注册表残留（文件已经不存在的条目）；系统作用域按需提权。
 #[tauri::command]
 pub async fn clean_missing(
     app: tauri::AppHandle,
@@ -342,11 +398,83 @@ pub async fn clean_missing(
     if entries.is_empty() {
         return Err("Font not found.".to_string());
     }
-    let report = tauri::async_runtime::spawn_blocking(move || delete::clean_missing(&entries))
+
+    let elevated = registry::is_elevated();
+    let (user_entries, system_entries): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|e| e.scope == Scope::User);
+
+    let mut report = DeleteReport::default();
+
+    if !user_entries.is_empty() {
+        let user_ids: Vec<String> = user_entries.iter().map(|e| e.id.clone()).collect();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let _guard = crate::mode::lock_state().ok();
+            let mut r = delete::clean_missing(&user_entries);
+            let dropped = crate::mode::drop_missing(&user_ids);
+            if dropped > 0 && r.removed_count == 0 {
+                r.removed_count = dropped;
+            }
+            r
+        })
         .await
         .map_err(|e| format!("Cleanup failed: {}", e))?;
+        merge(&mut report, result);
+    }
 
-    if let Ok(payload) = tauri::async_runtime::spawn_blocking(enumerate::scan).await {
+    if !system_entries.is_empty() {
+        if elevated {
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                let _guard = crate::mode::lock_state().ok();
+                delete::clean_missing(&system_entries)
+            })
+            .await
+            .map_err(|e| format!("Cleanup failed: {}", e))?;
+            merge(&mut report, result);
+        } else {
+            let system_ids: Vec<String> = system_entries.iter().map(|e| e.id.clone()).collect();
+            let system_for_purge = system_entries.clone();
+            match tauri::async_runtime::spawn_blocking(move || {
+                elevation::delete_with_elevation(system_ids, true)
+            })
+            .await
+            {
+                Ok(Ok(result)) => {
+                    let purged_ids: std::collections::HashSet<String> = result
+                        .items
+                        .iter()
+                        .filter(|item| item.registry_removed)
+                        .map(|item| item.id.clone())
+                        .collect();
+                    if !purged_ids.is_empty() {
+                        let to_purge: Vec<FontEntry> = system_for_purge
+                            .into_iter()
+                            .filter(|e| purged_ids.contains(&e.id))
+                            .collect();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let _guard = crate::mode::lock_state().ok();
+                            inactive::purge(&to_purge);
+                        })
+                        .await;
+                    }
+                    merge(&mut report, result);
+                }
+                Ok(Err(elevation::ElevationError::Cancelled(err))) => {
+                    report.cancelled = true;
+                    report.errors.push(err);
+                }
+                Ok(Err(elevation::ElevationError::Failed(err))) => {
+                    report.errors.push(err);
+                }
+                Err(err) => {
+                    report
+                        .errors
+                        .push(format!("Failed to start elevated process: {}", err));
+                }
+            }
+        }
+    }
+
+    if let Ok(payload) = tauri::async_runtime::spawn_blocking(scan_with_merged).await {
         state.replace(payload.fonts);
     }
     Ok(report)
@@ -372,11 +500,13 @@ pub fn save_library(library: library::Library) -> Result<(), String> {
     crate::library::save(&library)
 }
 #[tauri::command]
-pub fn export_fonts(
+pub async fn export_fonts(
     items: Vec<crate::export::ExportItem>,
     labels: crate::export::ExportLabels,
 ) -> Result<usize, String> {
-    crate::export::export(items, &labels)
+    tauri::async_runtime::spawn_blocking(move || crate::export::export(items, &labels))
+        .await
+        .map_err(|e| format!("Export failed: {}", e))?
 }
 
 /// 对外版本号：内部 semver 为 `major.minor.0`，界面显示为 `major.minor`（minor 补足两位）。
@@ -420,8 +550,16 @@ pub fn about(app: tauri::AppHandle) -> AboutPayload {
 }
 
 #[tauri::command]
-pub fn reveal_path(path: String) -> Result<(), String> {
-    let target = std::path::Path::new(&path);
+pub async fn reveal_path(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || reveal_path_sync(&path))
+        .await
+        .map_err(|e| format!("Unable to open File Explorer: {}", e))?
+}
+
+fn reveal_path_sync(path: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    let target = std::path::Path::new(path);
     if !target.exists() {
         return Err(format!("Path does not exist: {}", path));
     }
@@ -438,13 +576,14 @@ pub fn reveal_path(path: String) -> Result<(), String> {
     }
 
     // 其余位置（含用户字体目录）用 Shell 接口选中文件
-    if select_in_explorer(&path).is_ok() {
+    if select_in_explorer(path).is_ok() {
         return Ok(());
     }
 
-    // 退路：先试 /select，再退到打开所在目录
+    // 退路：用 raw_arg 传递 `/select,"path"`，避免路径含空格被整体加引号导致解析失败
+    let escaped = path.replace('"', "");
     if std::process::Command::new("explorer")
-        .arg(format!("/select,{path}"))
+        .raw_arg(format!("/select,\"{escaped}\""))
         .spawn()
         .is_err()
     {
@@ -547,24 +686,6 @@ pub struct ModeSwitchReport {
     pub errors: Vec<String>,
 }
 
-/// 切换失败时，尽量把字体恢复到旧模式的隐藏状态。
-async fn reapply_hidden(current: &str, targets: &[FontEntry]) {
-    if targets.is_empty() {
-        return;
-    }
-    let entries = targets.to_vec();
-    if current == "dynamic" {
-        let users: Vec<FontEntry> = entries
-            .into_iter()
-            .filter(|font| font.scope == Scope::User)
-            .collect();
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::mode::disable(&users)).await;
-    } else {
-        let _ = tauri::async_runtime::spawn_blocking(move || inactive::set_hidden(&entries, true))
-            .await;
-    }
-}
-
 /// 当前 Windows 用户区域设置（BCP 47，例如 `zh-CN`）。
 #[tauri::command]
 pub fn system_locale() -> String {
@@ -579,27 +700,31 @@ pub fn system_locale() -> String {
 }
 /// 用系统默认浏览器打开外部链接（只允许 GitHub HTTPS）。
 #[tauri::command]
-pub fn open_url(url: String) -> Result<(), String> {
+pub async fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://github.com/") {
         return Err("Unsupported external link".to_string());
     }
-    let operation: Vec<u16> = "open\0".encode_utf16().collect();
-    let target: Vec<u16> = format!("{url}\0").encode_utf16().collect();
-    let result = unsafe {
-        windows_sys::Win32::UI::Shell::ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            target.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        )
-    };
-    if (result as isize) <= 32 {
-        Err(format!("Unable to open link: {url}"))
-    } else {
-        Ok(())
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let operation: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = format!("{url}\0").encode_utf16().collect();
+        let result = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            )
+        };
+        if (result as isize) <= 32 {
+            Err(format!("Unable to open link: {url}"))
+        } else {
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("Unable to open link: {e}"))?
 }
 /// 打开当前窗口的 DevTools（发布版需要 tauri `devtools` feature）。
 #[tauri::command]
@@ -621,6 +746,31 @@ pub async fn set_disable_mode(
     _app: tauri::AppHandle,
     mode: String,
 ) -> Result<ModeSwitchReport, String> {
+    tauri::async_runtime::spawn_blocking(move || set_disable_mode_sync(mode))
+        .await
+        .map_err(|err| format!("Failed to switch disable mode: {err}"))?
+}
+
+fn reapply_hidden_sync(current: &str, targets: &[FontEntry]) {
+    if targets.is_empty() {
+        return;
+    }
+    if current == "dynamic" {
+        let users: Vec<FontEntry> = targets
+            .iter()
+            .filter(|font| font.scope == Scope::User)
+            .cloned()
+            .collect();
+        let _ = crate::mode::disable(&users);
+    } else {
+        let _ = inactive::set_hidden(targets, true);
+    }
+}
+
+fn set_disable_mode_sync(mode: String) -> Result<ModeSwitchReport, String> {
+    let _guard = crate::mode::lock_state()?;
+    crate::preview::clear_caches();
+
     let mode = if mode == "dynamic" {
         "dynamic"
     } else {
@@ -638,16 +788,20 @@ pub async fn set_disable_mode(
         });
     }
 
-    let payload = tauri::async_runtime::spawn_blocking(enumerate::scan)
-        .await
-        .map_err(|e| format!("Failed to scan fonts: {}", e))?;
+    let payload = enumerate::scan();
 
     // 当前模式下处于禁用状态的字体
     let disabled_ids: Vec<String> = if current == "dynamic" {
-        crate::mode::records()
+        let mut ids: Vec<String> = crate::mode::read_records_checked()?
             .into_iter()
             .map(|record| record.id)
-            .collect()
+            .collect();
+        for font in &payload.fonts {
+            if font.hidden && !ids.contains(&font.id) {
+                ids.push(font.id.clone());
+            }
+        }
+        ids
     } else {
         payload
             .fonts
@@ -661,6 +815,21 @@ pub async fn set_disable_mode(
     if current == "dynamic" {
         crate::mode::restore_all()
             .map_err(|err| format!("Failed to restore isolated fonts: {}", err))?;
+        let hidden_systems: Vec<FontEntry> = payload
+            .fonts
+            .iter()
+            .filter(|font| font.hidden)
+            .cloned()
+            .collect();
+        if !hidden_systems.is_empty() {
+            let report = inactive::set_hidden(&hidden_systems, false);
+            if !report.errors.is_empty() {
+                return Err(format!(
+                    "Failed to restore Inactive Fonts: {}",
+                    report.errors.join("；")
+                ));
+            }
+        }
     } else {
         let hidden: Vec<FontEntry> = payload
             .fonts
@@ -678,9 +847,7 @@ pub async fn set_disable_mode(
     }
 
     // 2. 重新扫描（动态恢复后字体回到注册表），按原集合在新模式下停用
-    let payload = tauri::async_runtime::spawn_blocking(enumerate::scan)
-        .await
-        .map_err(|e| format!("Failed to scan fonts: {}", e))?;
+    let payload = enumerate::scan();
     let targets: Vec<FontEntry> = payload
         .fonts
         .into_iter()
@@ -697,7 +864,7 @@ pub async fn set_disable_mode(
         if !systems.is_empty() {
             let report = inactive::set_hidden(&systems, true);
             if !report.errors.is_empty() {
-                reapply_hidden(&current, &targets).await;
+                reapply_hidden_sync(&current, &targets);
                 return Err(format!(
                     "Failed to migrate system-scope fonts: {}",
                     report.errors.join("；")
@@ -711,14 +878,14 @@ pub async fn set_disable_mode(
                 if !systems.is_empty() {
                     let _ = inactive::set_hidden(&systems, false);
                 }
-                reapply_hidden(&current, &targets).await;
+                reapply_hidden_sync(&current, &targets);
                 return Err(format!("Failed to switch disable mode: {}", err));
             }
         }
     } else {
         let report = inactive::set_hidden(&targets, true);
         if !report.errors.is_empty() {
-            reapply_hidden(&current, &targets).await;
+            reapply_hidden_sync(&current, &targets);
             return Err(format!(
                 "Failed to write Inactive Fonts: {}",
                 report.errors.join("；")
@@ -741,7 +908,7 @@ pub async fn set_disable_mode(
         } else {
             let _ = inactive::set_hidden(&targets, false);
         }
-        reapply_hidden(&current, &targets).await;
+        reapply_hidden_sync(&current, &targets);
         return Err(format!("Failed to write settings: {}", err));
     }
 
@@ -775,33 +942,45 @@ pub async fn reconcile_disabled(force: Option<bool>) -> crate::mode::ReconcileRe
 /// 重置流程：恢复全部已停用字体（动态隔离 + Inactive Fonts）。
 #[tauri::command]
 pub async fn restore_all_fonts() -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(crate::restore_fonts_for_uninstall)
-        .await
-        .map_err(|err| format!("Failed to restore fonts: {err}"))?
+    crate::preview::clear_caches();
+    tauri::async_runtime::spawn_blocking(|| {
+        let _guard = crate::mode::lock_state()?;
+        crate::restore_fonts_for_uninstall()
+    })
+    .await
+    .map_err(|err| format!("Failed to restore fonts: {err}"))?
 }
 
 /// 把指定的隔离字体文件移动到桌面 FontFox Uninstalled Fonts。
 #[tauri::command]
 pub async fn move_disabled_to_desktop(paths: Vec<String>) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::move_files_to_desktop(&paths))
-        .await
-        .map_err(|err| format!("Failed to move fonts: {err}"))?
-        .map(|(_, count)| count)
+    crate::preview::clear_caches();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::mode::lock_state()?;
+        crate::move_files_to_desktop(&paths).map(|(_, count)| count)
+    })
+    .await
+    .map_err(|err| format!("Failed to move fonts: {err}"))?
 }
 
 /// 把隔离目录里剩余字体全部移动到桌面。
 #[tauri::command]
 pub async fn move_quarantined_to_desktop() -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(crate::move_quarantined_to_desktop)
-        .await
-        .map_err(|err| format!("Failed to move fonts: {err}"))?
-        .map(|(_, count)| count)
+    crate::preview::clear_caches();
+    tauri::async_runtime::spawn_blocking(|| {
+        let _guard = crate::mode::lock_state()?;
+        crate::move_quarantined_to_desktop().map(|(_, count)| count)
+    })
+    .await
+    .map_err(|err| format!("Failed to move fonts: {err}"))?
 }
 
 /// 删除 `%USERPROFILE%\.FontFox\` 下的全部内容。
 #[tauri::command]
 pub async fn reset_user_data() -> Result<(), String> {
+    crate::preview::clear_caches();
     tauri::async_runtime::spawn_blocking(|| {
+        let _guard = crate::mode::lock_state()?;
         let dir = crate::config::app_dir();
         if dir.exists() {
             std::fs::remove_dir_all(&dir)
@@ -820,26 +999,36 @@ pub fn restart_app(app: tauri::AppHandle) {
 }
 /// 把多出来的文件收编为禁用记录。
 #[tauri::command]
-pub async fn adopt_disabled_files(paths: Vec<String>) -> usize {
-    tauri::async_runtime::spawn_blocking(move || crate::mode::adopt(&paths))
-        .await
-        .unwrap_or(0)
+pub async fn adopt_disabled_files(paths: Vec<String>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::mode::lock_state()?;
+        crate::mode::adopt(&paths)
+    })
+    .await
+    .map_err(|err| format!("Failed to adopt disabled files: {err}"))?
 }
 
 /// 删除文件已丢失的清单记录。
 #[tauri::command]
 pub async fn drop_missing_disabled(ids: Vec<String>) -> usize {
-    tauri::async_runtime::spawn_blocking(move || crate::mode::drop_missing(&ids))
-        .await
-        .unwrap_or(0)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::mode::lock_state().ok();
+        crate::mode::drop_missing(&ids)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 /// 删除隔离目录中未登记的额外字体文件。
 #[tauri::command]
 pub async fn remove_extra_disabled(paths: Vec<String>) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::mode::remove_extra(&paths))
-        .await
-        .map_err(|err| format!("Font file operation failed: {err}"))?
+    crate::preview::clear_caches();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = crate::mode::lock_state()?;
+        crate::mode::remove_extra(&paths)
+    })
+    .await
+    .map_err(|err| format!("Font file operation failed: {err}"))?
 }
 /// 详情面板需要的附加字段（列表接口不再携带）。
 #[derive(Debug, Clone, Serialize)]
@@ -875,8 +1064,10 @@ pub fn font_extras(app: tauri::AppHandle, ids: Vec<String>) -> Vec<FontExtras> {
 ///
 /// `size` 是 CSS 像素字号，`dpr` 用来换算设备像素；返回 `data:image/png;base64,...`。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn render_preview(
     path: String,
+    face_index: Option<u32>,
     text: String,
     size: f32,
     color: String,
@@ -887,6 +1078,7 @@ pub async fn render_preview(
     fresh: Option<bool>,
     fallback: Option<bool>,
 ) -> Result<String, String> {
+    let face_index = face_index.unwrap_or(0);
     let max_width = max_width.unwrap_or(0.0);
     let weight = weight.unwrap_or(0.0);
     let axes = axes.unwrap_or_default();
@@ -894,7 +1086,7 @@ pub async fn render_preview(
     let fallback = fallback.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
         crate::preview::render(
-            &path, &text, size, &color, dpr, max_width, weight, &axes, fresh, fallback,
+            &path, face_index, &text, size, &color, dpr, max_width, weight, &axes, fresh, fallback,
         )
     })
     .await
