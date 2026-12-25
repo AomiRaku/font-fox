@@ -25,7 +25,9 @@ You can also build FontFox from source.
 
 ## Overview
 
-FontFox is a **local font manager for Windows**. It lets you **browse fonts**, **preview type**, **inspect font details**, **delete fonts**, and **quickly disable or enable fonts**.
+FontFox is a **local font manager for Windows**. It lets you **install fonts**, **browse fonts**, **preview type**, **inspect font details**, **delete fonts**, and **quickly disable or enable fonts**.
+
+To install fonts, select individual font files or choose a folder to **automatically detect** all font files inside it.
 
 You can **search** and **filter** fonts, or **group** them by type. Protected system fonts are marked separately.
 
@@ -39,7 +41,7 @@ The interface is available in **Simplified Chinese**, **Traditional Chinese**, *
 
 FontFox includes the following features:
 
-- Browse and preview fonts, mark favorites, inspect font details, delete fonts, and quickly disable or enable fonts.
+- Install, browse, and preview fonts, mark favorites, inspect font details, delete fonts, and quickly disable or enable fonts.
 - Search, filter, and group installed fonts.
 - Create font collections for categorized font management.
 - Detect font registrations whose font files are missing.
@@ -75,6 +77,7 @@ Built-in languages: Simplified Chinese, English (US), French, Russian, Japanese,
 
 ## Developers
 
+- FontFox is in early, rapid iteration, so pull requests are not accepted for now. Please open an Issue for bug reports or suggestions.
 - For detailed development documentation, see the [FontFox Development Guide](docs/development.md).
 - For architecture details, see the [FontFox Architecture Notes](docs/architecture.md).
 - For UI specifications, see the [FontFox UI Specification](docs/ui-spec.md).

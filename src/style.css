@@ -3870,10 +3870,38 @@ html[data-theme="dark"] .about__wordmark--dark {
     border-color 50ms ease-out;
 }
 
+.checkbox:hover,
+[role="checkbox"]:hover:not(:disabled) .checkbox {
+  background: var(--control-bg-hover);
+  border-color: var(--muted);
+}
+
+.checkbox:active,
+[role="checkbox"]:active:not(:disabled) .checkbox {
+  background: var(--control-bg-active);
+  border-color: var(--ink-soft);
+}
+
 .checkbox.is-checked,
 .checkbox.is-indeterminate {
   background: var(--ink);
   border-color: var(--ink);
+}
+
+.checkbox.is-checked:hover,
+.checkbox.is-indeterminate:hover,
+[role="checkbox"]:hover:not(:disabled) .checkbox.is-checked,
+[role="checkbox"]:hover:not(:disabled) .checkbox.is-indeterminate {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+
+.checkbox.is-checked:active,
+.checkbox.is-indeterminate:active,
+[role="checkbox"]:active:not(:disabled) .checkbox.is-checked,
+[role="checkbox"]:active:not(:disabled) .checkbox.is-indeterminate {
+  background: var(--primary-active);
+  border-color: var(--primary-active);
 }
 
 .checkbox__icon {
@@ -3924,12 +3952,7 @@ html[data-theme="dark"] .about__wordmark--dark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
-}
-
-.install-option:hover:not(:disabled) .install-option__icon,
-.install-option:active:not(:disabled) .install-option__icon {
-  color: var(--ink);
+  color: var(--ink-soft);
 }
 
 .install-option__icon svg {
@@ -4001,12 +4024,9 @@ html[data-theme="dark"] .about__wordmark--dark {
   cursor: default;
 }
 
-.install-check-inline:hover {
+.install-check-inline:hover,
+.install-check-inline:active {
   color: var(--ink);
-}
-
-.install-check-inline:hover .checkbox:not(.is-checked):not(.is-indeterminate) {
-  background: var(--control-bg-hover);
 }
 
 .install-footer-check {
@@ -4032,6 +4052,10 @@ html[data-theme="dark"] .about__wordmark--dark {
   box-shadow: inset 0 0 0 999px var(--row-hover);
 }
 
+.install-item:active {
+  box-shadow: inset 0 0 0 999px var(--row-selected);
+}
+
 .install__advanced {
   margin-right: auto;
 }
@@ -4052,10 +4076,6 @@ html[data-theme="dark"] .about__wordmark--dark {
   border: 0;
   background: transparent;
   cursor: default;
-}
-
-.install-check-box:hover .checkbox:not(.is-checked):not(.is-indeterminate) {
-  background: var(--control-bg-hover);
 }
 
 .install-check-row__text {
