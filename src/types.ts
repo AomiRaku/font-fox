@@ -220,6 +220,60 @@ export type InstallItemResult =
     }
   | { status: "error"; message: string };
 
+export interface ViewerPickerLabels {
+  fontTitle: string;
+  folderTitle: string;
+  fontFiles: string;
+  allFiles: string;
+}
+
+export interface ViewerDirEntry {
+  path: string;
+  fileName: string;
+  stem: string;
+  ext: string;
+  size: number;
+}
+
+export interface ViewerFaceOption {
+  index: number;
+  label: string;
+}
+
+export interface ViewerFontInfo {
+  path: string;
+  fileName: string;
+  size: number;
+  modified: number;
+  family: string;
+  style: string;
+  fullName: string;
+  displayName: string;
+  language: string;
+  languages: string[];
+  variable: boolean;
+  weightMin: number;
+  weightMax: number;
+  axes: FontAxis[];
+  monospace: boolean;
+  ligatures: boolean;
+  hinting: boolean;
+  format: string;
+  version: string;
+  copyright: string;
+  faceIndex: number;
+  faces: ViewerFaceOption[];
+  installable: boolean;
+}
+
+export interface ViewerOpenResult {
+  directory: string;
+  directoryName: string;
+  entries: ViewerDirEntry[];
+  activeIndex: number;
+  font: ViewerFontInfo;
+}
+
 /** 预览文本为空时使用的默认文案（输入框留空 ≠ 没有预览文字）。 */
 export function defaultPreviewText(): string {
   return t("preview.defaultText");

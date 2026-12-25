@@ -27,6 +27,8 @@ pub mod settings;
 pub mod system_fonts;
 pub mod theme;
 pub mod update;
+pub mod viewer;
+pub mod webfont;
 
 use commands::AppState;
 
@@ -87,6 +89,7 @@ pub fn run() {
             commands::save_library,
             commands::export_fonts,
             commands::launch_installer,
+            commands::launch_viewer,
             mica::mica_supported,
             mica::set_window_mica,
             commands::app_info,
@@ -171,6 +174,7 @@ pub fn run_installer() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::set_theme,
             commands::system_theme,
             commands::system_locale,
             commands::list_languages,
@@ -199,6 +203,65 @@ pub fn run_installer() {
             }
         }
     });
+}
+
+/// 独立字体查看器（`fontfox-viewer.exe`）入口。
+pub fn run_viewer() {
+    preview::use_viewer_cache_limits();
+    let args: Vec<String> = std::env::args().collect();
+    let initial_path = viewer::parse_cli_path(&args);
+    let viewer_state = std::sync::Arc::new(viewer::ViewerState::with_initial_path(initial_path));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(viewer_state)
+        .setup(|app| {
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "viewer",
+                tauri::WebviewUrl::App("viewer.html".into()),
+            )
+            .title("FontFox")
+            .inner_size(1320.0, 820.0)
+            .min_inner_size(840.0, 560.0)
+            .resizable(true)
+            .center()
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .transparent(true)
+            .additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+            )
+            .decorations(false)
+            .visible(false)
+            .shadow(true)
+            .build()?;
+
+            theme::spawn_watcher(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_settings,
+            commands::set_theme,
+            commands::system_theme,
+            commands::system_locale,
+            commands::list_languages,
+            commands::load_language,
+            commands::open_devtools,
+            commands::reveal_path,
+            commands::launch_installer,
+            commands::render_preview,
+            commands::take_initial_viewer_path,
+            commands::pick_viewer_font,
+            commands::pick_viewer_folder,
+            commands::open_viewer_target,
+            commands::inspect_viewer_font,
+            commands::peek_viewer_font_name,
+            commands::peek_viewer_font_names,
+            mica::mica_supported,
+            mica::set_window_mica,
+        ])
+        .run(tauri::generate_context!())
+        .expect("FontFox Viewer failed to start");
 }
 /// 卸载恢复：失败时弹原生「Retry」对话框（只有Retry，关闭窗口也Retry），
 /// 连续Retry 4 次仍失败则把隔离字体复制到桌面文件夹，并提示手动重新安装。

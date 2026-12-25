@@ -284,6 +284,13 @@ async function boot(): Promise<void> {
       if (settings.micaMode === "full") void syncWindowMica();
     }
   });
+  void listen<string>("app-theme", (event) => {
+    const next = event.payload === "light" || event.payload === "dark" ? event.payload : "system";
+    if (settings.theme === next) return;
+    settings.theme = next;
+    applyTheme();
+    void syncWindowMica();
+  });
   systemTheme.addEventListener("change", () => {
     if (nativeTheme === null && settings.theme === "system") {
       applyTheme();

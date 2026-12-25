@@ -1177,6 +1177,8 @@ version = "1200.0.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
+ "brotli-decompressor",
+ "flate2",
  "memmap2",
  "png 0.17.16",
  "rayon",

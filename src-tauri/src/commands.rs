@@ -490,6 +490,18 @@ pub fn save_settings(settings: Settings) -> Result<(), String> {
     settings_store::save(&settings)
 }
 
+/// 仅更新 `config.ini` 中的主题模式，供独立模块与主程序双向同步深浅模式。
+#[tauri::command]
+pub fn set_theme(theme: String) -> Result<(), String> {
+    let normalized = match theme.as_str() {
+        "system" | "light" | "dark" => theme,
+        _ => return Err(format!("Unsupported theme mode: {theme}")),
+    };
+    let mut current = settings_store::load();
+    current.theme = normalized;
+    settings_store::save(&current)
+}
+
 #[tauri::command]
 pub fn load_library() -> library::Library {
     library::load()
@@ -515,6 +527,68 @@ pub fn launch_installer(
     paths: Option<Vec<String>>,
 ) -> Result<(), String> {
     crate::install::launch_installer(app, paths.unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn launch_viewer(path: Option<String>) -> Result<(), String> {
+    crate::viewer::launch_viewer(path)
+}
+
+#[tauri::command]
+pub fn take_initial_viewer_path(app: tauri::AppHandle) -> Option<String> {
+    let state = app.state::<std::sync::Arc<crate::viewer::ViewerState>>();
+    state.take_initial_path()
+}
+
+#[tauri::command]
+pub async fn pick_viewer_font(
+    labels: crate::viewer::ViewerPickerLabels,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::viewer::pick_font(&labels))
+        .await
+        .map_err(|e| format!("Failed to open file dialog: {e}"))
+}
+
+#[tauri::command]
+pub async fn pick_viewer_folder(
+    labels: crate::viewer::ViewerPickerLabels,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::viewer::pick_folder(&labels))
+        .await
+        .map_err(|e| format!("Failed to open folder dialog: {e}"))
+}
+
+#[tauri::command]
+pub async fn open_viewer_target(path: String) -> Result<crate::viewer::ViewerOpenResult, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::viewer::open_target(&path))
+        .await
+        .map_err(|e| format!("Failed to open font target: {e}"))?
+}
+
+#[tauri::command]
+pub async fn inspect_viewer_font(
+    path: String,
+    face_index: Option<u32>,
+) -> Result<crate::viewer::ViewerFontInfo, String> {
+    let face_index = face_index.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || crate::viewer::inspect_font(&path, face_index))
+        .await
+        .map_err(|e| format!("Failed to inspect font: {e}"))?
+}
+
+#[tauri::command]
+pub async fn peek_viewer_font_name(path: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || crate::viewer::peek_font_name(&path))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+pub async fn peek_viewer_font_names(paths: Vec<String>) -> Vec<(String, String)> {
+    tauri::async_runtime::spawn_blocking(move || crate::viewer::peek_font_names(&paths))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -662,6 +736,14 @@ fn reveal_path_sync(path: &str) -> Result<(), String> {
     let target = std::path::Path::new(path);
     if !target.exists() {
         return Err(format!("Path does not exist: {}", path));
+    }
+
+    if target.is_dir() {
+        std::process::Command::new("explorer")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Unable to open File Explorer: {}", e))?;
+        return Ok(());
     }
 
     // C:\Windows\Fonts 是 Shell 虚拟文件夹：
@@ -828,10 +910,8 @@ pub async fn open_url(url: String) -> Result<(), String> {
 }
 /// 打开当前窗口的 DevTools（发布版需要 tauri `devtools` feature）。
 #[tauri::command]
-pub fn open_devtools(app: tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        window.open_devtools();
-    }
+pub fn open_devtools(window: tauri::WebviewWindow) {
+    window.open_devtools();
 }
 /// 列出可用的界面语言包（exe 同级 `lang/*.ini`）。
 #[tauri::command]
@@ -1173,6 +1253,7 @@ pub async fn render_preview(
     color: String,
     dpr: f32,
     max_width: Option<f32>,
+    clip_width: Option<f32>,
     weight: Option<f32>,
     axes: Option<HashMap<String, f32>>,
     fresh: Option<bool>,
@@ -1180,13 +1261,15 @@ pub async fn render_preview(
 ) -> Result<String, String> {
     let face_index = face_index.unwrap_or(0);
     let max_width = max_width.unwrap_or(0.0);
+    let clip_width = clip_width.unwrap_or(0.0);
     let weight = weight.unwrap_or(0.0);
     let axes = axes.unwrap_or_default();
     let fresh = fresh.unwrap_or(false);
     let fallback = fallback.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
         crate::preview::render(
-            &path, face_index, &text, size, &color, dpr, max_width, weight, &axes, fresh, fallback,
+            &path, face_index, &text, size, &color, dpr, max_width, clip_width, weight, &axes,
+            fresh, fallback,
         )
     })
     .await

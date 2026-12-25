@@ -5,12 +5,13 @@
 
 ## 运行形态
 
-- 两个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
-  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），启用原生文件拖放（侧栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；向主窗口拖入文件或文件夹时压暗窗口并在中央显示拖放提示，整窗范围松手后将路径交给安装程序直接读取进入确认清单；缺少安装程序时仍可独立运行。
-  - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」或主窗口拖入文件/文件夹唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。重复启动携带路径时通过临时交接文件与命名事件 `Local\FontFoxInstallerOpenPaths` 转发给已有实例并前置窗口。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
+- 三个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
+  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），启用原生文件拖放（侧栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；向主窗口拖入文件或文件夹时压暗窗口并在中央显示拖放提示，整窗范围松手后将路径交给安装程序直接读取进入确认清单；缺少安装程序或查看器时仍可独立运行。
+  - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」、主窗口拖入文件/文件夹或字体查看器「安装」按钮唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。重复启动携带路径时通过临时交接文件与命名事件 `Local\FontFoxInstallerOpenPaths` 转发给已有实例并前置窗口。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
+  - `fontfox-viewer.exe`：独立字体查看器模块，单窗口（`viewer`，`viewer.html`），启用原生拖放且允许独立多窗口运行；可由主程序「更多 → 字体查看器」唤起，也可单独运行、由命令行传入字体文件/文件夹路径或拖入文件/文件夹直接预览。支持 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 以及 `.woff` / `.woff2` 网页字体，结合当前目录（单层）字体浏览与详情侧栏，桌面字体可直接点击「安装」转交 `fontfox-installer.exe`。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
 - 删除系统作用域字体（`fontfox.exe`）或将字体安装为系统字体（`fontfox-installer.exe`）时，各自用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
-- 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe` 与 `fontfox-installer.exe`。
+- 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`。
 
 ## 模块
 
@@ -28,6 +29,8 @@
 | `src/scrollbar.ts` | 悬浮滚动条（不占轨道、可拖动、可常驻） |
 | `src/installer-app.ts` | 独立安装程序入口（`installer.html`）：主题、Mica、语言包、窗控与原生拖放桥接 |
 | `src/install.ts` | 字体安装向导界面（拖放区 + 来源选择、确认清单、高级选项、安装进度、重复/异常/取消交互、完成与详情） |
+| `src/viewer-app.ts` | 独立字体查看器入口（`viewer.html`）：主题、Mica、语言包、窗控、右键复制/输入菜单与原生拖放桥接 |
+| `src/viewer.ts` | 字体查看器界面：多字号不换行瀑布预览、可变字体轴浮层、TTC/OTC 样式切换、同层目录浏览与可收起详情/目录侧栏 |
 | `src/preview.ts` | 预览样字缓存：请求 Rust 栅格化的 PNG（data URL），供行与详情面板贴图 |
 | `src/i18n.ts` | 语言包载入、`t()` 插值、静态文案替换 |
 | `src/icons.ts` | SVG 图标注册、归一化（`currentColor`、去 id、展开 style） |
@@ -40,11 +43,14 @@
 | --- | --- |
 | `src-tauri/src/main.rs` | 主程序（`fontfox.exe`）入口；`--restore-fonts` 无窗口模式（卸载前恢复字体） |
 | `src-tauri/src/bin/fontfox-installer.rs` | 独立安装模块（`fontfox-installer.exe`）入口；单实例激活、`--fontfox-elevated-install` 提权工作进程 |
-| `src-tauri/src/lib.rs` | 主程序与安装程序的 Tauri 构建、动态窗口创建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
+| `src-tauri/src/bin/fontfox-viewer.rs` | 独立字体查看器（`fontfox-viewer.exe`）入口 |
+| `src-tauri/src/lib.rs` | 主程序、安装程序与查看器的 Tauri 构建、动态窗口创建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
 | `src-tauri/src/commands.rs` | 全部 IPC 命令实现 |
 | `src-tauri/src/model.rs` | 数据模型与序列化 |
 | `src-tauri/src/enumerate.rs` | 注册表枚举 → `FontEntry`，含文件元数据、保护判定与安装时间 |
-| `src-tauri/src/parse.rs` | `ttf-parser` 读取 `name` / `fvar` / `GSUB`，TTC face 匹配 |
+| `src-tauri/src/parse.rs` | `ttf-parser` 读取 `name` / `fvar` / `GSUB`，TTC face 匹配，支持解压后的 WOFF/WOFF2 字节流 |
+| `src-tauri/src/webfont.rs` | WOFF 1.0（zlib）与 WOFF 2.0（Brotli + glyf/loca/hmtx 还原）纯 Rust 解码，产出标准 SFNT 字节供解析与栅格化 |
+| `src-tauri/src/viewer.rs` | 字体查看器：文件/文件夹原生选择、单层目录扫描与自然排序、单字体及多 face 详情解析、拉起查看器 |
 | `src-tauri/src/langs.rs` | 按字形覆盖判定语言 |
 | `src-tauri/src/system_fonts.rs` | 系统字体保护清单与 `core_fonts.json` 匹配 |
 | `src-tauri/src/ownership.rs` | 文件所有者判定（TrustedInstaller / SYSTEM） |
@@ -61,7 +67,7 @@
 | `src-tauri/src/settings.rs` | 设置校验（枚举值、默认值） |
 | `src-tauri/src/library.rs` | `library.json` 读写（收藏 / 字体单） |
 | `src-tauri/src/i18n.rs` | 外挂语言包解析（`section.key`） |
-| `src-tauri/src/theme.rs` | 读取系统应用明暗并在变化时推事件 |
+| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 主题设置变化，分别推送 `system-theme` 与 `app-theme` 事件实现多窗口同步 |
 | `src-tauri/src/mica.rs` | Windows 11 Mica 支持检测与窗口效果控制 |
 | `src-tauri/src/restore_dialog.rs` | 卸载恢复失败时的原生重试对话框 |
 | `src-tauri/src/update.rs` | 版本检查、Release 日志、更新下载与取消 |
@@ -73,12 +79,21 @@
 | --- | --- | --- |
 | `list_fonts` | — | `{ fonts, lockedFiles }`（详情字段 `families/version/copyright` 置空，按需取） |
 | `font_extras` | `ids` | `[{ id, families, version, copyright }]` |
-| `render_preview` | `path, faceIndex?, text, size, color, dpr, maxWidth?, weight?, axes?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS` |
+| `render_preview` | `path, faceIndex?, text, size, color, dpr, maxWidth?, clipWidth?, weight?, axes?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS`，无矢量轮廓抛 `NO_VECTOR_OUTLINES`；单行模式传入 `clipWidth` 时仅栅格化可视宽度内字形 |
 | `set_fonts_hidden` | `ids, hidden` | `{ changed, errors, paths }`：动态模式下返回字体移动后的新路径 |
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
 | `export_fonts` | `items, labels` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
-| `launch_installer` | `paths?` | 主程序拉起同目录 `fontfox-installer.exe`；携带 `paths` 时写入临时 JSON 并通过 `--paths-file` 传入，跳过主页直接扫描进入确认清单 |
+| `launch_installer` | `paths?` | 主程序或查看器拉起同目录 `fontfox-installer.exe`；携带 `paths` 时写入临时 JSON 并通过 `--paths-file` 传入，跳过主页直接扫描进入确认清单 |
+| `launch_viewer` | `path?` | 主程序拉起同目录 `fontfox-viewer.exe`；携带 `path` 时直接打开该字体或文件夹 |
+| `take_initial_viewer_path` | — | （查看器）读取并清空命令行传入的初始文件或文件夹路径 |
+| `pick_viewer_font` | `labels` | （查看器）原生单选字体文件对话框（含 WOFF/WOFF2），返回路径或 `null` |
+| `pick_viewer_folder` | `labels` | （查看器）原生单选文件夹对话框，返回目录路径或 `null` |
+| `open_viewer_target` | `path` | （查看器）打开单个字体文件或文件夹，返回当前打开路径、所在目录、本层字体文件列表与首个字体元信息 |
+| `inspect_viewer_font` | `path, faceIndex?` | （查看器）解析指定字体文件及指定 face 的完整元信息（名称、版本、版权、语言、特性、可变轴、TTC 全部 face 列表等） |
+| `peek_viewer_font_name` | `path` | （查看器）轻量读取单个字体文件的展示名称（供目录项悬停提示使用） |
+| `peek_viewer_font_names` | `paths` | （查看器）批量轻量读取桌面字体文件的展示名称（供目录列表后台填充悬停提示） |
+| `set_theme` | `theme` | （查看器）将主题模式（`system` / `light` / `dark`）写回 `config.ini`，由 `theme` 监听线程同步至全部运行中窗口 |
 | `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
 | `take_initial_install_paths` | — | （安装程序）读取并清空命令行传入的初始文件/文件夹路径 |
 | `pick_install_files` | `labels` | （安装程序）原生多选字体文件对话框，返回选中路径列表或 `null` |
@@ -164,5 +179,5 @@
 ## 构建
 
 - 前端：`vite build` → `dist/`，由 Tauri 打包进应用资源。
-- 后端：`cargo build`（debug / release）编译 `fontfox.exe` 与 `fontfox-installer.exe`，`build.rs` 负责语言包兜底复制。
-- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe` 和 `fontfox-installer.exe`。图标来自 `bundle.icon`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。
+- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`，`build.rs` 负责语言包兜底复制。
+- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe` 和 `fontfox-viewer.exe`。图标来自 `bundle.icon`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。

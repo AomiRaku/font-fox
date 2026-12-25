@@ -11,8 +11,10 @@ use winreg::RegKey;
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const APPS_USE_LIGHT: &str = "AppsUseLightTheme";
 
-/// 事件名：值为 `"light"` 或 `"dark"`。
+/// 事件名：系统应用明暗变化，值为 `"light"` 或 `"dark"`。
 pub const THEME_EVENT: &str = "system-theme";
+/// 事件名：应用主题设置变化，值为 `"system"`、`"light"` 或 `"dark"`。
+pub const APP_THEME_EVENT: &str = "app-theme";
 
 /// 读取「应用模式」是否为浅色；缺省按浅色处理（与 Windows 默认一致）。
 pub fn apps_use_light() -> bool {
@@ -34,20 +36,51 @@ pub fn label(light: bool) -> &'static str {
     }
 }
 
-/// 后台轮询注册表（1s 一次，读一个 DWORD 的开销可忽略），变化时发事件。
+fn config_theme_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(crate::config::config_file()).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((modified, meta.len()))
+}
+
+fn normalized_theme(value: &str) -> &'static str {
+    match value {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    }
+}
+
+/// 后台轮询系统明暗（约 1s）与 `config.ini` 中的应用主题设置（200ms 轻量 stat），变化时发事件。
 pub fn spawn_watcher(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         use tauri::Emitter;
 
-        let mut last = apps_use_light();
+        let mut last_sys = apps_use_light();
+        let mut last_stamp = config_theme_stamp();
+        let mut last_app_theme = normalized_theme(&crate::config::load().theme).to_string();
+        let mut ticks = 0u32;
+
         loop {
-            std::thread::sleep(Duration::from_millis(1000));
-            let now = apps_use_light();
-            if now == last {
-                continue;
+            std::thread::sleep(Duration::from_millis(200));
+            ticks = ticks.wrapping_add(1);
+
+            let stamp = config_theme_stamp();
+            if stamp != last_stamp {
+                last_stamp = stamp;
+                let now_theme = normalized_theme(&crate::config::load().theme);
+                if now_theme != last_app_theme {
+                    last_app_theme = now_theme.to_string();
+                    let _ = app.emit(APP_THEME_EVENT, now_theme);
+                }
             }
-            last = now;
-            let _ = app.emit(THEME_EVENT, label(now));
+
+            if ticks % 5 == 0 {
+                let now_sys = apps_use_light();
+                if now_sys != last_sys {
+                    last_sys = now_sys;
+                    let _ = app.emit(THEME_EVENT, label(now_sys));
+                }
+            }
         }
     });
 }

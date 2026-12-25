@@ -238,11 +238,15 @@ fn format_of(path: &Path, data: &[u8]) -> String {
         .unwrap_or_default();
     let magic = &data[..data.len().min(4)];
     match magic {
+        b"wOFF" => "WOFF".to_string(),
+        b"wOF2" => "WOFF2".to_string(),
         b"ttcf" => "TrueType Collection".to_string(),
         b"OTTO" => "OpenType".to_string(),
         b"true" | b"\x00\x01\x00\x00" => "TrueType".to_string(),
         _ => match ext.as_str() {
-            "ttc" => "TrueType Collection".to_string(),
+            "woff" => "WOFF".to_string(),
+            "woff2" => "WOFF2".to_string(),
+            "ttc" | "otc" => "TrueType Collection".to_string(),
             "otf" => "OpenType".to_string(),
             "fon" | "fnt" => "Raster".to_string(),
             "ttf" => "TrueType".to_string(),
@@ -316,6 +320,178 @@ fn has_gsub_feature(face: &Face, wanted: &[&[u8; 4]]) -> bool {
         }
     }
     false
+}
+
+/// 从 SFNT 字节切片解析指定 face 的完整元信息。
+fn parse_face_meta(face: &Face, index: u32, ui_lang: u16, format: &str) -> FontMeta {
+    let (family, style, full) = face_meta(face, ui_lang);
+    let detected: Vec<String> = crate::langs::detect(face)
+        .into_iter()
+        .map(|name| name.to_string())
+        .collect();
+    let language = detected
+        .first()
+        .cloned()
+        .unwrap_or_else(|| face_language(face).to_string());
+    let weight = weight_range(face);
+    FontMeta {
+        language,
+        languages: detected,
+        variable: face.is_variable(),
+        weight_min: weight.0,
+        weight_max: weight.1,
+        monospace: face.is_monospaced(),
+        ligatures: has_gsub_feature(face, &[b"liga", b"clig"]),
+        hinting: has_hinting(face),
+        axes: axes_of(face),
+        version: pick_name(face, name_id::VERSION, ui_lang).unwrap_or_default(),
+        copyright: pick_name(face, name_id::COPYRIGHT_NOTICE, ui_lang).unwrap_or_default(),
+        format: format.to_string(),
+        family,
+        style,
+        full_name: full,
+        families: Vec::new(),
+        face_index: index,
+    }
+}
+
+/// 查看器专用解析：支持桌面字体与 WOFF / WOFF2，返回指定 face 元信息与集合内全部 face 名称。
+pub fn read_viewer_meta(path: &Path, requested_face: u32) -> Result<(FontMeta, Vec<String>), String> {
+    let mut header = [0u8; 12];
+    {
+        use std::io::Read;
+        let mut file = File::open(path).map_err(|err| format!("Failed to open font file: {err}"))?;
+        let n = file
+            .read(&mut header)
+            .map_err(|err| format!("Failed to read font file: {err}"))?;
+        if n < 12 {
+            return Err("Font file is too small or corrupted.".to_string());
+        }
+    }
+
+    let format = format_of(path, &header);
+    if format == "Raster" {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return Ok((
+            FontMeta {
+                family: stem.clone(),
+                full_name: stem,
+                format,
+                language: "未知".to_string(),
+                ..FontMeta::default()
+            },
+            Vec::new(),
+        ));
+    }
+
+    // 与 preview::font_map 共用解码/映射缓存，避免大型 WOFF2 或 65535 字形字体在打开与预览阶段重复解码。
+    let path_str = path.to_string_lossy();
+    let cached = crate::preview::font_map(&path_str)?;
+    let sfnt = cached.as_slice();
+
+    let count = ttf_parser::fonts_in_collection(sfnt).unwrap_or(1).max(1).min(64);
+    let ui_lang = system_ui_language();
+    let mut face_names: Vec<String> = Vec::with_capacity(count as usize);
+    let mut families_all: Vec<String> = Vec::new();
+    let mut valid_indices: Vec<u32> = Vec::new();
+
+    for index in 0..count {
+        let Ok(face) = Face::parse(sfnt, index) else {
+            continue;
+        };
+        let (family, style, full) = face_meta(&face, ui_lang);
+        let label = if !family.is_empty() && !style.is_empty() {
+            format!("{family} {style}")
+        } else if !full.is_empty() {
+            full
+        } else if !family.is_empty() {
+            family.clone()
+        } else {
+            format!("Face {}", index + 1)
+        };
+        if !family.is_empty() && !families_all.contains(&family) {
+            families_all.push(family);
+        }
+        face_names.push(label);
+        valid_indices.push(index);
+    }
+
+    if valid_indices.is_empty() {
+        return Err("Unsupported or corrupted font file.".to_string());
+    }
+
+    let chosen = if valid_indices.contains(&requested_face) {
+        requested_face
+    } else {
+        valid_indices[0]
+    };
+    let face = Face::parse(sfnt, chosen)
+        .map_err(|err| format!("Failed to parse font face: {err}"))?;
+    let mut meta = parse_face_meta(&face, chosen, ui_lang, &format);
+    if meta.family.is_empty() {
+        meta.family = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+    }
+    if meta.full_name.is_empty() {
+        meta.full_name = if meta.style.is_empty() {
+            meta.family.clone()
+        } else {
+            format!("{} {}", meta.family, meta.style)
+        };
+    }
+    meta.families = families_all;
+    Ok((meta, face_names))
+}
+
+/// 轻量读取字体文件首 face 的展示名称，不保留解码缓存，供查看器目录悬停提示使用。
+pub fn peek_display_name(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let data = unsafe { Mmap::map(&file).ok()? };
+    if data.len() < 12 {
+        return None;
+    }
+    let format = format_of(path, &data);
+    if format == "Raster" {
+        return path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty());
+    }
+    let decoded;
+    let sfnt: &[u8] = if crate::webfont::detect(&data).is_some() {
+        let (_, bytes) = crate::webfont::decode_if_webfont(&data).ok()??;
+        decoded = bytes;
+        &decoded
+    } else {
+        &data
+    };
+    let ui_lang = system_ui_language();
+    let count = ttf_parser::fonts_in_collection(sfnt)
+        .unwrap_or(1)
+        .max(1)
+        .min(64);
+    for index in 0..count {
+        let Ok(face) = Face::parse(sfnt, index) else {
+            continue;
+        };
+        let (family, style, full) = face_meta(&face, ui_lang);
+        if !family.is_empty() {
+            return Some(if face.is_variable() || style.is_empty() {
+                family
+            } else {
+                format!("{family} {style}")
+            });
+        }
+        if !full.is_empty() {
+            return Some(full);
+        }
+    }
+    None
 }
 
 /// 解析字体文件；`hint` 用于选择 TTC 中最接近注册表名称的 face。

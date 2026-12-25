@@ -1692,6 +1692,18 @@ function toggleMoreMenu(): void {
         });
       },
     },
+    {
+      label: t("more.viewer"),
+      icon: "document-info",
+      run: () => {
+        void api.launchViewer().catch((err) => {
+          const msg = errorText(err);
+          showErrorDialog(
+            msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
+          );
+        });
+      },
+    },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
     { label: t("more.about"), icon: "about", run: () => void openAbout() },
@@ -4819,7 +4831,12 @@ function bindEvents(): void {
     applyTheme();
     syncThemeButton();
     if (state.settings.micaMode !== "off") void syncWindowMica();
-    scheduleSave();
+    if (!suppressPersistence) {
+      window.clearTimeout(saveTimer);
+      saveTimer = 0;
+      saveDirty = false;
+      void api.saveSettings(state.settings).catch(() => undefined);
+    }
   });
 
   // 系统深浅色变化时，只有「跟随系统」需要重绘
@@ -4840,6 +4857,15 @@ function bindEvents(): void {
   void listen<string>("system-theme", (event) => {
     nativeTheme = event.payload === "light" ? "light" : "dark";
     syncSystemTheme();
+  });
+  void listen<string>("app-theme", (event) => {
+    const next: ThemeMode =
+      event.payload === "light" || event.payload === "dark" ? event.payload : "system";
+    if (state.settings.theme === next) return;
+    state.settings.theme = next;
+    applyTheme();
+    syncThemeButton();
+    if (state.settings.micaMode !== "off") void syncWindowMica();
   });
   // 独立安装模块完成安装并退出时，自动重新扫描字体库
   void listen<boolean>("installer-finished", () => {

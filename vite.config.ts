@@ -33,6 +33,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, "index.html"),
         installer: resolve(__dirname, "installer.html"),
+        viewer: resolve(__dirname, "viewer.html"),
       },
     },
   },

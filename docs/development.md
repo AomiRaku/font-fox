@@ -32,6 +32,7 @@ Windows 字体管理器：枚举本机全部字体，可就地停用 / 启用、
 | 停用 / 启用 | 两种模式：**Windows 基础模式**读写 `HKCU\...\Font Management\Inactive Fonts`（`REG_MULTI_SZ`，即时生效；按单个样式写入展示名 / 文件名，同族样式可分别停用）；**动态安装卸载模式**删除 `HKCU\...\Fonts` 值并把文件移入隔离目录，仅用户作用域。任一字体失败时整批回滚并返回错误 |
 | 删除字体 | 用户字体直接删除；系统作用域字体运行时提权（一次 UAC）；文件锁定则登记待清理 |
 | 安装字体 | 独立可执行模块 `fontfox-installer.exe`，支持拖放多个字体文件或单个文件夹、选择文件/文件夹、确认勾选、重复对比覆盖、异常跳过/重试、取消安装与可选系统字体安装（单次 UAC）；缺少该文件时主程序仍可独立运行 |
+| 字体查看器 | 独立可执行模块 `fontfox-viewer.exe`，支持查看 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 与 `.woff` / `.woff2` 网页字体；提供多字号不换行瀑布预览、字符样张、可变字体轴调节、TTC/OTC 样式切换、同层目录浏览（上一个/下一个及目录列表）、可收起详情/目录侧栏，以及桌面字体一键转交安装模块 |
 | 导出字体 | 使用 Windows 原生保存文件 / 选择文件夹对话框（默认打开桌面）；单文件默认命名「字体名-样式名」，多文件批量导出至所选文件夹，存在同名文件时先弹一次原生覆盖确认，取消则中止导出 |
 | 注册表残留清理 | 文件已缺失的条目可只清注册表 |
 | 保护判定 | 文件所有权（TrustedInstaller / SYSTEM）为主判据，内置系统字体保护清单与补充清单兜底，另有光栅字体、共享系统文件判定 |
@@ -93,9 +94,9 @@ npx tauri icon path/to/icon.png            # 重新生成 src-tauri/icons/（应
 ## 目录结构
 
 ```
-src/                前端：主界面入口 main.ts、安装模块入口 installer-app.ts / install.ts、虚拟列表、行渲染、详情、菜单、i18n、悬浮滚动条
+src/                前端：主界面入口 main.ts、安装模块入口 installer-app.ts / install.ts、查看器入口 viewer-app.ts / viewer.ts、虚拟列表、行渲染、详情、菜单、i18n、悬浮滚动条
 src/assets/icons/   自绘图标扩展目录
-src-tauri/src/      Rust：主程序与安装模块入口（bin/fontfox-installer.rs）、枚举、解析、保护判定、停用 / 删除 / 安装、提权、设置、字体单、预览栅格化
+src-tauri/src/      Rust：主程序、安装模块（bin/fontfox-installer.rs）与查看器（bin/fontfox-viewer.rs）入口、枚举、解析、WOFF/WOFF2 解码、保护判定、停用 / 删除 / 安装 / 查看、提权、设置、字体单、预览栅格化
 src-tauri/src/data/ 内置字体清单（system_fonts.json / core_fonts.json）
 langBuild/          语言包唯一源文件（构建时复制到 exe 同级 lang/）
 docs/               UI 规范、架构说明、开发文档、截图

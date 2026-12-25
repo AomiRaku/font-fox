@@ -7,8 +7,12 @@
 
 import add from "@siemens/ix-icons/svg/add.svg?raw";
 import chevronDown from "@siemens/ix-icons/svg/chevron-down.svg?raw";
+import chevronLeft from "@siemens/ix-icons/svg/chevron-left.svg?raw";
+import chevronRight from "@siemens/ix-icons/svg/chevron-right.svg?raw";
 import configuration from "@siemens/ix-icons/svg/configuration.svg?raw";
+import controlTextbox from "@siemens/ix-icons/svg/control-textbox.svg?raw";
 import documentIcon from "@siemens/ix-icons/svg/document.svg?raw";
+import documentInfo from "@siemens/ix-icons/svg/document-info.svg?raw";
 import documentBulk from "./assets/icons/document-bulk-filled.svg?raw";
 import reset from "@siemens/ix-icons/svg/reset.svg?raw";
 import dataTypeString from "@siemens/ix-icons/svg/data-type-string.svg?raw";
@@ -51,8 +55,12 @@ import trashcan from "@siemens/ix-icons/svg/trashcan-filled.svg?raw";
 const SOURCES = {
   add,
   "chevron-down": chevronDown,
+  "chevron-left": chevronLeft,
+  "chevron-right": chevronRight,
   configuration,
+  "control-textbox": controlTextbox,
   document: documentIcon,
+  "document-info": documentInfo,
   "document-bulk": documentBulk,
   reset,
   "data-type-string": dataTypeString,

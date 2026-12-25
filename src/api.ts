@@ -13,6 +13,9 @@ import type {
   InstallPickerLabels,
   Scope,
   Settings,
+  ViewerFontInfo,
+  ViewerOpenResult,
+  ViewerPickerLabels,
 } from "./types";
 
 export const api = {
@@ -37,6 +40,29 @@ export const api = {
 
   launchInstaller: (paths?: string[]) =>
     invoke<void>("launch_installer", paths && paths.length > 0 ? { paths } : {}),
+
+  launchViewer: (path?: string) =>
+    invoke<void>("launch_viewer", path ? { path } : {}),
+
+  takeInitialViewerPath: () => invoke<string | null>("take_initial_viewer_path"),
+
+  pickViewerFont: (labels: ViewerPickerLabels) =>
+    invoke<string | null>("pick_viewer_font", { labels }),
+
+  pickViewerFolder: (labels: ViewerPickerLabels) =>
+    invoke<string | null>("pick_viewer_folder", { labels }),
+
+  openViewerTarget: (path: string) =>
+    invoke<ViewerOpenResult>("open_viewer_target", { path }),
+
+  inspectViewerFont: (path: string, faceIndex = 0) =>
+    invoke<ViewerFontInfo>("inspect_viewer_font", { path, faceIndex }),
+
+  peekViewerFontName: (path: string) =>
+    invoke<string | null>("peek_viewer_font_name", { path }),
+
+  peekViewerFontNames: (paths: string[]) =>
+    invoke<Array<[string, string]>>("peek_viewer_font_names", { paths }),
 
   takeInitialInstallPaths: () => invoke<string[]>("take_initial_install_paths"),
 
@@ -64,6 +90,8 @@ export const api = {
   notifyInstallDone: () => invoke<void>("notify_install_done"),
   saveSettings: (settings: Settings) =>
     invoke<void>("save_settings", { settings }),
+
+  setTheme: (theme: string) => invoke<void>("set_theme", { theme }),
 
   about: () => invoke<AboutPayload>("about"),
 

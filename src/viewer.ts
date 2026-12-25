@@ -1,0 +1,1593 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 羽梦千景 Raku Inkyetta
+
+/**
+ * 独立字体查看器核心界面：多字号不换行瀑布预览、字符样张、可变字体轴浮层、
+ * TTC/OTC face 切换、同层目录浏览与可收起详情/目录侧栏。
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+
+import { api, errorText } from "./api";
+import { createDropdown } from "./dropdown";
+import { icon, type IconName } from "./icons";
+import { languageList, t } from "./i18n";
+import { toHexColor } from "./preview";
+import { el, formatBytes } from "./rows";
+import {
+  attachOverlayScrollbar,
+  detachOverlayScrollbar,
+  refreshOverlayScrollbar,
+} from "./scrollbar";
+import {
+  defaultPreviewText,
+  type FontAxis,
+  type ViewerDirEntry,
+  type ViewerFontInfo,
+  type ViewerOpenResult,
+} from "./types";
+
+const WATERFALL_SIZES = [12, 18, 24, 36, 48, 60, 72] as const;
+const SPECIMEN_SIZE = 18;
+/** 已有内容时切换字体的加载提示延迟（ms）：快速字体在此时间内直接无缝整帧切换，不闪加载态。 */
+const LOADING_DELAY_MS = 180;
+const SPECIMEN_LINES = [
+  "abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "1234567890 !?@#%^&*()+[]{}<>/,.",
+] as const;
+
+export interface ViewerHost {
+  setWindowTitle: (title: string) => void;
+  showAlert: (title: string, message: string) => void;
+  hasOpenModal: () => boolean;
+  bindInputMenu: (input: HTMLInputElement) => void;
+}
+
+export interface ViewerController {
+  openPath: (path: string) => Promise<void>;
+  showLoading: () => void;
+  refreshPreview: () => void;
+  isBusy: () => boolean;
+}
+
+type SidebarTab = "detail" | "directory";
+
+function viewerFormatLabel(format: string): string {
+  switch (format) {
+    case "TrueType":
+      return t("viewer.formatTrueType");
+    case "OpenType":
+      return t("viewer.formatOpenType");
+    case "TrueType Collection":
+      return t("viewer.formatCollection");
+    case "WOFF":
+      return t("viewer.formatWoff");
+    case "WOFF2":
+      return t("viewer.formatWoff2");
+    case "Raster":
+      return t("viewer.formatRaster");
+    default:
+      return format || t("language.unknown");
+  }
+}
+
+function featureList(font: ViewerFontInfo): string {
+  const labels: string[] = [];
+  if (font.monospace) labels.push(t("feature.monospace"));
+  if (font.ligatures) labels.push(t("feature.ligatures"));
+  if (font.hinting) labels.push(t("feature.hinting"));
+  if (font.variable) labels.push(t("feature.variable"));
+  return labels.length > 0 ? languageList(labels) : t("detail.none");
+}
+
+function axesOf(font: ViewerFontInfo): FontAxis[] {
+  if (font.axes?.length) return font.axes;
+  if (font.variable && font.weightMax > font.weightMin) {
+    const def =
+      font.weightMin <= 400 && 400 <= font.weightMax
+        ? 400
+        : Math.round((font.weightMin + font.weightMax) / 2);
+    return [{ tag: "wght", min: font.weightMin, max: font.weightMax, default: def }];
+  }
+  return [];
+}
+
+function defaultAxes(font: ViewerFontInfo): Record<string, number> {
+  const axes = axesOf(font);
+  const values: Record<string, number> = {};
+  for (const axis of axes) values[axis.tag] = axis.default;
+  const weight = axes.find((axis) => axis.tag === "wght");
+  if (weight) {
+    values.wght =
+      weight.min <= 400 && 400 <= weight.max
+        ? 400
+        : Math.round((weight.min + weight.max) / 2);
+  }
+  return values;
+}
+
+function axisLabel(tag: string): string {
+  switch (tag) {
+    case "wght":
+      return t("detail.weight");
+    case "wdth":
+      return t("axis.width");
+    case "slnt":
+      return t("axis.slant");
+    case "ital":
+      return t("axis.italic");
+    case "opsz":
+      return t("axis.opticalSize");
+    case "GRAD":
+      return t("axis.grade");
+    default:
+      return tag.toUpperCase();
+  }
+}
+
+function axisStep(axis: FontAxis): number {
+  return axis.max - axis.min <= 2 ? 0.1 : 1;
+}
+
+function axisText(value: number, step: number): string {
+  return step < 1 ? String(Number(value.toFixed(1))) : String(Math.round(value));
+}
+
+function kvRow(label: string, value: string, mono = false): HTMLElement {
+  const row = el("div", "kv__row");
+  row.appendChild(el("div", "kv__k", label));
+  row.appendChild(el("div", mono ? "kv__v kv__v--mono" : "kv__v", value || "—"));
+  return row;
+}
+
+function detailSection(title: string, rows: HTMLElement[]): HTMLElement {
+  const box = el("div", "section");
+  box.appendChild(el("div", "section__title", title));
+  const list = el("div", "kv");
+  for (const row of rows) list.appendChild(row);
+  box.appendChild(list);
+  return box;
+}
+
+/** 渲染单行不换行预览 PNG，并按当前 DPR 精确还原物理像素尺寸。 */
+function renderLineBitmap(
+  path: string,
+  faceIndex: number,
+  text: string,
+  size: number,
+  color: string,
+  axes: Record<string, number>,
+  fresh: boolean,
+  fallback: boolean,
+  clipWidth: number,
+): Promise<{ url: string; dpr: number }> {
+  const dpr = window.devicePixelRatio || 1;
+  const hasAxes = Object.keys(axes).length > 0;
+  return invoke<string>("render_preview", {
+    path,
+    faceIndex,
+    text,
+    size,
+    color,
+    dpr,
+    maxWidth: null,
+    clipWidth: clipWidth > 0 ? clipWidth : null,
+    weight: null,
+    axes: hasAxes ? axes : null,
+    fresh,
+    fallback,
+  }).then((url) => ({ url, dpr }));
+}
+
+/** 主动清空旧预览图的 src，促使 WebView2 尽快释放已解码位图内存。 */
+function releasePreviewImages(root: ParentNode): void {
+  for (const img of root.querySelectorAll<HTMLImageElement>("img.viewer-line-img")) {
+    img.src = "";
+    img.removeAttribute("src");
+  }
+}
+
+function createBitmapImg(url: string, dpr: number, fallbackHeight: number): {
+  img: HTMLImageElement;
+  ready: Promise<void>;
+} {
+  const img = document.createElement("img");
+  img.className = "viewer-line-img";
+  img.alt = "";
+  img.draggable = false;
+  const applySize = (): void => {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      img.style.width = `${img.naturalWidth / dpr}px`;
+      img.style.height = `${img.naturalHeight / dpr}px`;
+    } else {
+      img.style.height = `${Math.round(fallbackHeight * 1.3)}px`;
+    }
+  };
+  img.src = url;
+  const ready = (
+    typeof img.decode === "function"
+      ? img.decode().catch(() => undefined)
+      : new Promise<void>((resolve) => {
+          if (img.complete) {
+            resolve();
+            return;
+          }
+          img.addEventListener("load", () => resolve(), { once: true });
+          img.addEventListener("error", () => resolve(), { once: true });
+        })
+  ).then(applySize);
+  return { img, ready };
+}
+
+/** 挂载字体查看器主逻辑并返回供宿主调用的控制句柄。 */
+export function mountViewer(host: ViewerHost): ViewerController {
+  const byId = <T extends HTMLElement>(id: string): T =>
+    document.getElementById(id) as T;
+
+  const dom = {
+    app: byId<HTMLElement>("viewer-app"),
+    title: byId<HTMLElement>("viewer-title"),
+    sidebarOpenBtn: byId<HTMLButtonElement>("viewer-sidebar-open"),
+    sidebarCloseBtn: byId<HTMLButtonElement>("viewer-sidebar-close"),
+    menuBtn: byId<HTMLButtonElement>("viewer-menu"),
+    installBtn: byId<HTMLButtonElement>("viewer-install"),
+    faceSlot: byId<HTMLElement>("viewer-face-slot"),
+    axesBtn: byId<HTMLButtonElement>("viewer-axes"),
+    previewBtn: byId<HTMLButtonElement>("viewer-preview-btn"),
+    prevBtn: byId<HTMLButtonElement>("viewer-prev"),
+    nextBtn: byId<HTMLButtonElement>("viewer-next"),
+    canvas: byId<HTMLElement>("viewer-canvas"),
+    sidebar: byId<HTMLElement>("viewer-sidebar"),
+    tabDetail: byId<HTMLButtonElement>("tab-detail"),
+    tabDir: byId<HTMLButtonElement>("tab-dir"),
+    sidebarContent: byId<HTMLElement>("viewer-sidebar-content"),
+  };
+
+  let directory = "";
+  let directoryName = "";
+  let entries: ViewerDirEntry[] = [];
+  let activeIndex = -1;
+  let currentFont: ViewerFontInfo | null = null;
+  let axisValues: Record<string, number> = {};
+  let previewText = "";
+  let sidebarOpen = true;
+  let activeTab: SidebarTab = "directory";
+  let pickerBusy = false;
+  let loadingOverlayVisible = false;
+  let loadingTimer = 0;
+  let loadSeq = 0;
+  let renderSeq = 0;
+  let inputDebounce = 0;
+  let resizeDebounce = 0;
+  let lastClipWidth = 0;
+  let hasRenderedFont = false;
+  const fontNameCache = new Map<string, string>();
+  const fontNamePending = new Set<string>();
+
+  let topMenu: HTMLElement | null = null;
+  let topMenuCleanup: (() => void) | null = null;
+  let axesPopover: HTMLElement | null = null;
+  let axesCleanup: (() => void) | null = null;
+  let previewPopover: HTMLElement | null = null;
+  let previewPopoverCleanup: (() => void) | null = null;
+
+  attachOverlayScrollbar(dom.canvas);
+
+  /** 播放 50ms 淡出动画后移除浮层节点。 */
+  const dismissPopover = (panel: HTMLElement, immediate: boolean): void => {
+    if (immediate) {
+      panel.remove();
+      return;
+    }
+    panel.classList.add("is-closing");
+    window.setTimeout(() => panel.remove(), 60);
+  };
+
+  const closeTopMenu = (immediate = false): void => {
+    if (!topMenu) return;
+    const menu = topMenu;
+    topMenu = null;
+    topMenuCleanup?.();
+    topMenuCleanup = null;
+    dom.menuBtn.classList.remove("is-open");
+    dom.menuBtn.setAttribute("aria-expanded", "false");
+    dismissPopover(menu, immediate);
+  };
+
+  const closeAxesPopover = (immediate = false): void => {
+    if (!axesPopover) return;
+    const panel = axesPopover;
+    axesPopover = null;
+    detachOverlayScrollbar(panel);
+    axesCleanup?.();
+    axesCleanup = null;
+    dom.axesBtn.classList.remove("is-open");
+    dom.axesBtn.setAttribute("aria-expanded", "false");
+    dismissPopover(panel, immediate);
+  };
+
+  const closePreviewPopover = (immediate = false): void => {
+    if (!previewPopover) return;
+    const panel = previewPopover;
+    previewPopover = null;
+    previewPopoverCleanup?.();
+    previewPopoverCleanup = null;
+    dom.previewBtn.classList.remove("is-open");
+    dom.previewBtn.setAttribute("aria-expanded", "false");
+    dismissPopover(panel, immediate);
+  };
+
+  const syncPreviewButton = (): void => {
+    dom.previewBtn.classList.toggle("is-active", previewText.length > 0);
+  };
+
+  const syncTitle = (): void => {
+    const appTitle = t("viewer.title");
+    const fullTitle = currentFont
+      ? `${currentFont.displayName} - ${appTitle}`
+      : appTitle;
+    dom.title.textContent = fullTitle;
+    document.title = fullTitle;
+    host.setWindowTitle(fullTitle);
+  };
+
+  const syncSidebarVisibility = (): void => {
+    dom.sidebar.classList.toggle("is-collapsed", !sidebarOpen);
+    dom.sidebar.toggleAttribute("inert", !sidebarOpen);
+    dom.sidebarOpenBtn.hidden = sidebarOpen;
+    dom.sidebarOpenBtn.setAttribute("aria-expanded", String(sidebarOpen));
+  };
+
+  const syncToolbar = (): void => {
+    const font = currentFont;
+    dom.app.classList.toggle("is-empty", !font);
+    if (!font || loadingOverlayVisible) {
+      dom.installBtn.disabled = true;
+      dom.installBtn.title = t("viewer.install");
+      dom.previewBtn.disabled = true;
+      if (!font) {
+        dom.faceSlot.hidden = true;
+        dom.faceSlot.replaceChildren();
+        dom.axesBtn.hidden = true;
+        closeAxesPopover();
+        closePreviewPopover();
+      } else {
+        dom.axesBtn.disabled = true;
+      }
+    } else {
+      dom.axesBtn.disabled = false;
+      dom.previewBtn.disabled = false;
+      dom.installBtn.disabled = !font.installable;
+      dom.installBtn.title = font.installable
+        ? t("viewer.install")
+        : t("viewer.webFontNotInstallable");
+
+      if (font.faces.length > 1) {
+        dom.faceSlot.hidden = false;
+        const dd = createDropdown(
+          font.faces.map((f) => ({ value: String(f.index), label: f.label })),
+          String(font.faceIndex),
+          (nextVal) => {
+            const idx = Number.parseInt(nextVal, 10);
+            if (!Number.isNaN(idx) && currentFont) {
+              void switchFace(currentFont.path, idx);
+            }
+          },
+        );
+        dd.el.classList.add("dropdown--sm", "viewer-face-dropdown");
+        dom.faceSlot.replaceChildren(dd.el);
+      } else {
+        dom.faceSlot.hidden = true;
+        dom.faceSlot.replaceChildren();
+      }
+
+      const axes = axesOf(font);
+      dom.axesBtn.hidden = axes.length === 0;
+      if (axes.length === 0) closeAxesPopover();
+    }
+
+    const canPrev = entries.length > 1 && activeIndex > 0;
+    const canNext = entries.length > 1 && activeIndex >= 0 && activeIndex < entries.length - 1;
+    dom.prevBtn.disabled = !canPrev;
+    dom.nextBtn.disabled = !canNext;
+    dom.prevBtn.title = t("viewer.prevHint");
+    dom.nextBtn.title = t("viewer.nextHint");
+  };
+
+  const viewerMain = dom.canvas.parentElement as HTMLElement;
+  let loadingOverlayEl: HTMLElement | null = null;
+
+  const createLoadingBlock = (overlay: boolean): HTMLElement => {
+    const wrap = el("div", overlay ? "viewer-loading viewer-loading--overlay" : "viewer-loading");
+    wrap.setAttribute("role", "status");
+    wrap.setAttribute("aria-live", "polite");
+    const pill = el("div", overlay ? "viewer-loading__card" : "viewer-loading__inner");
+    pill.append(
+      el("span", "spinner viewer-loading__spinner"),
+      el("span", "viewer-loading__text", t("viewer.loading")),
+    );
+    wrap.appendChild(pill);
+    return wrap;
+  };
+
+  const hideLoadingIndicator = (): void => {
+    if (loadingTimer) {
+      window.clearTimeout(loadingTimer);
+      loadingTimer = 0;
+    }
+    if (loadingOverlayEl) {
+      loadingOverlayEl.remove();
+      loadingOverlayEl = null;
+    }
+    if (loadingOverlayVisible) {
+      loadingOverlayVisible = false;
+      syncToolbar();
+    }
+  };
+
+  /**
+   * 启动加载指示：
+   * - 尚无已渲染内容时立即在画布居中显示加载状态；
+   * - 已有内容时延迟 180ms 才叠加遮罩加载提示，快速切换时全程无缝不闪烁。
+   */
+  const beginLoadingIndicator = (immediate: boolean): void => {
+    if (loadingTimer) {
+      window.clearTimeout(loadingTimer);
+      loadingTimer = 0;
+    }
+    if (immediate || !hasRenderedFont) {
+      if (loadingOverlayEl) {
+        loadingOverlayEl.remove();
+        loadingOverlayEl = null;
+      }
+      loadingOverlayVisible = true;
+      syncToolbar();
+      dom.canvas.replaceChildren(createLoadingBlock(false));
+      refreshOverlayScrollbar(dom.canvas);
+      return;
+    }
+    loadingTimer = window.setTimeout(() => {
+      loadingTimer = 0;
+      if (loadingOverlayEl) return;
+      loadingOverlayVisible = true;
+      syncToolbar();
+      const overlay = createLoadingBlock(true);
+      viewerMain.appendChild(overlay);
+      loadingOverlayEl = overlay;
+      void overlay.offsetWidth;
+      overlay.classList.add("is-visible");
+    }, LOADING_DELAY_MS);
+  };
+
+  const showLoadingCanvas = (): void => {
+    renderSeq += 1;
+    beginLoadingIndicator(true);
+  };
+
+  const renderEmptyCanvas = (): void => {
+    hideLoadingIndicator();
+    hasRenderedFont = false;
+    releasePreviewImages(dom.canvas);
+    dom.canvas.replaceChildren();
+    const wrap = el("div", "viewer-empty");
+    wrap.append(
+      icon("document-info", "viewer-empty__icon"),
+      el("div", "viewer-empty__title", t("viewer.emptyTitle")),
+      el("div", "viewer-empty__hint", t("viewer.emptyHint")),
+    );
+    const actions = el("div", "viewer-empty__actions");
+    const openFontBtn = el("button", "btn btn--primary", t("viewer.openFont")) as HTMLButtonElement;
+    openFontBtn.type = "button";
+    openFontBtn.addEventListener("click", () => void pickAndOpenFont());
+    const openFolderBtn = el("button", "btn btn--soft", t("viewer.openFolder")) as HTMLButtonElement;
+    openFolderBtn.type = "button";
+    openFolderBtn.addEventListener("click", () => void pickAndOpenFolder());
+    actions.append(openFontBtn, openFolderBtn);
+    wrap.appendChild(actions);
+    dom.canvas.appendChild(wrap);
+    refreshOverlayScrollbar(dom.canvas);
+  };
+
+  const buildMetaHeader = (font: ViewerFontInfo): HTMLElement => {
+    const header = el("section", "viewer-meta");
+    const nameRow = el("div", "viewer-meta__row viewer-meta__row--title");
+    nameRow.append(
+      el("span", "viewer-meta__label", t("viewer.metaName")),
+      el("span", "viewer-meta__val", font.displayName),
+    );
+    if (font.variable) {
+      nameRow.appendChild(el("span", "tag viewer-meta__tag", t("detail.variableTag")));
+    }
+    header.appendChild(nameRow);
+
+    const versionRow = el("div", "viewer-meta__row");
+    versionRow.append(
+      el("span", "viewer-meta__label", t("viewer.metaVersion")),
+      el("span", "viewer-meta__val", font.version || "—"),
+    );
+    header.appendChild(versionRow);
+
+    const formatRow = el("div", "viewer-meta__row");
+    formatRow.append(
+      el("span", "viewer-meta__label", t("viewer.metaFormat")),
+      el("span", "viewer-meta__val", viewerFormatLabel(font.format)),
+    );
+    header.appendChild(formatRow);
+    return header;
+  };
+
+  const renderPreviewContent = (
+    live = false,
+    options: { resetScroll?: boolean; managedLoading?: boolean; onCommit?: () => void } = {},
+  ): void => {
+    const font = currentFont;
+    if (!font) {
+      renderEmptyCanvas();
+      return;
+    }
+
+    const seq = ++renderSeq;
+    const customText = previewText;
+    const sampleText = customText || defaultPreviewText();
+    const allowFallback = !customText;
+    const color = toHexColor(getComputedStyle(document.body).color);
+    const axesSnapshot = { ...axisValues };
+
+    if (font.format === "Raster") {
+      hideLoadingIndicator();
+      hasRenderedFont = true;
+      options.onCommit?.();
+      releasePreviewImages(dom.canvas);
+      dom.canvas.replaceChildren(
+        buildMetaHeader(font),
+        el("div", "viewer-notice", t("detail.previewRaster")),
+      );
+      if (options.resetScroll) dom.canvas.scrollTop = 0;
+      refreshOverlayScrollbar(dom.canvas);
+      return;
+    }
+
+    // 按当前画布可视宽度裁剪单行栅格化范围（加 64px 缓冲供淡出渐变），减少屏外像素与显存占用
+    const clipWidth = Math.max(480, Math.ceil((dom.canvas.clientWidth || 800) + 64));
+    lastClipWidth = clipWidth;
+
+    // 拖动可变字体轴时原地替换位图，不重建页面结构、不触发加载遮罩
+    const existingSpecimen = dom.canvas.querySelector<HTMLElement>(".viewer-specimen");
+    const existingWaterfall = dom.canvas.querySelector<HTMLElement>(".viewer-waterfall");
+    if (live && existingSpecimen && existingWaterfall) {
+      const specimenEls = Array.from(
+        existingSpecimen.querySelectorAll<HTMLElement>(".viewer-specimen__line"),
+      );
+      for (let idx = 0; idx < SPECIMEN_LINES.length; idx += 1) {
+        const target = specimenEls[idx];
+        if (!target || target.hidden) continue;
+        void renderLineBitmap(
+          font.path,
+          font.faceIndex,
+          SPECIMEN_LINES[idx],
+          SPECIMEN_SIZE,
+          color,
+          axesSnapshot,
+          true,
+          false,
+          clipWidth,
+        )
+          .then(async (res) => {
+            const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE);
+            await ready;
+            if (seq !== renderSeq || !target.isConnected) return;
+            releasePreviewImages(target);
+            target.replaceChildren(img);
+          })
+          .catch(() => undefined);
+      }
+
+      const waterfallRows = Array.from(
+        existingWaterfall.querySelectorAll<HTMLElement>(".viewer-waterfall__row"),
+      );
+      for (const row of waterfallRows) {
+        const size = Number(row.dataset.size) || 24;
+        const sampleEl = row.querySelector<HTMLElement>(".viewer-waterfall__sample");
+        if (!sampleEl) continue;
+        void renderLineBitmap(
+          font.path,
+          font.faceIndex,
+          sampleText,
+          size,
+          color,
+          axesSnapshot,
+          true,
+          allowFallback,
+          clipWidth,
+        )
+          .then(async (res) => {
+            const { img, ready } = createBitmapImg(res.url, res.dpr, size);
+            await ready;
+            if (seq !== renderSeq || !sampleEl.isConnected) return;
+            releasePreviewImages(sampleEl);
+            sampleEl.replaceChildren(img);
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    // 非 live 渲染：在离屏节点中完整构建并解码所有 PNG，完成后整帧原子替换，
+    // 快速字体在 180ms 内直接无缝切换；慢速字体超过 180ms 自动浮现加载提示。
+    if (!options.managedLoading) {
+      beginLoadingIndicator(false);
+    }
+
+    const specimenTask = Promise.all(
+      SPECIMEN_LINES.map((lineText, idx) =>
+        renderLineBitmap(
+          font.path,
+          font.faceIndex,
+          lineText,
+          SPECIMEN_SIZE,
+          color,
+          axesSnapshot,
+          false,
+          false,
+          clipWidth,
+        )
+          .then(async (res) => {
+            const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE);
+            await ready;
+            return { ok: true as const, idx, img, noOutlines: false };
+          })
+          .catch((err: unknown) => ({
+            ok: false as const,
+            idx,
+            noOutlines: String(err).includes("NO_VECTOR_OUTLINES"),
+          })),
+      ),
+    ).then(async (results) => {
+      if (results.some((item) => item.noOutlines)) {
+        return { lines: [] as HTMLImageElement[], noOutlines: true };
+      }
+      const lines: HTMLImageElement[] = [];
+      for (const item of results) {
+        if (item.ok) lines.push(item.img);
+      }
+      if (lines.length === 0) {
+        // 符号或纯非拉丁字体：回退到 cmap 采样字符
+        try {
+          const res = await renderLineBitmap(
+            font.path,
+            font.faceIndex,
+            SPECIMEN_LINES[0],
+            SPECIMEN_SIZE,
+            color,
+            axesSnapshot,
+            false,
+            true,
+            clipWidth,
+          );
+          const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE);
+          await ready;
+          lines.push(img);
+        } catch (err: unknown) {
+          if (String(err).includes("NO_VECTOR_OUTLINES")) {
+            return { lines: [], noOutlines: true };
+          }
+        }
+      }
+      return { lines, noOutlines: false };
+    });
+
+    const waterfallTask = Promise.all(
+      WATERFALL_SIZES.map((size) =>
+        renderLineBitmap(
+          font.path,
+          font.faceIndex,
+          sampleText,
+          size,
+          color,
+          axesSnapshot,
+          false,
+          allowFallback,
+          clipWidth,
+        )
+          .then(async (res) => {
+            const { img, ready } = createBitmapImg(res.url, res.dpr, size);
+            await ready;
+            return { ok: true as const, size, img };
+          })
+          .catch((err: unknown) => {
+            const textErr = String(err);
+            return {
+              ok: false as const,
+              size,
+              noOutlines: textErr.includes("NO_VECTOR_OUTLINES"),
+              noGlyphs: textErr.includes("NO_GLYPHS"),
+            };
+          }),
+      ),
+    );
+
+    void Promise.all([specimenTask, waterfallTask]).then(([specimenRes, waterfallRes]) => {
+      if (seq !== renderSeq) return;
+
+      const frag = document.createDocumentFragment();
+      frag.appendChild(buildMetaHeader(font));
+
+      const hasNoOutlines =
+        specimenRes.noOutlines || waterfallRes.some((item) => !item.ok && item.noOutlines);
+      const hasNoGlyphs = !hasNoOutlines && waterfallRes.some((item) => !item.ok && item.noGlyphs);
+
+      if (hasNoOutlines) {
+        frag.appendChild(el("div", "viewer-notice", t("viewer.noVectorOutlines")));
+      } else {
+        if (specimenRes.lines.length > 0) {
+          const specimenBox = el("section", "viewer-specimen");
+          for (const img of specimenRes.lines) {
+            const lineEl = el("div", "viewer-specimen__line");
+            lineEl.appendChild(img);
+            specimenBox.appendChild(lineEl);
+          }
+          frag.appendChild(specimenBox);
+        }
+
+        const waterfallBox = el("section", "viewer-waterfall");
+        if (hasNoGlyphs) {
+          waterfallBox.appendChild(el("div", "viewer-notice", t("preview.noChars")));
+        } else {
+          for (const item of waterfallRes) {
+            const row = el("div", "viewer-waterfall__row");
+            row.dataset.size = String(item.size);
+            const sampleEl = el("div", "viewer-waterfall__sample");
+            if (item.ok) {
+              sampleEl.appendChild(item.img);
+            } else {
+              sampleEl.appendChild(
+                el("span", "viewer-waterfall__error", t("detail.previewFailedFallback")),
+              );
+            }
+            row.append(el("span", "viewer-waterfall__size", String(item.size)), sampleEl);
+            waterfallBox.appendChild(row);
+          }
+        }
+        frag.appendChild(waterfallBox);
+      }
+
+      hideLoadingIndicator();
+      hasRenderedFont = true;
+      options.onCommit?.();
+      releasePreviewImages(dom.canvas);
+      dom.canvas.replaceChildren(frag);
+      if (options.resetScroll) dom.canvas.scrollTop = 0;
+      refreshOverlayScrollbar(dom.canvas);
+    });
+  };
+
+  const renderSidebarDetail = (): void => {
+    const content = dom.sidebarContent;
+    for (const sc of content.querySelectorAll<HTMLElement>(".viewer-sidebar__scroll, .viewer-dir-list")) {
+      detachOverlayScrollbar(sc);
+    }
+    content.replaceChildren();
+
+    const font = currentFont;
+    if (!font) {
+      const empty = el("div", "detail__empty");
+      empty.appendChild(el("div", "detail__empty-hint", t("viewer.detailEmpty")));
+      content.appendChild(empty);
+      return;
+    }
+
+    const scroll = el("div", "viewer-sidebar__scroll");
+
+    const fontRows: HTMLElement[] = [
+      kvRow(t("detail.family"), font.family || font.fileName),
+    ];
+    if (font.variable) {
+      fontRows.push(kvRow(t("viewer.style"), t("list.styleVariable")));
+    } else if (font.style) {
+      fontRows.push(kvRow(t("viewer.style"), font.style));
+    }
+    fontRows.push(
+      kvRow(t("detail.fullName"), font.fullName || font.displayName),
+      kvRow(
+        t("detail.language"),
+        font.languages.length > 0 ? languageList(font.languages) : t("language.unknown"),
+      ),
+      kvRow(t("detail.features"), featureList(font)),
+    );
+    if (font.version) fontRows.push(kvRow(t("detail.version"), font.version));
+    if (font.copyright) fontRows.push(kvRow(t("detail.copyright"), font.copyright));
+    scroll.appendChild(detailSection(t("detail.sectionFont"), fontRows));
+
+    scroll.appendChild(
+      detailSection(t("detail.sectionFile"), [
+        kvRow(t("detail.fileName"), font.fileName, true),
+        kvRow(t("detail.path"), font.path, true),
+        kvRow(t("detail.size"), formatBytes(font.size)),
+        kvRow(t("detail.format"), viewerFormatLabel(font.format)),
+      ]),
+    );
+
+    const actionWrap = el("div", "viewer-detail-actions");
+    const revealBtn = el("button", "btn btn--solid viewer-detail-reveal") as HTMLButtonElement;
+    revealBtn.type = "button";
+    revealBtn.append(icon("folder-open-filled", "btn__icon"), el("span", "", t("detail.reveal")));
+    revealBtn.addEventListener("click", () => {
+      void api.revealPath(font.path).catch((err) => {
+        host.showAlert(t("dialog.errorTitle"), errorText(err));
+      });
+    });
+    actionWrap.appendChild(revealBtn);
+    scroll.appendChild(actionWrap);
+
+    content.appendChild(scroll);
+    attachOverlayScrollbar(scroll);
+    requestAnimationFrame(() => refreshOverlayScrollbar(scroll));
+  };
+
+  const renderSidebarDirectory = (scrollToActive = false): void => {
+    const content = dom.sidebarContent;
+    for (const sc of content.querySelectorAll<HTMLElement>(".viewer-sidebar__scroll, .viewer-dir-list")) {
+      detachOverlayScrollbar(sc);
+    }
+    content.replaceChildren();
+
+    if (entries.length === 0) {
+      const empty = el("div", "detail__empty");
+      empty.appendChild(el("div", "detail__empty-hint", t("viewer.dirEmpty")));
+      content.appendChild(empty);
+      return;
+    }
+
+    const head = el("div", "viewer-dir-head");
+    const nameEl = el("span", "viewer-dir-head__name", directoryName || directory);
+    nameEl.title = directory;
+    const countEl = el(
+      "span",
+      "viewer-dir-head__count",
+      `${activeIndex >= 0 ? activeIndex + 1 : 0} / ${entries.length}`,
+    );
+    const openDirBtn = el("button", "icon-btn viewer-dir-head__btn") as HTMLButtonElement;
+    openDirBtn.type = "button";
+    openDirBtn.title = t("viewer.revealFolder");
+    openDirBtn.setAttribute("aria-label", t("viewer.revealFolder"));
+    openDirBtn.appendChild(icon("folder-open-filled"));
+    openDirBtn.addEventListener("click", () => {
+      if (!directory) return;
+      void api.revealPath(directory).catch((err) => {
+        host.showAlert(t("dialog.errorTitle"), errorText(err));
+      });
+    });
+    head.append(nameEl, countEl, openDirBtn);
+    content.appendChild(head);
+
+    const list = el("div", "viewer-dir-list");
+    let activeRow: HTMLElement | null = null;
+    entries.forEach((entry, idx) => {
+      const classes = ["viewer-dir-item"];
+      if (idx === activeIndex) classes.push("is-selected");
+      const item = el("button", classes.join(" ")) as HTMLButtonElement;
+      item.type = "button";
+      item.dataset.path = entry.path;
+      const cachedName = fontNameCache.get(entry.path);
+      if (cachedName) {
+        item.title = cachedName;
+      } else {
+        item.addEventListener("mouseenter", () => {
+          if (fontNameCache.has(entry.path)) {
+            item.title = fontNameCache.get(entry.path)!;
+            return;
+          }
+          if (fontNamePending.has(entry.path)) return;
+          fontNamePending.add(entry.path);
+          void api
+            .peekViewerFontName(entry.path)
+            .then((name) => {
+              const label = name || entry.fileName;
+              fontNameCache.set(entry.path, label);
+              if (item.isConnected) item.title = label;
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              fontNamePending.delete(entry.path);
+            });
+        });
+      }
+      item.append(
+        el("span", "viewer-dir-item__name", entry.fileName),
+        el("span", "viewer-dir-item__ext", entry.ext),
+      );
+      item.addEventListener("click", () => {
+        if (idx === activeIndex) return;
+        void selectDirIndex(idx);
+      });
+      if (idx === activeIndex) activeRow = item;
+      list.appendChild(item);
+    });
+
+    content.appendChild(list);
+    attachOverlayScrollbar(list);
+    requestAnimationFrame(() => {
+      if (scrollToActive && activeRow) {
+        const listRect = list.getBoundingClientRect();
+        const rowRect = activeRow.getBoundingClientRect();
+        if (listRect.height > 0) {
+          if (rowRect.top < listRect.top) {
+            list.scrollTop += rowRect.top - listRect.top;
+          } else if (rowRect.bottom > listRect.bottom) {
+            list.scrollTop += rowRect.bottom - listRect.bottom;
+          }
+        }
+      }
+      refreshOverlayScrollbar(list);
+    });
+  };
+
+  const renderSidebar = (scrollToActive = false): void => {
+    dom.tabDetail.classList.toggle("is-active", activeTab === "detail");
+    dom.tabDetail.setAttribute("aria-selected", String(activeTab === "detail"));
+    dom.tabDir.classList.toggle("is-active", activeTab === "directory");
+    dom.tabDir.setAttribute("aria-selected", String(activeTab === "directory"));
+
+    if (activeTab === "detail") {
+      renderSidebarDetail();
+    } else {
+      renderSidebarDirectory(scrollToActive);
+    }
+  };
+
+  const prefetchDirectoryFontNames = (dirEntries: ViewerDirEntry[]): void => {
+    const missing = dirEntries
+      .map((entry) => entry.path)
+      .filter((path) => !fontNameCache.has(path));
+    if (missing.length === 0) return;
+    void api
+      .peekViewerFontNames(missing)
+      .then((pairs) => {
+        if (pairs.length === 0) return;
+        const map = new Map<string, string>(pairs);
+        for (const [path, name] of map) {
+          fontNameCache.set(path, name);
+        }
+        for (const item of dom.sidebarContent.querySelectorAll<HTMLElement>(".viewer-dir-item")) {
+          const p = item.dataset.path;
+          if (!p) continue;
+          const label = map.get(p);
+          if (label) item.title = label;
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  const applyOpenedResult = (result: ViewerOpenResult): void => {
+    directory = result.directory;
+    directoryName = result.directoryName;
+    entries = result.entries;
+    activeIndex = result.activeIndex;
+    currentFont = result.font;
+    fontNameCache.set(result.font.path, result.font.displayName);
+    axisValues = defaultAxes(result.font);
+    closeAxesPopover();
+    renderPreviewContent(false, {
+      resetScroll: true,
+      managedLoading: true,
+      onCommit: () => {
+        syncTitle();
+        syncToolbar();
+        renderSidebar(true);
+        prefetchDirectoryFontNames(result.entries);
+      },
+    });
+  };
+
+  const selectDirIndex = async (idx: number): Promise<void> => {
+    if (idx < 0 || idx >= entries.length) return;
+    const seq = ++loadSeq;
+    const prevIndex = activeIndex;
+    const target = entries[idx];
+    activeIndex = idx;
+    closeAxesPopover();
+    if (activeTab === "directory") renderSidebarDirectory(true);
+    beginLoadingIndicator(false);
+
+    try {
+      const info = await api.inspectViewerFont(target.path, 0);
+      if (seq !== loadSeq) return;
+      currentFont = info;
+      fontNameCache.set(info.path, info.displayName);
+      axisValues = defaultAxes(info);
+      renderPreviewContent(false, {
+        resetScroll: true,
+        managedLoading: true,
+        onCommit: () => {
+          syncTitle();
+          syncToolbar();
+          renderSidebar(true);
+        },
+      });
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      hideLoadingIndicator();
+      activeIndex = prevIndex;
+      syncToolbar();
+      if (!hasRenderedFont && !currentFont) {
+        renderEmptyCanvas();
+      }
+      renderSidebar(false);
+      host.showAlert(t("dialog.errorTitle"), errorText(err));
+    }
+  };
+
+  const switchFace = async (path: string, faceIndex: number): Promise<void> => {
+    const seq = ++loadSeq;
+    closeAxesPopover();
+    beginLoadingIndicator(false);
+    try {
+      const info = await api.inspectViewerFont(path, faceIndex);
+      if (seq !== loadSeq) return;
+      currentFont = info;
+      axisValues = defaultAxes(info);
+      renderPreviewContent(false, {
+        resetScroll: false,
+        managedLoading: true,
+        onCommit: () => {
+          syncTitle();
+          syncToolbar();
+          if (activeTab === "detail") renderSidebarDetail();
+        },
+      });
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      hideLoadingIndicator();
+      syncToolbar();
+      host.showAlert(t("dialog.errorTitle"), errorText(err));
+    }
+  };
+
+  const openPath = async (path: string): Promise<void> => {
+    const seq = ++loadSeq;
+    closeAxesPopover();
+    beginLoadingIndicator(false);
+    try {
+      const result = await api.openViewerTarget(path);
+      if (seq !== loadSeq) return;
+      applyOpenedResult(result);
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      hideLoadingIndicator();
+      syncToolbar();
+      if (!hasRenderedFont && !currentFont) {
+        renderEmptyCanvas();
+      }
+      const msg = errorText(err);
+      const readable = msg.includes("VIEWER_EMPTY_FOLDER")
+        ? t("viewer.emptyFolderError")
+        : msg.includes("VIEWER_UNSUPPORTED_FILE")
+          ? t("viewer.unsupportedError")
+          : msg;
+      host.showAlert(t("dialog.errorTitle"), readable);
+    }
+  };
+
+  const pickerLabels = () => ({
+    fontTitle: t("viewer.dialogFontTitle"),
+    folderTitle: t("viewer.dialogFolderTitle"),
+    fontFiles: t("viewer.filterFontFiles"),
+    allFiles: t("export.allFiles"),
+  });
+
+  const pickAndOpenFont = async (): Promise<void> => {
+    if (pickerBusy) return;
+    pickerBusy = true;
+    try {
+      const picked = await api.pickViewerFont(pickerLabels());
+      if (picked) await openPath(picked);
+    } catch (err) {
+      host.showAlert(t("dialog.errorTitle"), errorText(err));
+    } finally {
+      pickerBusy = false;
+    }
+  };
+
+  const pickAndOpenFolder = async (): Promise<void> => {
+    if (pickerBusy) return;
+    pickerBusy = true;
+    try {
+      const picked = await api.pickViewerFolder(pickerLabels());
+      if (picked) await openPath(picked);
+    } catch (err) {
+      host.showAlert(t("dialog.errorTitle"), errorText(err));
+    } finally {
+      pickerBusy = false;
+    }
+  };
+
+  const openTopMenu = (): void => {
+    if (topMenu) {
+      closeTopMenu();
+      return;
+    }
+    closeAxesPopover();
+    closePreviewPopover();
+    const menu = el("div", "more-menu viewer-top-menu");
+    menu.setAttribute("role", "menu");
+
+    const items: Array<{ label: string; icon: IconName; run: () => void }> = [
+      { label: t("viewer.openFont"), icon: "document", run: () => void pickAndOpenFont() },
+      { label: t("viewer.openFolder"), icon: "folder", run: () => void pickAndOpenFolder() },
+    ];
+    for (const item of items) {
+      const btn = el("button", "more-menu__item") as HTMLButtonElement;
+      btn.type = "button";
+      btn.setAttribute("role", "menuitem");
+      btn.append(icon(item.icon, "more-menu__icon"), document.createTextNode(item.label));
+      btn.addEventListener("click", () => {
+        closeTopMenu();
+        item.run();
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    const rect = dom.menuBtn.getBoundingClientRect();
+    const width = menu.offsetWidth || 196;
+    const left = Math.max(4, Math.min(window.innerWidth - width - 4, rect.left));
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+
+    dom.menuBtn.classList.add("is-open");
+    dom.menuBtn.setAttribute("aria-expanded", "true");
+
+    const onOutside = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (menu.contains(target) || dom.menuBtn.contains(target)) return;
+      closeTopMenu();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeTopMenu();
+      dom.menuBtn.focus();
+    };
+    const onResize = (): void => closeTopMenu();
+    const onBlur = (): void => closeTopMenu();
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("blur", onBlur);
+    topMenuCleanup = () => {
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", onBlur);
+    };
+    topMenu = menu;
+  };
+
+  const buildAxisSlider = (axis: FontAxis): HTMLElement => {
+    const row = el("div", "detail__weight");
+    const head = el("div", "detail__weight-head");
+    const label = axisLabel(axis.tag);
+    head.appendChild(el("span", "detail__weight-label", label));
+
+    const min = axis.min;
+    const max = axis.max;
+    const step = axisStep(axis);
+    let current = axisValues[axis.tag] ?? axis.default;
+    let frame = 0;
+    let dragging = false;
+
+    const slider = el("div", "detail__slider");
+    slider.tabIndex = 0;
+    slider.setAttribute("role", "slider");
+    slider.setAttribute("aria-label", label);
+    slider.setAttribute("aria-valuemin", String(min));
+    slider.setAttribute("aria-valuemax", String(max));
+
+    const track = el("div", "detail__slider-track");
+    const fill = el("div", "detail__slider-fill");
+    const thumb = el("div", "detail__slider-thumb");
+    track.append(fill, thumb);
+    slider.appendChild(track);
+
+    const valueEl = el("span", "detail__weight-value", axisText(current, step));
+    head.appendChild(valueEl);
+    row.append(head, slider);
+
+    const round = (next: number): number =>
+      Math.max(min, Math.min(max, Math.round((next - min) / step) * step + min));
+
+    const syncView = (): void => {
+      const percent = max > min ? ((current - min) / (max - min)) * 100 : 0;
+      slider.style.setProperty("--fill", `${percent}%`);
+      slider.setAttribute("aria-valuenow", String(current));
+    };
+
+    const setValue = (next: number, live: boolean): void => {
+      const clamped = round(next);
+      if (clamped === current && live) return;
+      current = clamped;
+      axisValues[axis.tag] = current;
+      valueEl.textContent = axisText(current, step);
+      syncView();
+      if (live) {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          renderPreviewContent(true);
+        });
+      } else {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        renderPreviewContent(false);
+      }
+    };
+
+    const setFromPointer = (clientX: number, jump: boolean): void => {
+      if (!jump) return;
+      const rect = track.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
+      setValue(min + ratio * (max - min), true);
+    };
+
+    const startDrag = (event: PointerEvent, jump: boolean): void => {
+      event.preventDefault();
+      dragging = true;
+      slider.classList.add("is-dragging");
+      slider.setPointerCapture(event.pointerId);
+      setFromPointer(event.clientX, jump);
+    };
+
+    const endDrag = (): void => {
+      if (!dragging) return;
+      dragging = false;
+      slider.classList.remove("is-dragging");
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      renderPreviewContent(false);
+    };
+
+    track.addEventListener("pointerdown", (event) => startDrag(event, true));
+    thumb.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      startDrag(event, false);
+    });
+    slider.addEventListener("pointermove", (event) => {
+      if (dragging) setFromPointer(event.clientX, true);
+    });
+    slider.addEventListener("pointerup", endDrag);
+    slider.addEventListener("pointercancel", endDrag);
+    slider.addEventListener("lostpointercapture", endDrag);
+    slider.addEventListener("keydown", (event) => {
+      let next = current;
+      switch (event.key) {
+        case "ArrowLeft":
+        case "ArrowDown":
+          next -= step;
+          break;
+        case "ArrowRight":
+        case "ArrowUp":
+          next += step;
+          break;
+        case "Home":
+          next = min;
+          break;
+        case "End":
+          next = max;
+          break;
+        case "PageDown":
+          next -= step * 10;
+          break;
+        case "PageUp":
+          next += step * 10;
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      setValue(next, false);
+    });
+
+    current = round(current);
+    axisValues[axis.tag] = current;
+    valueEl.textContent = axisText(current, step);
+    syncView();
+    return row;
+  };
+
+  const openAxesPopover = (): void => {
+    if (!currentFont) return;
+    if (axesPopover) {
+      closeAxesPopover();
+      return;
+    }
+    closeTopMenu();
+    closePreviewPopover();
+    const font = currentFont;
+    const panel = el("div", "axes-popover");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", t("detail.axes"));
+
+    const head = el("div", "axes-popover__head");
+    head.appendChild(el("span", "axes-popover__title", t("detail.axes")));
+    const reset = el("button", "btn btn--icon axes-popover__reset") as HTMLButtonElement;
+    reset.type = "button";
+    reset.title = t("detail.resetAxes");
+    reset.setAttribute("aria-label", t("detail.resetAxes"));
+    reset.appendChild(icon("reset", "btn__icon"));
+    reset.addEventListener("click", () => {
+      axisValues = defaultAxes(font);
+      renderPreviewContent(false);
+      closeAxesPopover(true);
+      openAxesPopover();
+    });
+    head.appendChild(reset);
+    panel.appendChild(head);
+
+    for (const axis of axesOf(font)) {
+      panel.appendChild(buildAxisSlider(axis));
+    }
+
+    document.body.appendChild(panel);
+    attachOverlayScrollbar(panel);
+
+    const rect = dom.axesBtn.getBoundingClientRect();
+    const width = 268;
+    panel.style.width = `${width}px`;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const top = Math.round(rect.bottom + 4);
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${top}px`;
+    panel.style.maxHeight = `${Math.min(420, Math.max(120, window.innerHeight - top - 8))}px`;
+
+    dom.axesBtn.classList.add("is-open");
+    dom.axesBtn.setAttribute("aria-expanded", "true");
+
+    const onOutside = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (panel.contains(target) || dom.axesBtn.contains(target)) return;
+      if (target instanceof Element && target.closest(".ovl-scroll")) return;
+      closeAxesPopover();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAxesPopover();
+      dom.axesBtn.focus();
+    };
+    const onResize = (): void => closeAxesPopover();
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onResize);
+    axesCleanup = () => {
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onResize);
+    };
+    axesPopover = panel;
+  };
+
+  const openPreviewPopover = (): void => {
+    if (!currentFont) return;
+    if (previewPopover) {
+      closePreviewPopover();
+      return;
+    }
+    closeTopMenu();
+    closeAxesPopover();
+
+    const panel = el("div", "viewer-preview-popover");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", t("toolbar.previewLabel"));
+
+    const field = el("div", "viewer-preview-popover__field");
+    const input = document.createElement("input");
+    input.className = "input viewer-preview-popover__input";
+    input.type = "text";
+    input.placeholder = t("toolbar.previewInput");
+    input.maxLength = 512;
+    input.spellcheck = false;
+    input.setAttribute("aria-label", t("toolbar.previewLabel"));
+    input.value = previewText;
+
+    const clearBtn = el("button", "field__clear") as HTMLButtonElement;
+    clearBtn.type = "button";
+    clearBtn.hidden = previewText.length === 0;
+    clearBtn.setAttribute("aria-label", t("toolbar.clearPreview"));
+    clearBtn.appendChild(icon("close"));
+
+    host.bindInputMenu(input);
+
+    const syncClear = (): void => {
+      clearBtn.hidden = input.value.length === 0;
+      syncPreviewButton();
+    };
+
+    input.addEventListener("input", () => {
+      previewText = input.value;
+      syncClear();
+      window.clearTimeout(inputDebounce);
+      inputDebounce = window.setTimeout(() => renderPreviewContent(false), 100);
+    });
+
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (inputDebounce) {
+          window.clearTimeout(inputDebounce);
+          inputDebounce = 0;
+          renderPreviewContent(false);
+        }
+        closePreviewPopover();
+        dom.previewBtn.focus();
+      }
+    });
+
+    clearBtn.addEventListener("click", () => {
+      previewText = "";
+      input.value = "";
+      syncClear();
+      window.clearTimeout(inputDebounce);
+      inputDebounce = 0;
+      input.focus();
+      renderPreviewContent(false);
+    });
+
+    field.append(input, clearBtn);
+    panel.appendChild(field);
+    document.body.appendChild(panel);
+
+    const rect = dom.previewBtn.getBoundingClientRect();
+    const width = 260;
+    panel.style.width = `${width}px`;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(rect.bottom + 4)}px`;
+
+    dom.previewBtn.classList.add("is-open");
+    dom.previewBtn.setAttribute("aria-expanded", "true");
+
+    const onOutside = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (panel.contains(target) || dom.previewBtn.contains(target)) return;
+      if (target instanceof Element && target.closest(".ctx")) return;
+      closePreviewPopover();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePreviewPopover();
+      dom.previewBtn.focus();
+    };
+    const onResize = (): void => closePreviewPopover();
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onResize);
+    previewPopoverCleanup = () => {
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onResize);
+    };
+    previewPopover = panel;
+
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  };
+
+  // ── 事件绑定 ─────────────────────────────────────────────────────
+
+  dom.menuBtn.addEventListener("click", openTopMenu);
+
+  // 窗口拉宽或收起侧栏后若画布宽度超过上次栅格化裁剪宽度，补绘新露出的字形
+  const scheduleWidthCheck = (): void => {
+    if (!currentFont || currentFont.format === "Raster" || !hasRenderedFont) return;
+    window.clearTimeout(resizeDebounce);
+    resizeDebounce = window.setTimeout(() => {
+      const needed = Math.max(480, Math.ceil((dom.canvas.clientWidth || 800) + 64));
+      if (needed > lastClipWidth + 32) {
+        renderPreviewContent(false, { managedLoading: true });
+      }
+    }, 180);
+  };
+
+  const canvasObserver = new ResizeObserver(scheduleWidthCheck);
+  canvasObserver.observe(dom.canvas);
+
+  const setSidebarOpen = (open: boolean): void => {
+    if (sidebarOpen === open) return;
+    sidebarOpen = open;
+    syncSidebarVisibility();
+  };
+
+  dom.sidebarOpenBtn.addEventListener("click", () => setSidebarOpen(true));
+  dom.sidebarCloseBtn.addEventListener("click", () => setSidebarOpen(false));
+
+  dom.tabDetail.addEventListener("click", () => {
+    if (activeTab === "detail") return;
+    activeTab = "detail";
+    renderSidebar(false);
+  });
+
+  dom.tabDir.addEventListener("click", () => {
+    if (activeTab === "directory") return;
+    activeTab = "directory";
+    renderSidebar(true);
+  });
+
+  dom.installBtn.addEventListener("click", () => {
+    if (!currentFont || !currentFont.installable) return;
+    void api.launchInstaller([currentFont.path]).catch((err) => {
+      const msg = errorText(err);
+      host.showAlert(
+        t("dialog.errorTitle"),
+        msg.includes("INSTALLER_NOT_FOUND") ? t("install.moduleMissing") : msg,
+      );
+    });
+  });
+
+  dom.axesBtn.addEventListener("click", openAxesPopover);
+  dom.previewBtn.addEventListener("click", openPreviewPopover);
+
+  dom.prevBtn.addEventListener("click", () => {
+    if (activeIndex > 0) void selectDirIndex(activeIndex - 1);
+  });
+
+  dom.nextBtn.addEventListener("click", () => {
+    if (activeIndex >= 0 && activeIndex < entries.length - 1) {
+      void selectDirIndex(activeIndex + 1);
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (host.hasOpenModal() || topMenu || axesPopover || previewPopover) return;
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.altKey && event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        void pickAndOpenFolder();
+      } else {
+        void pickAndOpenFont();
+      }
+      return;
+    }
+
+    const activeEl = document.activeElement;
+    const inInput =
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      (activeEl instanceof HTMLElement && activeEl.isContentEditable);
+    if (inInput) return;
+
+    if (!mod && !event.altKey && !event.shiftKey) {
+      if (event.key === "ArrowLeft" && activeIndex > 0) {
+        event.preventDefault();
+        void selectDirIndex(activeIndex - 1);
+      } else if (event.key === "ArrowRight" && activeIndex >= 0 && activeIndex < entries.length - 1) {
+        event.preventDefault();
+        void selectDirIndex(activeIndex + 1);
+      }
+    }
+  });
+
+  syncTitle();
+  syncSidebarVisibility();
+  syncToolbar();
+  renderEmptyCanvas();
+  renderSidebar(false);
+  requestAnimationFrame(() => {
+    document.documentElement.dataset.detailReady = "true";
+  });
+
+  return {
+    openPath,
+    showLoading: showLoadingCanvas,
+    refreshPreview: () => renderPreviewContent(false),
+    isBusy: () => pickerBusy,
+  };
+}

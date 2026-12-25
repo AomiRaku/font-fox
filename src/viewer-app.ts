@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 羽梦千景 Raku Inkyetta
+
+/**
+ * 独立字体查看器（`fontfox-viewer.exe`）前端入口：
+ * 负责主题 / Mica / 语言包初始化、无边框窗控、剪贴板右键菜单、原生拖放桥接与弹窗栈管理。
+ */
+
+import "./style.css";
+
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+
+import { api } from "./api";
+import { openContextMenu, type MenuItem } from "./contextmenu";
+import { icon, mountIcons } from "./icons";
+import { applyStaticTranslations, setLanguagePack, t } from "./i18n";
+import { el } from "./rows";
+import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
+import { DEFAULT_SETTINGS, type ResolvedTheme, type Settings, type ThemeMode } from "./types";
+import { mountViewer, type ViewerController } from "./viewer";
+
+const byId = <T extends HTMLElement>(id: string): T =>
+  document.getElementById(id) as T;
+
+const appWindow = getCurrentWindow();
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+
+const dom = {
+  theme: byId<HTMLButtonElement>("theme"),
+  winMin: byId<HTMLButtonElement>("win-min"),
+  winMax: byId<HTMLButtonElement>("win-max"),
+  winClose: byId<HTMLButtonElement>("win-close"),
+};
+
+const THEME_ORDER: ThemeMode[] = ["system", "light", "dark"];
+
+let settings: Settings = { ...DEFAULT_SETTINGS };
+let nativeTheme: ResolvedTheme | null = null;
+let viewer: ViewerController | null = null;
+
+function resolveTheme(): ResolvedTheme {
+  if (settings.theme === "system") {
+    return nativeTheme ?? (systemTheme.matches ? "dark" : "light");
+  }
+  return settings.theme;
+}
+
+function applyTheme(): void {
+  const resolved = resolveTheme();
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = settings.theme;
+  try {
+    localStorage.setItem("fontfox.themeMode", settings.theme);
+  } catch {
+    /* localStorage 不可用时不影响主题应用 */
+  }
+  void appWindow.setTheme(resolved).catch(() => undefined);
+}
+
+function syncThemeButton(): void {
+  const mode = settings.theme;
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(mode) + 1) % THEME_ORDER.length] ?? "system";
+  const label = t("theme.hint", {
+    current: t(`theme.${mode}`),
+    next: t(`theme.${next}`),
+  });
+  dom.theme.title = label;
+  dom.theme.setAttribute("aria-label", label);
+}
+
+async function syncWindowMica(): Promise<void> {
+  const mode = settings.micaMode === "full" ? "full" : "off";
+  if (mode === "off") {
+    document.documentElement.dataset.mica = "off";
+    try {
+      await api.setWindowMica("off", resolveTheme() === "dark");
+      await appWindow.setBackgroundColor(resolveTheme() === "dark" ? "#111214" : "#F7F7F8");
+    } catch {
+      /* 平台不支持时保留纯色背景 */
+    }
+    return;
+  }
+  try {
+    const supported = await api.micaSupported();
+    if (!supported) {
+      document.documentElement.dataset.mica = "off";
+      await appWindow.setBackgroundColor(resolveTheme() === "dark" ? "#111214" : "#F7F7F8");
+      return;
+    }
+    await api.setWindowMica("full", resolveTheme() === "dark");
+    document.documentElement.dataset.mica = "full";
+    await appWindow.setBackgroundColor("#00000000");
+  } catch {
+    document.documentElement.dataset.mica = "off";
+  }
+}
+
+async function syncMaximizeState(): Promise<void> {
+  try {
+    const max = await appWindow.isMaximized();
+    document.documentElement.classList.toggle("is-maximized", max);
+    const label = t(max ? "window.restore" : "window.maximize");
+    dom.winMax.title = label;
+    dom.winMax.setAttribute("aria-label", label);
+  } catch {
+    /* 忽略窗口状态查询异常 */
+  }
+}
+
+async function revealWindow(): Promise<void> {
+  try {
+    const mica = document.documentElement.dataset.mica;
+    await appWindow.setBackgroundColor(
+      mica === "full"
+        ? "#00000000"
+        : resolveTheme() === "dark"
+          ? "#111214"
+          : "#F7F7F8",
+    );
+  } catch {
+    /* 忽略首帧底色设置失败 */
+  }
+  try {
+    await appWindow.show();
+  } catch {
+    /* 窗口已显示 */
+  }
+}
+
+function hideSplash(): void {
+  const splash = document.getElementById("splash");
+  if (!splash) return;
+  requestAnimationFrame(() => {
+    splash.classList.add("is-hidden");
+    window.setTimeout(() => splash.remove(), 220);
+  });
+}
+
+const modalStack: Array<{ overlay: HTMLElement; onEscape?: () => void }> = [];
+
+function dismissModal(overlay: HTMLElement): void {
+  const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
+  if (idx >= 0) modalStack.splice(idx, 1);
+  detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
+  overlay.classList.remove("modal--in");
+  window.setTimeout(() => overlay.remove(), 140);
+}
+
+function showAlert(title: string, message: string): void {
+  const overlay = el("div", "modal");
+  const panel = el("div", "modal__panel");
+  const head = el("div", "modal__head");
+  head.appendChild(el("span", "modal__title", title));
+  panel.appendChild(head);
+
+  const body = el("div", "modal__body");
+  attachOverlayScrollbar(body);
+  body.appendChild(el("p", "modal__lead", message));
+  panel.appendChild(body);
+
+  const footer = el("div", "modal__footer");
+  const ok = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
+  ok.type = "button";
+  const dismiss = (): void => dismissModal(overlay);
+  ok.addEventListener("click", dismiss);
+  footer.appendChild(ok);
+  panel.appendChild(footer);
+
+  overlay.appendChild(panel);
+  const dragRegion = el("div", "modal__drag-region");
+  dragRegion.setAttribute("data-tauri-drag-region", "");
+  overlay.appendChild(dragRegion);
+
+  modalStack.push({ overlay, onEscape: dismiss });
+  document.body.appendChild(overlay);
+  void overlay.offsetWidth;
+  requestAnimationFrame(() => overlay.classList.add("modal--in"));
+  ok.focus();
+}
+
+function normalizeLocale(value: string): string {
+  return value.trim().toLowerCase().replace(/_/g, "-");
+}
+
+async function resolveLanguageId(setting: string): Promise<string> {
+  if (setting !== "system") return setting;
+  const list = await api.listLanguages().catch(() => []);
+  if (list.length === 0) return "zh-cn";
+
+  const locale = (await api.systemLocale().catch(() => "")) || navigator.language;
+  const normalized = normalizeLocale(locale);
+  if (!normalized) return list[0].id;
+
+  const exact = list.find((item) => normalizeLocale(item.code) === normalized);
+  if (exact) return exact.id;
+
+  const primary = normalized.split("-")[0];
+  if (primary === "zh") {
+    const simplified =
+      normalized.includes("hans") ||
+      normalized === "zh-sg" ||
+      normalized === "zh-my" ||
+      normalized === "zh-cn";
+    const preferred = simplified
+      ? ["zh-cn"]
+      : normalized.includes("hant")
+        ? ["zh-tw", "zh-hk"]
+        : ["zh-hk"];
+    for (const code of preferred) {
+      const match = list.find((item) => normalizeLocale(item.code) === code);
+      if (match) return match.id;
+    }
+  } else {
+    const sameLanguage = list.find(
+      (item) => normalizeLocale(item.code).split("-")[0] === primary,
+    );
+    if (sameLanguage) return sameLanguage.id;
+  }
+
+  const english = list.find((item) => normalizeLocale(item.code) === "en-us");
+  return (english ?? list.find((item) => normalizeLocale(item.code) === "zh-cn") ?? list[0]).id;
+}
+
+function bindInputMenu(input: HTMLInputElement): void {
+  input.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    input.focus();
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? 0;
+    const hasSelection = end > start;
+    const selectedText = hasSelection ? input.value.slice(start, end) : "";
+
+    const items: MenuItem[] = [
+      {
+        label: t("ctx.copy"),
+        disabled: !hasSelection,
+        run: () => {
+          if (selectedText) void writeText(selectedText);
+        },
+      },
+      {
+        label: t("ctx.cut"),
+        disabled: !hasSelection,
+        run: () => {
+          if (!selectedText) return;
+          void writeText(selectedText);
+          input.setRangeText("", start, end, "end");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+      },
+      {
+        label: t("ctx.paste"),
+        run: () => {
+          void readText().then((clip) => {
+            if (!clip) return;
+            input.setRangeText(clip, start, end, "end");
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        },
+      },
+    ];
+    openContextMenu(items, event.clientX, event.clientY);
+  });
+}
+
+let dropOverlay: HTMLElement | null = null;
+let dropHeading: HTMLElement | null = null;
+let dropTitle: HTMLElement | null = null;
+
+function showDropOverlay(): void {
+  if (!dropOverlay) {
+    const overlay = el("div", "drop-overlay");
+    overlay.setAttribute("aria-hidden", "true");
+    const content = el("div", "drop-overlay__content");
+    const heading = el("div", "drop-overlay__heading");
+    const title = el("div", "drop-overlay__title");
+    content.append(icon("document-info", "drop-overlay__icon"), heading, title);
+    overlay.appendChild(content);
+    document.body.appendChild(overlay);
+    dropOverlay = overlay;
+    dropHeading = heading;
+    dropTitle = title;
+    void overlay.offsetWidth;
+  }
+  if (dropHeading) dropHeading.textContent = t("viewer.dropTitle");
+  if (dropTitle) dropTitle.textContent = t("viewer.dropHint");
+  dropOverlay.classList.add("is-visible");
+}
+
+function hideDropOverlay(): void {
+  dropOverlay?.classList.remove("is-visible");
+}
+
+async function boot(): Promise<void> {
+  try {
+    settings = { ...DEFAULT_SETTINGS, ...(await api.getSettings()) };
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+
+  try {
+    const langId = await resolveLanguageId(settings.language);
+    let pack = await api.loadLanguage(langId);
+    if (Object.keys(pack.entries).length === 0 && langId !== "zh-cn") {
+      pack = await api.loadLanguage("zh-cn");
+    }
+    setLanguagePack(pack);
+    document.documentElement.lang = pack.code || "zh-CN";
+  } catch {
+    /* 缺失语言包时显示键名 */
+  }
+
+  applyStaticTranslations();
+  mountIcons();
+
+  try {
+    const label = await api.systemTheme();
+    nativeTheme = label === "light" ? "light" : "dark";
+  } catch {
+    nativeTheme = null;
+  }
+  applyTheme();
+  syncThemeButton();
+  await syncWindowMica();
+  await syncMaximizeState();
+
+  const applyThemeChange = (next: ThemeMode, persist: boolean): void => {
+    const prevResolved = resolveTheme();
+    settings.theme = next;
+    applyTheme();
+    syncThemeButton();
+    const resolvedChanged = resolveTheme() !== prevResolved;
+    if (settings.micaMode === "full" || resolvedChanged) {
+      void syncWindowMica();
+    }
+    if (resolvedChanged) {
+      viewer?.refreshPreview();
+    }
+    if (persist) {
+      void api.setTheme(next).catch(() => undefined);
+    }
+  };
+
+  dom.theme.addEventListener("click", () => {
+    const index = THEME_ORDER.indexOf(settings.theme);
+    const next = THEME_ORDER[(index + 1) % THEME_ORDER.length] ?? "system";
+    applyThemeChange(next, true);
+  });
+
+  const onSystemThemeUpdated = (): void => {
+    applyTheme();
+    if (settings.micaMode === "full") void syncWindowMica();
+    viewer?.refreshPreview();
+  };
+
+  void listen<string>("system-theme", (event) => {
+    nativeTheme = event.payload === "light" ? "light" : "dark";
+    if (settings.theme === "system") onSystemThemeUpdated();
+  });
+  void listen<string>("app-theme", (event) => {
+    const next: ThemeMode =
+      event.payload === "light" || event.payload === "dark" ? event.payload : "system";
+    if (settings.theme === next) return;
+    applyThemeChange(next, false);
+  });
+  systemTheme.addEventListener("change", () => {
+    if (nativeTheme === null && settings.theme === "system") onSystemThemeUpdated();
+  });
+
+  // 监测屏幕缩放变化（跨 DPI 屏幕拖动窗口时重绘清晰位图）
+  let lastDpr = window.devicePixelRatio || 1;
+  window.addEventListener("resize", () => {
+    const nextDpr = window.devicePixelRatio || 1;
+    if (Math.abs(nextDpr - lastDpr) > 0.01) {
+      lastDpr = nextDpr;
+      viewer?.refreshPreview();
+    }
+  });
+
+  document.documentElement.dataset.focused = String(document.hasFocus());
+  void appWindow.onFocusChanged(({ payload: focused }) => {
+    document.documentElement.dataset.focused = String(focused);
+  });
+  void appWindow.onResized(() => {
+    void syncMaximizeState();
+  });
+
+  dom.winMin.addEventListener("click", () => void appWindow.minimize());
+  dom.winMax.addEventListener("click", () => {
+    void appWindow.toggleMaximize().then(syncMaximizeState);
+  });
+  dom.winClose.addEventListener("click", () => void appWindow.close());
+
+  // 点击标题栏拖拽区时让输入框失焦
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest("[data-tauri-drag-region]")) return;
+      if (target.closest("button, input")) return;
+      if (document.activeElement instanceof HTMLInputElement) {
+        document.activeElement.blur();
+      }
+    },
+    true,
+  );
+
+  // 可选中正文右键复制；其余区域阻止原生右键菜单
+  document.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest(".kv__v, .viewer-meta__val")) return;
+    const selection = window.getSelection()?.toString().trim() ?? "";
+    if (!selection) return;
+    openContextMenu(
+      [
+        {
+          label: t("ctx.copy"),
+          run: () => void writeText(selection),
+        },
+      ],
+      event.clientX,
+      event.clientY,
+    );
+  });
+
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && modalStack.length > 0) {
+        event.preventDefault();
+        modalStack[modalStack.length - 1].onEscape?.();
+        return;
+      }
+      const mod = event.ctrlKey || event.metaKey;
+      const inInput =
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement;
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a" && !inInput) {
+        event.preventDefault();
+        return;
+      }
+      if (settings.devTools) {
+        if (event.key === "F5" || (mod && event.key.toLowerCase() === "r")) {
+          event.preventDefault();
+          window.location.reload();
+          return;
+        }
+        if (event.key === "F12" || event.key === "F15") {
+          event.preventDefault();
+          void api.openDevTools();
+        }
+      } else if (event.key === "F5" || event.key === "F12" || (mod && event.key.toLowerCase() === "r")) {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
+
+  viewer = mountViewer({
+    setWindowTitle: (title) => {
+      void appWindow.setTitle(title).catch(() => undefined);
+    },
+    showAlert,
+    hasOpenModal: () => modalStack.length > 0,
+    bindInputMenu,
+  });
+
+  void appWindow.onDragDropEvent((event) => {
+    const payload = event.payload;
+    if (payload.type === "enter" || payload.type === "over") {
+      if (modalStack.length > 0 || viewer?.isBusy()) {
+        hideDropOverlay();
+        return;
+      }
+      showDropOverlay();
+      return;
+    }
+    if (payload.type === "leave") {
+      hideDropOverlay();
+      return;
+    }
+    if (payload.type === "drop") {
+      hideDropOverlay();
+      if (modalStack.length > 0 || viewer?.isBusy() || payload.paths.length === 0) return;
+      void viewer?.openPath(payload.paths[0]);
+    }
+  });
+
+  const initialPath = await api.takeInitialViewerPath().catch(() => null);
+  if (initialPath) {
+    viewer.showLoading();
+  }
+
+  await revealWindow();
+  hideSplash();
+
+  if (initialPath) {
+    void viewer.openPath(initialPath);
+  }
+}
+
+window.setTimeout(() => {
+  void appWindow.show();
+  hideSplash();
+}, 2500);
+
+void boot();
