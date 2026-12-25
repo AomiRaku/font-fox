@@ -21,6 +21,8 @@ use crate::registry;
 
 /// 提权安装工作子进程的命令行开关。
 pub const ELEVATED_INSTALL_FLAG: &str = "--fontfox-elevated-install";
+/// 通过临时 JSON 文件传递大量待安装路径的命令行开关。
+pub const PATHS_FILE_FLAG: &str = "--paths-file";
 /// UAC 取消的统一错误码，供前端区分取消与异常。
 pub const ELEVATION_CANCELLED: &str = "ELEVATION_CANCELLED";
 /// 拖入多个文件夹或文件与文件夹混合时的统一错误码。
@@ -162,8 +164,107 @@ fn focus_existing_installer() {
     }
 }
 
-/// 尝试获取独立安装程序单实例锁；若已有实例在运行则激活它并返回 `None`。
-pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+fn installer_handoff_file() -> PathBuf {
+    std::env::temp_dir().join("fontfox-installer-handoff.json")
+}
+
+/// 解析命令行传入的待安装路径（支持 `--paths-file <json>` 与直接拖放到 exe 的位置参数）。
+pub fn parse_cli_paths(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == PATHS_FILE_FLAG {
+            if let Some(file_path) = iter.next() {
+                if let Ok(raw) = fs::read_to_string(file_path) {
+                    if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                        for item in list {
+                            if !item.trim().is_empty() {
+                                out.push(item);
+                            }
+                        }
+                    }
+                }
+                let _ = fs::remove_file(file_path);
+            }
+            continue;
+        }
+        if !arg.starts_with("--") && !arg.trim().is_empty() {
+            out.push(arg.clone());
+        }
+    }
+    out
+}
+
+fn write_handoff_paths(paths: &[String]) {
+    let target = installer_handoff_file();
+    let tmp = std::env::temp_dir().join(format!(
+        "fontfox-installer-handoff-{}.tmp",
+        std::process::id()
+    ));
+    if let Ok(json) = serde_json::to_string(paths) {
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, &target).or_else(|_| {
+                let res = fs::copy(&tmp, &target).map(|_| ());
+                let _ = fs::remove_file(&tmp);
+                res
+            });
+        }
+    }
+}
+
+fn take_handoff_paths() -> Vec<String> {
+    let target = installer_handoff_file();
+    let Ok(raw) = fs::read_to_string(&target) else {
+        return Vec::new();
+    };
+    let _ = fs::remove_file(&target);
+    serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
+}
+
+/// 独立安装程序二次启动时通知已有实例读取新路径的命名事件。
+const INSTALLER_OPEN_PATHS_EVENT: &str = "Local\\FontFoxInstallerOpenPaths\0";
+
+fn signal_open_paths() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    let name: Vec<u16> = INSTALLER_OPEN_PATHS_EVENT.encode_utf16().collect();
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if !handle.is_null() {
+        unsafe {
+            SetEvent(handle);
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// 独立安装程序监听外部传入路径事件，转发到前端直接开始扫描。
+pub fn spawn_open_paths_watcher(app: tauri::AppHandle) {
+    use tauri::Emitter;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    std::thread::spawn(move || {
+        let name: Vec<u16> = INSTALLER_OPEN_PATHS_EVENT.encode_utf16().collect();
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return;
+        }
+        loop {
+            let status = unsafe { WaitForSingleObject(handle, INFINITE) };
+            if status != WAIT_OBJECT_0 {
+                break;
+            }
+            let paths = take_handoff_paths();
+            if !paths.is_empty() {
+                let _ = app.emit("installer-open-paths", paths);
+            }
+        }
+    });
+}
+
+/// 尝试获取独立安装程序单实例锁；若已有实例在运行，转发路径并激活已有窗口后返回 `None`。
+pub fn acquire_single_instance(forwarded_paths: &[String]) -> Option<SingleInstanceGuard> {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
@@ -176,6 +277,10 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     }
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe { CloseHandle(handle) };
+        if !forwarded_paths.is_empty() {
+            write_handoff_paths(forwarded_paths);
+            signal_open_paths();
+        }
         focus_existing_installer();
         return None;
     }
@@ -224,8 +329,8 @@ pub fn notify_install_done() {
     }
 }
 
-/// 主程序唤起同目录 `fontfox-installer.exe`。
-pub fn launch_installer(_app: tauri::AppHandle) -> Result<(), String> {
+/// 主程序唤起同目录 `fontfox-installer.exe`；携带路径时通过临时 JSON 文件传递。
+pub fn launch_installer(_app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
     let current = std::env::current_exe()
         .map_err(|err| format!("Unable to locate main executable: {err}"))?;
     let dir = current
@@ -236,10 +341,31 @@ pub fn launch_installer(_app: tauri::AppHandle) -> Result<(), String> {
         return Err(INSTALLER_NOT_FOUND.to_string());
     }
 
-    std::process::Command::new(&installer)
-        .arg("--from-fontfox")
-        .spawn()
-        .map_err(|err| format!("Failed to launch installer: {err}"))?;
+    let mut command = std::process::Command::new(&installer);
+    command.arg("--from-fontfox");
+
+    let mut temp_paths_file: Option<PathBuf> = None;
+    if !paths.is_empty() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let file = std::env::temp_dir()
+            .join(format!("fontfox-drop-{}-{stamp}.json", std::process::id()));
+        let json = serde_json::to_string(&paths)
+            .map_err(|err| format!("Failed to serialize dropped paths: {err}"))?;
+        fs::write(&file, json)
+            .map_err(|err| format!("Failed to write dropped paths file: {err}"))?;
+        command.arg(PATHS_FILE_FLAG).arg(&file);
+        temp_paths_file = Some(file);
+    }
+
+    if let Err(err) = command.spawn() {
+        if let Some(file) = temp_paths_file {
+            let _ = fs::remove_file(file);
+        }
+        return Err(format!("Failed to launch installer: {err}"));
+    }
     Ok(())
 }
 
@@ -1308,5 +1434,31 @@ mod tests {
         assert_eq!(mixed.err().as_deref(), Some(DROP_MIXED_OR_MULTI_FOLDER));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_cli_paths_from_file_and_bare_args() {
+        let file = std::env::temp_dir().join(format!(
+            "fontfox-cli-paths-test-{}.json",
+            std::process::id()
+        ));
+        fs::write(&file, r#"["C:\\Fonts\\a.ttf","C:\\Fonts\\b.otf"]"#).expect("write json");
+        let args = vec![
+            "fontfox-installer.exe".to_string(),
+            "--from-fontfox".to_string(),
+            PATHS_FILE_FLAG.to_string(),
+            file.to_string_lossy().to_string(),
+            "C:\\Fonts\\c.ttf".to_string(),
+        ];
+        let parsed = parse_cli_paths(&args);
+        assert_eq!(
+            parsed,
+            vec![
+                "C:\\Fonts\\a.ttf".to_string(),
+                "C:\\Fonts\\b.otf".to_string(),
+                "C:\\Fonts\\c.ttf".to_string(),
+            ]
+        );
+        assert!(!file.exists());
     }
 }

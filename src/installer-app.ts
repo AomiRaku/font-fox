@@ -38,6 +38,7 @@ const dom = {
 let settings: Settings = { ...DEFAULT_SETTINGS };
 let nativeTheme: ResolvedTheme | null = null;
 let dragDropHandler: DragDropHandler | null = null;
+let externalPathsHandler: ((paths: string[]) => void) | null = null;
 let closeIntercept: (() => void) | null = null;
 
 function resolveTheme(): ResolvedTheme {
@@ -331,6 +332,12 @@ async function boot(): Promise<void> {
     }
   });
 
+  void listen<string[]>("installer-open-paths", (event) => {
+    if (Array.isArray(event.payload) && event.payload.length > 0) {
+      externalPathsHandler?.(event.payload);
+    }
+  });
+
   mountInstallerApp(dom.stage, {
     buildModal,
     presentModal,
@@ -342,6 +349,9 @@ async function boot(): Promise<void> {
     },
     setDragDropHandler: (handler) => {
       dragDropHandler = handler;
+    },
+    setExternalPathsHandler: (handler) => {
+      externalPathsHandler = handler;
     },
     setCloseIntercept: (handler) => {
       closeIntercept = handler;

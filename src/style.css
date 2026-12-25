@@ -129,6 +129,7 @@
   --close-active: #961f14;
   --on-close: #ffffff;
   --overlay: rgba(12, 14, 18, 0.42);
+  --drop-overlay: rgba(12, 14, 18, 0.64);
 
   /* 阴影集合 */
   --shadow-menu: 0 8px 20px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.08);
@@ -202,6 +203,7 @@ html[data-theme="dark"] {
   --close: #c42b1c;
   --close-active: #961f14;
   --overlay: rgba(2, 3, 4, 0.62);
+  --drop-overlay: rgba(2, 3, 4, 0.72);
 
   --shadow-menu: 0 8px 20px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
   --shadow-menu-soft: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
@@ -4402,4 +4404,53 @@ html[data-focused="false"] .installer-titlebar__title {
 
 .modal--installer {
   padding: var(--sp-4);
+}
+
+/* ── 主窗口文件拖放压暗提示 ─────────────────────────────────────── */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-5);
+  background: var(--drop-overlay);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease-out;
+}
+
+.drop-overlay.is-visible {
+  opacity: 1;
+}
+
+.drop-overlay__content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  text-align: center;
+  color: var(--on-close);
+}
+
+.drop-overlay__icon {
+  width: 32px;
+  height: 32px;
+  margin-bottom: var(--sp-1);
+  color: var(--on-close);
+}
+
+.drop-overlay__heading {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  margin-bottom: var(--sp-1);
+  color: var(--on-close);
+}
+
+.drop-overlay__title {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--on-close);
+  opacity: 0.9;
 }

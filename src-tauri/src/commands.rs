@@ -510,8 +510,11 @@ pub async fn export_fonts(
 }
 
 #[tauri::command]
-pub fn launch_installer(app: tauri::AppHandle) -> Result<(), String> {
-    crate::install::launch_installer(app)
+pub fn launch_installer(
+    app: tauri::AppHandle,
+    paths: Option<Vec<String>>,
+) -> Result<(), String> {
+    crate::install::launch_installer(app, paths.unwrap_or_default())
 }
 
 #[tauri::command]

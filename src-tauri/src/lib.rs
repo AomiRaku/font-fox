@@ -63,7 +63,6 @@ pub fn run() {
             .decorations(false)
             .visible(false)
             .shadow(true)
-            .disable_drag_drop_handler()
             .build()?;
 
             // 上次会话中被 GDI 锁定的字体文件，在这里Retry清理。
@@ -133,15 +132,11 @@ pub fn run_installer() {
         std::process::exit(code);
     }
 
-    let Some(_instance_guard) = install::acquire_single_instance() else {
+    let initial_paths = install::parse_cli_paths(&args);
+    let Some(_instance_guard) = install::acquire_single_instance(&initial_paths) else {
         return;
     };
 
-    let initial_paths: Vec<String> = args
-        .into_iter()
-        .skip(1)
-        .filter(|arg| !arg.starts_with("--") && !arg.trim().is_empty())
-        .collect();
     let install_state = std::sync::Arc::new(install::InstallState::with_initial_paths(initial_paths));
     let exit_state = std::sync::Arc::clone(&install_state);
 
@@ -170,6 +165,7 @@ pub fn run_installer() {
             if let Ok(hwnd) = window.hwnd() {
                 install::record_installer_hwnd(hwnd.0 as isize);
             }
+            install::spawn_open_paths_watcher(app.handle().clone());
             theme::spawn_watcher(app.handle().clone());
             Ok(())
         })

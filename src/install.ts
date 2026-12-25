@@ -44,6 +44,7 @@ export interface InstallerAppHost {
   showAlert: (title: string, message: string) => void;
   closeApp: () => void;
   setDragDropHandler: (handler: DragDropHandler | null) => void;
+  setExternalPathsHandler: (handler: ((paths: string[]) => void) | null) => void;
   setCloseIntercept: (handler: (() => void) | null) => void;
 }
 
@@ -86,6 +87,8 @@ function candidateLabel(candidate: InstallCandidate): string {
 export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): void {
   // 高级选项不持久化，每次安装会话默认关闭
   let asSystem = false;
+  // 扫描、原生对话框或安装进行中时，不接收外部转发的新路径
+  let working = false;
 
   const clearStage = (): void => {
     for (const listEl of stage.querySelectorAll<HTMLElement>(".modal__list")) {
@@ -95,6 +98,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
   };
 
   function showReadingView(): void {
+    working = true;
     host.setDragDropHandler(null);
     clearStage();
     const view = el("div", "installer-view installer-view--center");
@@ -115,6 +119,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       candidates = await api.scanDroppedPaths(paths);
     } catch (err) {
       const msg = errorText(err);
+      working = false;
       showSourceView();
       host.showAlert(
         t("dialog.errorTitle"),
@@ -123,14 +128,17 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       return;
     }
     if (candidates.length === 0) {
+      working = false;
       showSourceView();
       host.showAlert(t("dialog.errorTitle"), t("install.emptyFound"));
       return;
     }
+    working = false;
     showConfirmView(candidates);
   }
 
   function showSourceView(): void {
+    working = false;
     clearStage();
     let busy = false;
 
@@ -176,6 +184,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     const actionButtons: HTMLButtonElement[] = [];
     const setBusy = (next: boolean): void => {
       busy = next;
+      working = next;
       cancelBtn.disabled = next;
       for (const btn of actionButtons) btn.disabled = next;
     };
@@ -700,6 +709,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
   }
 
   async function runInstall(selectedList: InstallCandidate[]): Promise<boolean> {
+    working = true;
     const shell = host.buildModal({ title: t("install.progressTitle"), closable: false });
     const { overlay: progressOverlay, body, footer } = shell;
 
@@ -730,9 +740,15 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     let cancelled = false;
     let cancelConfirmPromise: Promise<boolean> | null = null;
     let dismissCancelConfirm: (() => void) | null = null;
+    let onCancelConfirmed: (() => void) | null = null;
     const closeCancelConfirm = (): void => {
       const fn = dismissCancelConfirm;
       dismissCancelConfirm = null;
+      fn?.();
+    };
+    const notifyCancelConfirmed = (): void => {
+      const fn = onCancelConfirmed;
+      onCancelConfirmed = null;
       fn?.();
     };
 
@@ -743,7 +759,10 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       }).then((confirmed) => {
         dismissCancelConfirm = null;
         cancelConfirmPromise = null;
-        if (confirmed) cancelled = true;
+        if (confirmed) {
+          cancelled = true;
+          notifyCancelConfirmed();
+        }
         return confirmed;
       });
     };
@@ -763,6 +782,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     try {
       await api.beginInstallSession(asSystem);
     } catch (err) {
+      working = false;
       host.setCloseIntercept(null);
       host.dismissModal(progressOverlay);
       const msg = errorText(err);
@@ -776,6 +796,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
 
     sessionStarted = true;
     cancelBtn.disabled = false;
+    statusLine.textContent = t("install.preparing");
 
     const total = selectedList.length;
     const installed: InstallCandidate[] = [];
@@ -796,6 +817,18 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     };
 
     try {
+      // 展示进度窗口后再开始首项安装，避免首个字体即弹窗时遮掩安装上下文
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => {
+          onCancelConfirmed = null;
+          resolve();
+        }, 800);
+        onCancelConfirmed = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+      });
+
       for (let i = 0; i < selectedList.length; i += 1) {
         if (await waitCancelGate()) {
           for (let j = i; j < selectedList.length; j += 1) {
@@ -901,11 +934,17 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     }
 
     host.dismissModal(progressOverlay);
+    working = false;
     asSystem = false;
     showSourceView();
     openDoneModal(installed, failed);
     return true;
   }
+
+  host.setExternalPathsHandler((paths) => {
+    if (working || host.hasOpenModal() || paths.length === 0) return;
+    void processDroppedPaths(paths);
+  });
 
   // 启动时若通过命令行拖入路径，直接读取；否则进入来源选择主界面
   void api

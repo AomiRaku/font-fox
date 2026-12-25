@@ -35,7 +35,8 @@ export const api = {
   exportFonts: (items: Array<{ path: string; fileName: string }>, labels: { title: string; folderTitle: string; fontFiles: string; allFiles: string; overwriteMessage: string }) =>
     invoke<number>("export_fonts", { items, labels }),
 
-  launchInstaller: () => invoke<void>("launch_installer"),
+  launchInstaller: (paths?: string[]) =>
+    invoke<void>("launch_installer", paths && paths.length > 0 ? { paths } : {}),
 
   takeInitialInstallPaths: () => invoke<string[]>("take_initial_install_paths"),
 

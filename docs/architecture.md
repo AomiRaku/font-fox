@@ -6,8 +6,8 @@
 ## 运行形态
 
 - 两个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
-  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），缺少安装程序时仍可独立运行。
-  - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
+  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），启用原生文件拖放（侧栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；向主窗口拖入文件或文件夹时压暗窗口并在中央显示拖放提示，整窗范围松手后将路径交给安装程序直接读取进入确认清单；缺少安装程序时仍可独立运行。
+  - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」或主窗口拖入文件/文件夹唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。重复启动携带路径时通过临时交接文件与命名事件 `Local\FontFoxInstallerOpenPaths` 转发给已有实例并前置窗口。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
 - 删除系统作用域字体（`fontfox.exe`）或将字体安装为系统字体（`fontfox-installer.exe`）时，各自用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
 - 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe` 与 `fontfox-installer.exe`。
@@ -78,7 +78,7 @@
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
 | `export_fonts` | `items, labels` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
-| `launch_installer` | — | 主程序拉起同目录 `fontfox-installer.exe` |
+| `launch_installer` | `paths?` | 主程序拉起同目录 `fontfox-installer.exe`；携带 `paths` 时写入临时 JSON 并通过 `--paths-file` 传入，跳过主页直接扫描进入确认清单 |
 | `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
 | `take_initial_install_paths` | — | （安装程序）读取并清空命令行传入的初始文件/文件夹路径 |
 | `pick_install_files` | `labels` | （安装程序）原生多选字体文件对话框，返回选中路径列表或 `null` |

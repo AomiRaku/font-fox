@@ -1692,8 +1692,8 @@ function toggleMoreMenu(): void {
         });
       },
     },
-    { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
+    { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
     { label: t("more.about"), icon: "about", run: () => void openAbout() },
   ];
 
@@ -2336,6 +2336,7 @@ document.addEventListener("keydown", (event) => {
 
 /** 弹窗入场：先挂载再加类，让过渡真的跑起来。 */
 function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
+  hideFileDropOverlay();
   modalStack.push({ overlay, onEscape });
   document.body.appendChild(overlay);
   // 先让初始状态真正参与一次布局，否则同一帧里加类不会触发过渡
@@ -3938,7 +3939,6 @@ function renderSidebar(): void {
   collections.forEach((collection, index) => {
     const item = el("button", "sidebar__item sidebar__item--sub");
     item.type = "button";
-    item.draggable = true;
     item.dataset.id = collection.id;
     if (state.view.kind === "collection" && state.view.id === collection.id) {
       item.classList.add("is-active");
@@ -4501,7 +4501,13 @@ function bindSidebar(): void {
   dom.navMissing.addEventListener("click", () => switchView({ kind: "missing" }));
   dom.collectionAdd.addEventListener("click", createCollection);
 
+  let suppressCollectionClick = false;
+
   dom.collections.addEventListener("click", (event) => {
+    if (suppressCollectionClick) {
+      suppressCollectionClick = false;
+      return;
+    }
     const target = event.target as HTMLElement;
     if (target.closest(".sidebar__rename")) return;
     const item = target.closest<HTMLElement>(".sidebar__item--sub");
@@ -4535,6 +4541,12 @@ function bindSidebar(): void {
 
   let collectionDragId: string | null = null;
   let collectionDropIndex: number | null = null;
+  let pendingCollectionDrag: {
+    id: string;
+    item: HTMLElement;
+    startY: number;
+    pointerId: number;
+  } | null = null;
 
   const ensureCollectionDropLine = (): HTMLElement => {
     let line = dom.collections.querySelector<HTMLElement>(".collection-drop-line");
@@ -4559,6 +4571,7 @@ function bindSidebar(): void {
     }
     hideCollectionDropLine();
     collectionDragId = null;
+    pendingCollectionDrag = null;
   };
 
   const showCollectionDropLine = (index: number, y: number): void => {
@@ -4568,20 +4581,40 @@ function bindSidebar(): void {
     line.style.top = `${y}px`;
   };
 
-  dom.collections.addEventListener("dragstart", (event) => {
-    const item = (event.target as HTMLElement).closest<HTMLElement>(".sidebar__item--sub");
+  // 使用指针事件排序字体单，避免与主窗口的原生系统文件拖放冲突
+  dom.collections.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest(".sidebar__rename, input")) return;
+    const item = target.closest<HTMLElement>(".sidebar__item--sub");
     const id = item?.dataset.id;
     if (!item || !id) return;
-    collectionDragId = id;
-    item.classList.add("is-dragging");
-    event.dataTransfer?.setData("text/plain", id);
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+    pendingCollectionDrag = {
+      id,
+      item,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+    };
   });
 
-  dom.collections.addEventListener("dragover", (event) => {
-    if (!collectionDragId) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  window.addEventListener("pointermove", (event) => {
+    if (!pendingCollectionDrag || event.pointerId !== pendingCollectionDrag.pointerId) return;
+    if (!collectionDragId) {
+      if (Math.abs(event.clientY - pendingCollectionDrag.startY) < 4) return;
+      collectionDragId = pendingCollectionDrag.id;
+      pendingCollectionDrag.item.classList.add("is-dragging");
+    }
+
+    const boxRect = dom.collections.getBoundingClientRect();
+    if (
+      event.clientX < boxRect.left - 24 ||
+      event.clientX > boxRect.right + 24 ||
+      event.clientY < boxRect.top - 24 ||
+      event.clientY > boxRect.bottom + 24
+    ) {
+      hideCollectionDropLine();
+      return;
+    }
 
     const items = [...dom.collections.querySelectorAll<HTMLElement>(".sidebar__item--sub")];
     if (items.length === 0) {
@@ -4589,8 +4622,6 @@ function bindSidebar(): void {
       return;
     }
 
-    // 用指针纵坐标计算插入位，不依赖 dragover 的 target：
-    // 指针落在条目间 2px 空隙或容器空白时，target 会变成容器，导致线跳到末尾。
     let index = items.length;
     for (let i = 0; i < items.length; i += 1) {
       const rect = items[i].getBoundingClientRect();
@@ -4609,21 +4640,21 @@ function bindSidebar(): void {
     showCollectionDropLine(index, y);
   });
 
-  dom.collections.addEventListener("dragleave", (event) => {
-    if (!dom.collections.contains(event.relatedTarget as Node | null)) hideCollectionDropLine();
-  });
-
-  dom.collections.addEventListener("drop", (event) => {
-    if (!collectionDragId) return;
-    event.preventDefault();
-    const from = state.library.collections.findIndex(
-      (collection) => collection.id === collectionDragId,
-    );
+  const finishCollectionPointerDrag = (event: PointerEvent, commit: boolean): void => {
+    if (!pendingCollectionDrag || event.pointerId !== pendingCollectionDrag.pointerId) return;
+    const draggedId = collectionDragId;
     const to = collectionDropIndex;
-    if (from < 0 || to === null) {
-      clearCollectionDropState();
-      return;
-    }
+    clearCollectionDropState();
+    if (!draggedId) return;
+    suppressCollectionClick = true;
+    window.setTimeout(() => {
+      suppressCollectionClick = false;
+    }, 0);
+    if (!commit || to === null) return;
+    const from = state.library.collections.findIndex(
+      (collection) => collection.id === draggedId,
+    );
+    if (from < 0) return;
     const collections = state.library.collections;
     const [moved] = collections.splice(from, 1);
     if (to > from) {
@@ -4631,15 +4662,70 @@ function bindSidebar(): void {
     } else {
       collections.splice(to, 0, moved);
     }
-    clearCollectionDropState();
     scheduleLibrarySave();
     renderSidebar();
-  });
+  };
 
-  dom.collections.addEventListener("dragend", () => {
-    clearCollectionDropState();
-  });
+  window.addEventListener("pointerup", (event) => finishCollectionPointerDrag(event, true));
+  window.addEventListener("pointercancel", (event) => finishCollectionPointerDrag(event, false));
   renderSidebar();
+}
+
+let fileDropOverlay: HTMLElement | null = null;
+let fileDropHeading: HTMLElement | null = null;
+let fileDropTitle: HTMLElement | null = null;
+
+function showFileDropOverlay(): void {
+  if (!fileDropOverlay) {
+    const overlay = el("div", "drop-overlay");
+    overlay.setAttribute("aria-hidden", "true");
+    const content = el("div", "drop-overlay__content");
+    const heading = el("div", "drop-overlay__heading");
+    const title = el("div", "drop-overlay__title");
+    content.append(icon("import", "drop-overlay__icon"), heading, title);
+    overlay.appendChild(content);
+    document.body.appendChild(overlay);
+    fileDropOverlay = overlay;
+    fileDropHeading = heading;
+    fileDropTitle = title;
+    void overlay.offsetWidth;
+  }
+  if (fileDropHeading) fileDropHeading.textContent = t("install.title");
+  if (fileDropTitle) fileDropTitle.textContent = t("install.dropHint");
+  fileDropOverlay.classList.add("is-visible");
+}
+
+function hideFileDropOverlay(): void {
+  fileDropOverlay?.classList.remove("is-visible");
+}
+
+/** 主窗口文件拖放：拖入时压暗窗口并在中央显示提示，整窗范围松手后唤起安装模块进入确认清单。 */
+function bindFileDropOverlay(): void {
+  void appWindow.onDragDropEvent((event) => {
+    const payload = event.payload;
+    if (payload.type === "enter" || payload.type === "over") {
+      if (modalStack.length > 0) {
+        hideFileDropOverlay();
+        return;
+      }
+      showFileDropOverlay();
+      return;
+    }
+    if (payload.type === "leave") {
+      hideFileDropOverlay();
+      return;
+    }
+    if (payload.type === "drop") {
+      hideFileDropOverlay();
+      if (modalStack.length > 0 || payload.paths.length === 0) return;
+      void api.launchInstaller(payload.paths).catch((err) => {
+        const msg = errorText(err);
+        showErrorDialog(
+          msg.includes("INSTALLER_NOT_FOUND") ? t("install.moduleMissing") : msg,
+        );
+      });
+    }
+  });
 }
 
 /** 点击标题栏（拖拽区）时让输入框失焦，避免输入状态跟着窗口拖拽走。 */
@@ -4944,6 +5030,7 @@ async function boot(): Promise<void> {
   bindInputMenu(dom.search);
   bindInputMenu(dom.previewText);
   bindTitlebarBlur();
+  bindFileDropOverlay();
   bindEvents();
 
 
