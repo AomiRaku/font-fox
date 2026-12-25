@@ -90,6 +90,8 @@
 
   /* 前景 */
   --ink: #1a1a1c;
+  --primary-hover: #3b3c40;
+  --primary-active: #55575c;
   --ink-soft: rgba(0, 0, 0, 0.75);
   --muted: rgba(0, 0, 0, 0.44);
 
@@ -124,6 +126,7 @@
   --danger-weak: var(--brand-weak);
   --danger-line: var(--brand-line);
   --close: #c42b1c;
+  --close-active: #961f14;
   --on-close: #ffffff;
   --overlay: rgba(12, 14, 18, 0.42);
 
@@ -162,6 +165,8 @@ html[data-theme="dark"] {
   --group-chevron-hover: rgba(255, 255, 255, 0.4);
 
   --ink: #f7f8f8;
+  --primary-hover: #d4d6da;
+  --primary-active: #b2b5bc;
   --logo-ink: #ffffff;
   --ink-soft: rgba(255, 255, 255, 0.82);
   --muted: rgba(255, 255, 255, 0.38);
@@ -195,6 +200,7 @@ html[data-theme="dark"] {
   --danger-weak: var(--brand-weak);
   --danger-line: var(--brand-line);
   --close: #c42b1c;
+  --close-active: #961f14;
   --overlay: rgba(2, 3, 4, 0.62);
 
   --shadow-menu: 0 8px 20px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
@@ -684,6 +690,11 @@ html[data-theme-mode="dark"] .icon-sun {
   color: var(--on-close);
 }
 
+.icon-btn--close:active {
+  background: var(--close-active);
+  color: var(--on-close);
+}
+
 .icon-restore {
   display: none;
 }
@@ -1152,6 +1163,12 @@ textarea:disabled {
   color: var(--danger);
 }
 
+.btn--danger:active {
+  background: var(--danger-weak);
+  color: var(--danger);
+  opacity: 0.78;
+}
+
 .btn--solid {
   height: var(--control-h);
   gap: 5px;
@@ -1195,8 +1212,12 @@ textarea:disabled {
 }
 
 .btn--primary:hover {
-  background: var(--ink);
-  filter: brightness(1.15);
+  background: var(--primary-hover);
+  color: var(--bg);
+}
+
+.btn--primary:active {
+  background: var(--primary-active);
   color: var(--bg);
 }
 
@@ -2213,6 +2234,11 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
 
 .modal__close:hover {
   background: var(--close);
+  color: var(--on-close);
+}
+
+.modal__close:active {
+  background: var(--close-active);
   color: var(--on-close);
 }
 
@@ -3905,7 +3931,8 @@ html[data-theme="dark"] .about__wordmark--dark {
   color: var(--muted);
 }
 
-.install-option:hover:not(:disabled) .install-option__icon {
+.install-option:hover:not(:disabled) .install-option__icon,
+.install-option:active:not(:disabled) .install-option__icon {
   color: var(--ink);
 }
 

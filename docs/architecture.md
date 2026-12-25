@@ -112,7 +112,7 @@
 | `move_quarantined_to_desktop` | — | 把隔离目录剩余字体移动到桌面，返回成功数量 |
 | `reset_user_data` | — | 删除 `%USERPROFILE%\.FontFox\` 全部内容 |
 | `restart_app` | — | 重启应用 |
-| `set_disable_mode` | `mode`（`windows` / `dynamic`） | `{ mode, migrated, failed, errors }`；内部完成旧模式恢复 → 切换 → 新模式重禁用，任一步失败则回滚并保持原模式 |
+| `set_disable_mode` | `mode`（`windows` / `dynamic`） | `{ mode, migrated, failed, errors }`；内部完成当前模式恢复 → 切换 → 按目标模式重新停用，任一步失败则回滚并保持当前模式 |
 | `reconcile_disabled` | `force?` | `{ extra, missing }`：隔离目录多出的文件、清单里丢失的文件 |
 | `adopt_disabled_files` | `paths` | 收编为禁用记录的数量 |
 | `drop_missing_disabled` | `ids` | 移除失效记录的数量 |
@@ -120,7 +120,7 @@
 
 下载进度通过 Tauri 事件 `update-download` 推送 `{ downloaded, total, speedKbps }`。
 
-错误一律以字符串形式返回，前端 `errorText()` 统一转成可读文案。
+错误一律以字符串形式返回，前端 `errorText()` 统一转成可读文案并以「错误」模态弹窗提示。
 
 ## 数据流
 
@@ -164,7 +164,5 @@
 ## 构建
 
 - 前端：`vite build` → `dist/`，由 Tauri 打包进应用资源。
-- 后端：`cargo build`（debug / release），`build.rs` 负责语言包兜底复制。
-- 安装包：`tauri build` 产出 NSIS（机器级安装）。图标来自 `bundle.icon`，安装器 / 卸载器图标
-  由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复
-  与卸载后的数据目录清理。
+- 后端：`cargo build`（debug / release）编译 `fontfox.exe` 与 `fontfox-installer.exe`，`build.rs` 负责语言包兜底复制。
+- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe` 和 `fontfox-installer.exe`。图标来自 `bundle.icon`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。

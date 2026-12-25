@@ -10,7 +10,7 @@ Windows 字体管理器：枚举本机全部字体，可就地停用 / 启用、
 
 - 界面由系统 Edge WebView2 渲染（Tauri v2 + Rust），不内置浏览器内核、不打包任何字体文件
 - 不装字体驱动、不常驻服务、不建立独立字体数据库
-- **应用以普通用户运行（不弹 UAC）**：只有删除系统作用域字体时才临时申请一次管理员权限
+- **应用以普通用户运行（不弹 UAC）**：只有删除系统作用域字体或将字体安装为系统字体时才临时申请一次管理员权限
 - 删除同时清理字体文件与注册表值；文件被 GDI 锁定时进入待清理清单，下次启动重试
 
 ## 系统要求
@@ -32,6 +32,7 @@ Windows 字体管理器：枚举本机全部字体，可就地停用 / 启用、
 | 停用 / 启用 | 两种模式：**Windows 基础模式**读写 `HKCU\...\Font Management\Inactive Fonts`（`REG_MULTI_SZ`，即时生效；按单个样式写入展示名 / 文件名，同族样式可分别停用）；**动态安装卸载模式**删除 `HKCU\...\Fonts` 值并把文件移入隔离目录，仅用户作用域。任一字体失败时整批回滚并返回错误 |
 | 删除字体 | 用户字体直接删除；系统作用域字体运行时提权（一次 UAC）；文件锁定则登记待清理 |
 | 安装字体 | 独立可执行模块 `fontfox-installer.exe`，支持拖放多个字体文件或单个文件夹、选择文件/文件夹、确认勾选、重复对比覆盖、异常跳过/重试、取消安装与可选系统字体安装（单次 UAC）；缺少该文件时主程序仍可独立运行 |
+| 导出字体 | 使用 Windows 原生保存文件 / 选择文件夹对话框（默认打开桌面）；单文件默认命名「字体名-样式名」，多文件批量导出至所选文件夹，存在同名文件时先弹一次原生覆盖确认，取消则中止导出 |
 | 注册表残留清理 | 文件已缺失的条目可只清注册表 |
 | 保护判定 | 文件所有权（TrustedInstaller / SYSTEM）为主判据，内置系统字体保护清单与补充清单兜底，另有光栅字体、共享系统文件判定 |
 | 收藏 / 字体单 | 收藏字体、自建字体单（最多 20 个，各有标记色），右键「添加到字体单」 |
@@ -92,13 +93,13 @@ npx tauri icon path/to/icon.png            # 重新生成 src-tauri/icons/（应
 ## 目录结构
 
 ```
-src/                前端：入口 main.ts、虚拟列表、行渲染、详情、菜单、i18n、悬浮滚动条
+src/                前端：主界面入口 main.ts、安装模块入口 installer-app.ts / install.ts、虚拟列表、行渲染、详情、菜单、i18n、悬浮滚动条
 src/assets/icons/   自绘图标扩展目录
-src-tauri/src/      Rust：枚举、解析、保护判定、停用 / 删除、提权、设置、字体单、预览栅格化
+src-tauri/src/      Rust：主程序与安装模块入口（bin/fontfox-installer.rs）、枚举、解析、保护判定、停用 / 删除 / 安装、提权、设置、字体单、预览栅格化
 src-tauri/src/data/ 内置字体清单（system_fonts.json / core_fonts.json）
 langBuild/          语言包唯一源文件（构建时复制到 exe 同级 lang/）
 docs/               UI 规范、架构说明、开发文档、截图
-tools/              语言包复制、第三方许可证生成、设计稿解析脚本
+tools/              语言包复制、第三方许可证生成、版本与资源辅助脚本
 ```
 
 ## 内存
@@ -117,11 +118,8 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
   切换字体时释放；松手后的最终字重才进缓存；
 - WebView 不加载任何字体文件。
 
-> 约束来源：Chromium 的字体缓存属于**渲染进程级**，删除 `FontFace`、整页重载、销毁 Worker
-> 都无法释放，用 `@font-face` 滚完整个字体库会让 renderer 涨到 GB 级，所以预览改由 Rust 出图。
-
-2026-10 实测（dev 构建，150% 缩放，预览模式滚完整列表）：renderer 104MB → 128MB
-（稳定后约 117MB），主进程约 79MB。
+> 设计约束：Chromium 的字体缓存属于**渲染进程级**，无法通过释放 `FontFace` 或重载页面回收，
+> 因此所有字体预览均由 Rust 直接栅格化为 PNG，WebView 不加载任何字体文件。
 
 ## 保护策略
 
@@ -160,13 +158,12 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
 首次失败后最多重试 4 次；仍失败则把 `disabled\` 里剩余的字体文件复制到
 `桌面\FontFox Uninstalled Fonts`（兼容 OneDrive 桌面），并提示可手动重新安装。
 
-安装器在已有安装上直接覆盖，不显示卸载选项，安装目录固定为上次安装位置且不可编辑；卸载仍通过系统「应用」或应用自身入口执行。`POSTUNINSTALL` 默认删除 `%USERPROFILE%\.FontFox\`；带 `/UPDATE` 时跳过恢复与删除。若恢复最终失败（`--restore-fonts` 以非零退出码结束），
+安装器在已有安装上直接覆盖，不显示卸载选项，安装目录固定为上次安装位置且不可编辑；卸载通过系统「应用」或卸载程序执行。`POSTUNINSTALL` 默认删除 `%USERPROFILE%\.FontFox\`；带 `/UPDATE` 时跳过恢复与删除。若恢复最终失败（`--restore-fonts` 以非零退出码结束），
 则保留该目录，避免隔离字体在复制不完整时被一并删除。恢复结果会写入 `%TEMP%\fontfox-restore.log`。
 
 ## 已知边界
 
-- **默认以普通用户运行**：只有删除系统作用域字体时才用 `runas` 拉起删除子进程，仅那一步弹一次 UAC；
-  取消即放弃删除，主程序不受影响。
+- **默认以普通用户运行**：只有删除系统作用域字体（`fontfox.exe`）或安装为系统字体（`fontfox-installer.exe`）时才用 `runas` 拉起提权子进程，每批操作最多弹一次 UAC；取消即放弃该操作，主界面不受影响。
 - `Inactive Fonts` 的系统语义是「隐藏」，不是内核级禁用。部分缓存了字体表的旧应用可能仍能枚举到，
   通常需要重启或重新登录才完全生效。
 - 卸载器以提升权限运行；若使用与原用户不同的管理员账户执行卸载，`$PROFILE` 指向该管理员账户，可能无法恢复或清理原用户数据。
@@ -184,8 +181,7 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
   切换模式时会自动沿用 Inactive Fonts（隐藏）；在日常开关里也会拒绝并提示。
 - 动态模式停用 / 启用前先释放预览 mmap，并以删除权限试探文件是否被其他程序占用；停用时同步调用 `RemoveFontResourceW`、启用时同步调用 `AddFontResourceW`，让当前会话 GDI 字体表即时更新。发现占用或原路径已有文件时直接中止，不移动文件。同盘移动；跨盘退回「复制 + 删除」，复制失败或删除失败都会清理目标副本，避免隔离目录留下重复文件。删除隔离中的字体时使用 `disabled.json` 里的真实路径，删除前会先释放预览 mmap。
 - 语言包是 exe 同级的 `lang/<id>.ini`：`predev` / `prebuild` 由 `tools/copy-lang.mjs` 复制，
-  `build.rs` 在编译期再兜底一次，打包时按 `bundle.resources` 映射进安装目录。复制时目标目录里
-  存在、但 `langBuild` 已没有的 `.ini` 会被删除。改文案编辑 `langBuild/zh-cn.ini`，重新构建后会复制到 exe 同级 `lang/`。
+  `build.rs` 在编译期再兜底一次，打包时按 `bundle.resources` 映射进安装目录。同步时会清理目标目录中不在 `langBuild/` 内的过期 `.ini`。改文案编辑 `langBuild/zh-cn.ini`，重新构建后会复制到 exe 同级 `lang/`。
 - 用户自建的 `lang/<id>.ini` 不属于安装包资源清单；升级安装只覆盖内置资源，不会清空 `lang/`，因此会保留。若用户文件与内置文件同名，更新会覆盖内置同名文件；手动卸载或更换安装目录不在保留保证内。
 - 每个语言包在 `[meta]` 中提供 `LanguageCode`（BCP 47，如 `zh-CN`）。设置默认值为「使用系统语言」：
   通过 `GetUserDefaultLocaleName` 读取系统 locale，先精确匹配代码；简体中文区域（`zh-Hans` / `zh-SG` / `zh-MY` / `zh-CN`）未命中回退 `zh-CN`，繁体区域（`zh-Hant` / `zh-TW`）回退 `zh-TW`，其余 `zh-*` 回退 `zh-HK`；其他语言未命中时优先同主语言，再回退 `en-US`，仍缺失再回退 `zh-CN`（`zh-cn.ini`）。回退时设置仍保持「使用系统语言」。
@@ -198,7 +194,6 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
 
 - 更新检查通过 GitHub Releases API 读取最新 `tag_name` 与原始 `body`；GitHub 源直连 `api.github.com`；镜像源1 的 API 前缀为 `https://github.chenc.dev/https:/api.github.com`（单个斜杠），下载前缀为 `https://github.chenc.dev/`；镜像源2 加 `https://gh-proxy.org/` 前缀。网络请求跟随 Windows 系统代理，并支持 `HTTP(S)_PROXY` / `NO_PROXY` 环境变量。
 - 版本比较按 `tag` 去掉 `v` 后的数字段补零后比较，只有更高版本才视为更新。
-- 导出字体使用 Windows 原生保存文件 / 选择文件夹对话框，默认打开桌面；单文件导出默认文件名为「字体名-样式名」并可修改保存路径；多文件导出到所选文件夹并按「字体名-样式名」命名，若存在同名文件先弹一次原生覆盖确认，取消则不导出。
 - 启动后静默检查（仅「自动检查更新」开关开启时）；关于窗口打开时也自动检查但不弹窗（同样受开关控制）。手动检查才显示「已是最新版本」「更新失败」等结果。
 - 「不提醒此版本」写入 `config.ini` 的 `IgnoredUpdateVersion`；仅忽略相同版本，更高版本会恢复提示。
 - Release 正文只取第一个 `***` 之前的内容，再按 `---` 分为中文 / 英文；当前语言代码为 `zh-*` 时取中文，否则取英文，空段回退另一段。按纯文本展示，不渲染 Markdown。
@@ -207,7 +202,7 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
 
 - 欢迎页 / 完成页左侧插图：`docs/img/install.bmp`（164×314 BMP），由 `bundle.windows.nsis.sidebarImage` 引用。
 - 安装界面字体：自定义模板 `src-tauri/nsis/installer.nsi` 使用 `MUI_LANGUAGEEX`，指向 `src-tauri/nsis-lang/mui/` 下的 `SimpChinese.*` / `English.*`；这两个 NLF 的字体设为 `Microsoft YaHei` 9 号。
-- `src-tauri/nsis-lang/*.nsh` 是 Tauri 安装器的自定义文案，在语言加载后追加，修改时保留原有 `LangString`。
+- `src-tauri/nsis-lang/*.nsh` 存放自定义安装器文案，在语言加载后追加，维护时保持 `LangString` 键名完整。
 - NSIS 模板有变化时，需同步 `src-tauri/nsis/installer.nsi` 并保留语言加载段。
 
 ## 第三方许可证
@@ -218,7 +213,7 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
 
 ## 版本号
 
-- 对外版本使用 `major.minor`，不补前导零：当前 **1137.0**，后续例如 `1021.0`、`1220.0`、`2200.13`。
+- 对外版本使用 `major.minor`（不补前导零，当前 **1137.0**）。
 - 内部需要 semver 的工具（Cargo / Tauri / NSIS）使用 `major.minor.0`，例如 `1137.0.0`；`about` 与 `app_info` 对外显示 `major.minor`。
 - 发版时同步：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（fontfox 条目）、`src-tauri/tauri.conf.json`。
 
