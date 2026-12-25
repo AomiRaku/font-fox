@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AboutPayload,
   DeleteReport,
+  FileAssociationStatus,
   FontListPayload,
   HiddenReport,
   InstallCandidate,
@@ -14,6 +15,7 @@ import type {
   Scope,
   Settings,
   ViewerFontInfo,
+  ViewerInitialLaunch,
   ViewerOpenResult,
   ViewerPickerLabels,
 } from "./types";
@@ -41,10 +43,31 @@ export const api = {
   launchInstaller: (paths?: string[]) =>
     invoke<void>("launch_installer", paths && paths.length > 0 ? { paths } : {}),
 
-  launchViewer: (path?: string) =>
-    invoke<void>("launch_viewer", path ? { path } : {}),
+  launchViewer: (path?: string, options?: { single?: boolean; faceIndex?: number }) =>
+    invoke<void>("launch_viewer", {
+      path: path ?? null,
+      single: options?.single ?? false,
+      faceIndex: options?.faceIndex ?? null,
+    }),
 
-  takeInitialViewerPath: () => invoke<string | null>("take_initial_viewer_path"),
+  setMainDropEnabled: (enabled: boolean) =>
+    invoke<void>("set_main_drop_enabled", { enabled }),
+
+  viewerAssociationStatus: () =>
+    invoke<FileAssociationStatus>("viewer_association_status"),
+
+  setViewerAssociations: (appName: string) =>
+    invoke<FileAssociationStatus>("set_viewer_associations", { appName }),
+
+  clearViewerAssociations: () =>
+    invoke<FileAssociationStatus>("clear_viewer_associations"),
+
+  openDefaultAppsSettings: () => invoke<void>("open_default_apps_settings"),
+
+  launchMainApp: () => invoke<void>("launch_main_app"),
+
+  takeInitialViewerLaunch: () =>
+    invoke<ViewerInitialLaunch | null>("take_initial_viewer_launch"),
 
   pickViewerFont: (labels: ViewerPickerLabels) =>
     invoke<string | null>("pick_viewer_font", { labels }),
@@ -52,8 +75,12 @@ export const api = {
   pickViewerFolder: (labels: ViewerPickerLabels) =>
     invoke<string | null>("pick_viewer_folder", { labels }),
 
-  openViewerTarget: (path: string) =>
-    invoke<ViewerOpenResult>("open_viewer_target", { path }),
+  openViewerTarget: (path: string, options?: { single?: boolean; faceIndex?: number }) =>
+    invoke<ViewerOpenResult>("open_viewer_target", {
+      path,
+      single: options?.single ?? false,
+      faceIndex: options?.faceIndex ?? 0,
+    }),
 
   inspectViewerFont: (path: string, faceIndex = 0) =>
     invoke<ViewerFontInfo>("inspect_viewer_font", { path, faceIndex }),

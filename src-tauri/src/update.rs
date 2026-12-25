@@ -48,14 +48,23 @@ struct ReleaseResponse {
     body: Option<String>,
 }
 
+/// 将内部三段 semver 转为对外版本号：去掉末尾的 `.0` 段落（如 `1200.0.0` → `1200`）。
+pub(crate) fn display_version(version: &str) -> String {
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("0");
+    let patch = parts.next().unwrap_or("0");
+    if minor == "0" && patch == "0" {
+        major.to_string()
+    } else if patch == "0" {
+        format!("{major}.{minor}")
+    } else {
+        version.to_string()
+    }
+}
+
 fn current_version() -> String {
-    let full = env!("CARGO_PKG_VERSION");
-    let mut parts = full.split('.');
-    format!(
-        "{}.{}",
-        parts.next().unwrap_or("0"),
-        parts.next().unwrap_or("0")
-    )
+    display_version(env!("CARGO_PKG_VERSION"))
 }
 
 fn parse_version(value: &str) -> Option<Vec<u64>> {
@@ -467,14 +476,19 @@ mod tests {
 
     #[test]
     fn compares_release_versions() {
+        assert!(is_newer("1200", "1100.0"));
+        assert!(is_newer("1201", "1200"));
         assert!(is_newer("1100.0", "1000.0"));
         assert!(is_newer("1000.1", "1000.0"));
+        assert!(!is_newer("1200", "1200"));
+        assert!(!is_newer("1200", "1200.0"));
         assert!(!is_newer("1000.0", "1000.0"));
         assert!(!is_newer("0999.9", "1000.0"));
     }
 
     #[test]
     fn strips_tag_prefix() {
+        assert_eq!(normalize_version("v1200").as_deref(), Ok("1200"));
         assert_eq!(normalize_version("v1100.0").as_deref(), Ok("1100.0"));
         assert!(normalize_version("vnext").is_err());
     }

@@ -355,8 +355,11 @@ fn parse_face_meta(face: &Face, index: u32, ui_lang: u16, format: &str) -> FontM
     }
 }
 
-/// 查看器专用解析：支持桌面字体与 WOFF / WOFF2，返回指定 face 元信息与集合内全部 face 名称。
-pub fn read_viewer_meta(path: &Path, requested_face: u32) -> Result<(FontMeta, Vec<String>), String> {
+/// 查看器专用解析：支持桌面字体与 WOFF / WOFF2，返回指定 face 元信息与集合内全部有效 `(face_index, 名称)`。
+pub fn read_viewer_meta(
+    path: &Path,
+    requested_face: u32,
+) -> Result<(FontMeta, Vec<(u32, String)>), String> {
     let mut header = [0u8; 12];
     {
         use std::io::Read;
@@ -394,7 +397,7 @@ pub fn read_viewer_meta(path: &Path, requested_face: u32) -> Result<(FontMeta, V
 
     let count = ttf_parser::fonts_in_collection(sfnt).unwrap_or(1).max(1).min(64);
     let ui_lang = system_ui_language();
-    let mut face_names: Vec<String> = Vec::with_capacity(count as usize);
+    let mut face_entries: Vec<(u32, String)> = Vec::with_capacity(count as usize);
     let mut families_all: Vec<String> = Vec::new();
     let mut valid_indices: Vec<u32> = Vec::new();
 
@@ -415,7 +418,7 @@ pub fn read_viewer_meta(path: &Path, requested_face: u32) -> Result<(FontMeta, V
         if !family.is_empty() && !families_all.contains(&family) {
             families_all.push(family);
         }
-        face_names.push(label);
+        face_entries.push((index, label));
         valid_indices.push(index);
     }
 
@@ -445,7 +448,7 @@ pub fn read_viewer_meta(path: &Path, requested_face: u32) -> Result<(FontMeta, V
         };
     }
     meta.families = families_all;
-    Ok((meta, face_names))
+    Ok((meta, face_entries))
 }
 
 /// 轻量读取字体文件首 face 的展示名称，不保留解码缓存，供查看器目录悬停提示使用。

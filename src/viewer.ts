@@ -9,6 +9,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { api, errorText } from "./api";
+import {
+  closeContextMenu,
+  isContextMenuOpen,
+  openContextMenu,
+  type MenuItem,
+} from "./contextmenu";
 import { createDropdown } from "./dropdown";
 import { icon, type IconName } from "./icons";
 import { languageList, t } from "./i18n";
@@ -22,13 +28,19 @@ import {
 import {
   defaultPreviewText,
   type FontAxis,
+  type ThemeMode,
   type ViewerDirEntry,
   type ViewerFontInfo,
   type ViewerOpenResult,
 } from "./types";
 
+/** 96 DPI 基准下 1 pt 对应的 CSS 像素。 */
+const PT_TO_PX = 96 / 72;
+/** 瀑布预览字号阶梯（pt）。 */
 const WATERFALL_SIZES = [12, 18, 24, 36, 48, 60, 72] as const;
-const SPECIMEN_SIZE = 18;
+/** 顶部字符样张字号（pt）。 */
+const SPECIMEN_SIZE_PT = 12;
+const SPECIMEN_SIZE_PX = SPECIMEN_SIZE_PT * PT_TO_PX;
 /** 已有内容时切换字体的加载提示延迟（ms）：快速字体在此时间内直接无缝整帧切换，不闪加载态。 */
 const LOADING_DELAY_MS = 180;
 const SPECIMEN_LINES = [
@@ -41,13 +53,16 @@ export interface ViewerHost {
   showAlert: (title: string, message: string) => void;
   hasOpenModal: () => boolean;
   bindInputMenu: (input: HTMLInputElement) => void;
+  getThemeMode: () => ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
 }
 
 export interface ViewerController {
-  openPath: (path: string) => Promise<void>;
+  openPath: (path: string, options?: { single?: boolean; faceIndex?: number }) => Promise<void>;
   showLoading: () => void;
   refreshPreview: () => void;
   isBusy: () => boolean;
+  hasFont: () => boolean;
 }
 
 type SidebarTab = "detail" | "directory";
@@ -248,6 +263,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   let entries: ViewerDirEntry[] = [];
   let activeIndex = -1;
   let currentFont: ViewerFontInfo | null = null;
+  let singleMode = false;
   let axisValues: Record<string, number> = {};
   let previewText = "";
   let sidebarOpen = true;
@@ -264,8 +280,6 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const fontNameCache = new Map<string, string>();
   const fontNamePending = new Set<string>();
 
-  let topMenu: HTMLElement | null = null;
-  let topMenuCleanup: (() => void) | null = null;
   let axesPopover: HTMLElement | null = null;
   let axesCleanup: (() => void) | null = null;
   let previewPopover: HTMLElement | null = null;
@@ -281,17 +295,6 @@ export function mountViewer(host: ViewerHost): ViewerController {
     }
     panel.classList.add("is-closing");
     window.setTimeout(() => panel.remove(), 60);
-  };
-
-  const closeTopMenu = (immediate = false): void => {
-    if (!topMenu) return;
-    const menu = topMenu;
-    topMenu = null;
-    topMenuCleanup?.();
-    topMenuCleanup = null;
-    dom.menuBtn.classList.remove("is-open");
-    dom.menuBtn.setAttribute("aria-expanded", "false");
-    dismissPopover(menu, immediate);
   };
 
   const closeAxesPopover = (immediate = false): void => {
@@ -357,10 +360,14 @@ export function mountViewer(host: ViewerHost): ViewerController {
     } else {
       dom.axesBtn.disabled = false;
       dom.previewBtn.disabled = false;
-      dom.installBtn.disabled = !font.installable;
-      dom.installBtn.title = font.installable
-        ? t("viewer.install")
-        : t("viewer.webFontNotInstallable");
+      const canInstall = font.installable && !singleMode;
+      dom.installBtn.disabled = !canInstall;
+      dom.installBtn.title =
+        singleMode || font.alreadyInstalled
+          ? t("viewer.alreadyInstalled")
+          : !font.installable
+            ? t("viewer.webFontNotInstallable")
+            : t("viewer.install");
 
       if (font.faces.length > 1) {
         dom.faceSlot.hidden = false;
@@ -386,8 +393,11 @@ export function mountViewer(host: ViewerHost): ViewerController {
       if (axes.length === 0) closeAxesPopover();
     }
 
-    const canPrev = entries.length > 1 && activeIndex > 0;
-    const canNext = entries.length > 1 && activeIndex >= 0 && activeIndex < entries.length - 1;
+    dom.prevBtn.hidden = singleMode;
+    dom.nextBtn.hidden = singleMode;
+    const canPrev = !singleMode && entries.length > 1 && activeIndex > 0;
+    const canNext =
+      !singleMode && entries.length > 1 && activeIndex >= 0 && activeIndex < entries.length - 1;
     dom.prevBtn.disabled = !canPrev;
     dom.nextBtn.disabled = !canNext;
     dom.prevBtn.title = t("viewer.prevHint");
@@ -558,22 +568,24 @@ export function mountViewer(host: ViewerHost): ViewerController {
       const specimenEls = Array.from(
         existingSpecimen.querySelectorAll<HTMLElement>(".viewer-specimen__line"),
       );
-      for (let idx = 0; idx < SPECIMEN_LINES.length; idx += 1) {
+      for (let idx = 0; idx < specimenEls.length; idx += 1) {
         const target = specimenEls[idx];
         if (!target || target.hidden) continue;
+        const lineText = target.dataset.text ?? SPECIMEN_LINES[idx] ?? SPECIMEN_LINES[0];
+        const lineFallback = target.dataset.fallback === "true";
         void renderLineBitmap(
           font.path,
           font.faceIndex,
-          SPECIMEN_LINES[idx],
-          SPECIMEN_SIZE,
+          lineText,
+          SPECIMEN_SIZE_PX,
           color,
           axesSnapshot,
           true,
-          false,
+          lineFallback,
           clipWidth,
         )
           .then(async (res) => {
-            const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE);
+            const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE_PX);
             await ready;
             if (seq !== renderSeq || !target.isConnected) return;
             releasePreviewImages(target);
@@ -586,14 +598,15 @@ export function mountViewer(host: ViewerHost): ViewerController {
         existingWaterfall.querySelectorAll<HTMLElement>(".viewer-waterfall__row"),
       );
       for (const row of waterfallRows) {
-        const size = Number(row.dataset.size) || 24;
+        const sizePt = Number(row.dataset.size) || 24;
+        const sizePx = sizePt * PT_TO_PX;
         const sampleEl = row.querySelector<HTMLElement>(".viewer-waterfall__sample");
         if (!sampleEl) continue;
         void renderLineBitmap(
           font.path,
           font.faceIndex,
           sampleText,
-          size,
+          sizePx,
           color,
           axesSnapshot,
           true,
@@ -601,7 +614,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
           clipWidth,
         )
           .then(async (res) => {
-            const { img, ready } = createBitmapImg(res.url, res.dpr, size);
+            const { img, ready } = createBitmapImg(res.url, res.dpr, sizePx);
             await ready;
             if (seq !== renderSeq || !sampleEl.isConnected) return;
             releasePreviewImages(sampleEl);
@@ -624,7 +637,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
           font.path,
           font.faceIndex,
           lineText,
-          SPECIMEN_SIZE,
+          SPECIMEN_SIZE_PX,
           color,
           axesSnapshot,
           false,
@@ -632,7 +645,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
           clipWidth,
         )
           .then(async (res) => {
-            const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE);
+            const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE_PX);
             await ready;
             return { ok: true as const, idx, img, noOutlines: false };
           })
@@ -644,11 +657,16 @@ export function mountViewer(host: ViewerHost): ViewerController {
       ),
     ).then(async (results) => {
       if (results.some((item) => item.noOutlines)) {
-        return { lines: [] as HTMLImageElement[], noOutlines: true };
+        return {
+          lines: [] as Array<{ img: HTMLImageElement; text: string; fallback: boolean }>,
+          noOutlines: true,
+        };
       }
-      const lines: HTMLImageElement[] = [];
+      const lines: Array<{ img: HTMLImageElement; text: string; fallback: boolean }> = [];
       for (const item of results) {
-        if (item.ok) lines.push(item.img);
+        if (item.ok) {
+          lines.push({ img: item.img, text: SPECIMEN_LINES[item.idx], fallback: false });
+        }
       }
       if (lines.length === 0) {
         // 符号或纯非拉丁字体：回退到 cmap 采样字符
@@ -657,16 +675,16 @@ export function mountViewer(host: ViewerHost): ViewerController {
             font.path,
             font.faceIndex,
             SPECIMEN_LINES[0],
-            SPECIMEN_SIZE,
+            SPECIMEN_SIZE_PX,
             color,
             axesSnapshot,
             false,
             true,
             clipWidth,
           );
-          const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE);
+          const { img, ready } = createBitmapImg(res.url, res.dpr, SPECIMEN_SIZE_PX);
           await ready;
-          lines.push(img);
+          lines.push({ img, text: SPECIMEN_LINES[0], fallback: true });
         } catch (err: unknown) {
           if (String(err).includes("NO_VECTOR_OUTLINES")) {
             return { lines: [], noOutlines: true };
@@ -677,12 +695,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
     });
 
     const waterfallTask = Promise.all(
-      WATERFALL_SIZES.map((size) =>
-        renderLineBitmap(
+      WATERFALL_SIZES.map((size) => {
+        const sizePx = size * PT_TO_PX;
+        return renderLineBitmap(
           font.path,
           font.faceIndex,
           sampleText,
-          size,
+          sizePx,
           color,
           axesSnapshot,
           false,
@@ -690,7 +709,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
           clipWidth,
         )
           .then(async (res) => {
-            const { img, ready } = createBitmapImg(res.url, res.dpr, size);
+            const { img, ready } = createBitmapImg(res.url, res.dpr, sizePx);
             await ready;
             return { ok: true as const, size, img };
           })
@@ -702,8 +721,8 @@ export function mountViewer(host: ViewerHost): ViewerController {
               noOutlines: textErr.includes("NO_VECTOR_OUTLINES"),
               noGlyphs: textErr.includes("NO_GLYPHS"),
             };
-          }),
-      ),
+          });
+      }),
     );
 
     void Promise.all([specimenTask, waterfallTask]).then(([specimenRes, waterfallRes]) => {
@@ -721,9 +740,11 @@ export function mountViewer(host: ViewerHost): ViewerController {
       } else {
         if (specimenRes.lines.length > 0) {
           const specimenBox = el("section", "viewer-specimen");
-          for (const img of specimenRes.lines) {
+          for (const line of specimenRes.lines) {
             const lineEl = el("div", "viewer-specimen__line");
-            lineEl.appendChild(img);
+            lineEl.dataset.text = line.text;
+            lineEl.dataset.fallback = String(line.fallback);
+            lineEl.appendChild(line.img);
             specimenBox.appendChild(lineEl);
           }
           frag.appendChild(specimenBox);
@@ -824,7 +845,42 @@ export function mountViewer(host: ViewerHost): ViewerController {
     requestAnimationFrame(() => refreshOverlayScrollbar(scroll));
   };
 
-  const renderSidebarDirectory = (scrollToActive = false): void => {
+  const scrollDirRowIntoView = (list: HTMLElement, activeRow: HTMLElement): void => {
+    const listRect = list.getBoundingClientRect();
+    const rowRect = activeRow.getBoundingClientRect();
+    if (listRect.height <= 0) return;
+    if (rowRect.top < listRect.top) {
+      list.scrollTop += rowRect.top - listRect.top;
+    } else if (rowRect.bottom > listRect.bottom) {
+      list.scrollTop += rowRect.bottom - listRect.bottom;
+    }
+  };
+
+  /** 同目录切换字体时原地更新选中项与计数，避免大型目录重复重建全部 DOM 与滚动条。 */
+  const updateDirectorySelection = (scrollToActive = false): boolean => {
+    const list = dom.sidebarContent.querySelector<HTMLElement>(".viewer-dir-list");
+    if (!list || list.dataset.directory !== directory) return false;
+    const countEl = dom.sidebarContent.querySelector<HTMLElement>(".viewer-dir-head__count");
+    if (countEl) {
+      countEl.textContent = `${activeIndex >= 0 ? activeIndex + 1 : 0} / ${entries.length}`;
+    }
+    const items = list.querySelectorAll<HTMLElement>(".viewer-dir-item");
+    if (items.length !== entries.length) return false;
+    let activeRow: HTMLElement | null = null;
+    items.forEach((item, idx) => {
+      const selected = idx === activeIndex;
+      item.classList.toggle("is-selected", selected);
+      if (selected) activeRow = item;
+    });
+    if (scrollToActive && activeRow) {
+      scrollDirRowIntoView(list, activeRow);
+      refreshOverlayScrollbar(list);
+    }
+    return true;
+  };
+
+  const renderSidebarDirectory = (scrollToActive = false, forceRebuild = false): void => {
+    if (!forceRebuild && updateDirectorySelection(scrollToActive)) return;
     const content = dom.sidebarContent;
     for (const sc of content.querySelectorAll<HTMLElement>(".viewer-sidebar__scroll, .viewer-dir-list")) {
       detachOverlayScrollbar(sc);
@@ -857,10 +913,11 @@ export function mountViewer(host: ViewerHost): ViewerController {
         host.showAlert(t("dialog.errorTitle"), errorText(err));
       });
     });
-    head.append(nameEl, countEl, openDirBtn);
+    head.append(openDirBtn, nameEl, countEl);
     content.appendChild(head);
 
     const list = el("div", "viewer-dir-list");
+    list.dataset.directory = directory;
     let activeRow: HTMLElement | null = null;
     entries.forEach((entry, idx) => {
       const classes = ["viewer-dir-item"];
@@ -908,21 +965,17 @@ export function mountViewer(host: ViewerHost): ViewerController {
     attachOverlayScrollbar(list);
     requestAnimationFrame(() => {
       if (scrollToActive && activeRow) {
-        const listRect = list.getBoundingClientRect();
-        const rowRect = activeRow.getBoundingClientRect();
-        if (listRect.height > 0) {
-          if (rowRect.top < listRect.top) {
-            list.scrollTop += rowRect.top - listRect.top;
-          } else if (rowRect.bottom > listRect.bottom) {
-            list.scrollTop += rowRect.bottom - listRect.bottom;
-          }
-        }
+        scrollDirRowIntoView(list, activeRow);
       }
       refreshOverlayScrollbar(list);
     });
   };
 
-  const renderSidebar = (scrollToActive = false): void => {
+  const renderSidebar = (scrollToActive = false, forceRebuild = false): void => {
+    dom.tabDir.hidden = singleMode;
+    if (singleMode && activeTab === "directory") {
+      activeTab = "detail";
+    }
     dom.tabDetail.classList.toggle("is-active", activeTab === "detail");
     dom.tabDetail.setAttribute("aria-selected", String(activeTab === "detail"));
     dom.tabDir.classList.toggle("is-active", activeTab === "directory");
@@ -931,11 +984,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
     if (activeTab === "detail") {
       renderSidebarDetail();
     } else {
-      renderSidebarDirectory(scrollToActive);
+      renderSidebarDirectory(scrollToActive, forceRebuild);
     }
   };
 
   const prefetchDirectoryFontNames = (dirEntries: ViewerDirEntry[]): void => {
+    // 超大型目录（如 C:\Windows\Fonts）跳过启动批量预读，改为悬停条目时按需读取
+    if (dirEntries.length > 80) return;
     const missing = dirEntries
       .map((entry) => entry.path)
       .filter((path) => !fontNameCache.has(path));
@@ -959,6 +1014,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
   };
 
   const applyOpenedResult = (result: ViewerOpenResult): void => {
+    const wasSingle = singleMode;
+    singleMode = result.singleMode;
+    if (singleMode) {
+      activeTab = "detail";
+    } else if (wasSingle) {
+      activeTab = "directory";
+    }
     directory = result.directory;
     directoryName = result.directoryName;
     entries = result.entries;
@@ -973,8 +1035,10 @@ export function mountViewer(host: ViewerHost): ViewerController {
       onCommit: () => {
         syncTitle();
         syncToolbar();
-        renderSidebar(true);
-        prefetchDirectoryFontNames(result.entries);
+        renderSidebar(true, true);
+        if (!singleMode) {
+          prefetchDirectoryFontNames(result.entries);
+        }
       },
     });
   };
@@ -1043,12 +1107,15 @@ export function mountViewer(host: ViewerHost): ViewerController {
     }
   };
 
-  const openPath = async (path: string): Promise<void> => {
+  const openPath = async (
+    path: string,
+    options?: { single?: boolean; faceIndex?: number },
+  ): Promise<void> => {
     const seq = ++loadSeq;
     closeAxesPopover();
     beginLoadingIndicator(false);
     try {
-      const result = await api.openViewerTarget(path);
+      const result = await api.openViewerTarget(path, options);
       if (seq !== loadSeq) return;
       applyOpenedResult(result);
     } catch (err) {
@@ -1101,67 +1168,80 @@ export function mountViewer(host: ViewerHost): ViewerController {
     }
   };
 
+  const themeIconFor = (mode: ThemeMode): IconName => {
+    if (mode === "light") return "sun";
+    if (mode === "dark") return "moon";
+    return "screen";
+  };
+
   const openTopMenu = (): void => {
-    if (topMenu) {
-      closeTopMenu();
+    if (isContextMenuOpen(dom.menuBtn)) {
+      closeContextMenu();
       return;
     }
     closeAxesPopover();
     closePreviewPopover();
-    const menu = el("div", "more-menu viewer-top-menu");
-    menu.setAttribute("role", "menu");
 
-    const items: Array<{ label: string; icon: IconName; run: () => void }> = [
-      { label: t("viewer.openFont"), icon: "document", run: () => void pickAndOpenFont() },
-      { label: t("viewer.openFolder"), icon: "folder", run: () => void pickAndOpenFolder() },
+    const activeMode = host.getThemeMode();
+    const items: MenuItem[] = [
+      {
+        label: t("viewer.openFont"),
+        icon: "document",
+        run: () => void pickAndOpenFont(),
+      },
+      {
+        label: t("viewer.openFolder"),
+        icon: "folder",
+        run: () => void pickAndOpenFolder(),
+      },
+      {
+        label: t("viewer.themeMode"),
+        icon: themeIconFor(activeMode),
+        dividerBefore: true,
+        children: [
+          {
+            label: t("theme.dark"),
+            checked: activeMode === "dark",
+            run: () => host.setThemeMode("dark"),
+          },
+          {
+            label: t("theme.light"),
+            checked: activeMode === "light",
+            run: () => host.setThemeMode("light"),
+          },
+          {
+            label: t("theme.system"),
+            checked: activeMode === "system",
+            run: () => host.setThemeMode("system"),
+          },
+        ],
+      },
+      {
+        label: t("viewer.launchMain"),
+        icon: "fontfox-mark",
+        run: () => {
+          void api.launchMainApp().catch((err) => {
+            const msg = errorText(err);
+            host.showAlert(
+              t("dialog.errorTitle"),
+              msg.includes("MAIN_APP_NOT_FOUND") ? t("viewer.mainAppMissing") : msg,
+            );
+          });
+        },
+      },
     ];
-    for (const item of items) {
-      const btn = el("button", "more-menu__item") as HTMLButtonElement;
-      btn.type = "button";
-      btn.setAttribute("role", "menuitem");
-      btn.append(icon(item.icon, "more-menu__icon"), document.createTextNode(item.label));
-      btn.addEventListener("click", () => {
-        closeTopMenu();
-        item.run();
-      });
-      menu.appendChild(btn);
-    }
 
-    document.body.appendChild(menu);
     const rect = dom.menuBtn.getBoundingClientRect();
-    const width = menu.offsetWidth || 196;
-    const left = Math.max(4, Math.min(window.innerWidth - width - 4, rect.left));
-    menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(rect.bottom + 4)}px`;
-
     dom.menuBtn.classList.add("is-open");
     dom.menuBtn.setAttribute("aria-expanded", "true");
-
-    const onOutside = (event: PointerEvent): void => {
-      const target = event.target as Node | null;
-      if (menu.contains(target) || dom.menuBtn.contains(target)) return;
-      closeTopMenu();
-    };
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeTopMenu();
-      dom.menuBtn.focus();
-    };
-    const onResize = (): void => closeTopMenu();
-    const onBlur = (): void => closeTopMenu();
-    document.addEventListener("pointerdown", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onResize);
-    window.addEventListener("blur", onBlur);
-    topMenuCleanup = () => {
-      document.removeEventListener("pointerdown", onOutside, true);
-      document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("blur", onBlur);
-    };
-    topMenu = menu;
+    openContextMenu(items, rect.right, rect.bottom + 4, {
+      alignRight: true,
+      anchor: dom.menuBtn,
+      onClose: () => {
+        dom.menuBtn.classList.remove("is-open");
+        dom.menuBtn.setAttribute("aria-expanded", "false");
+      },
+    });
   };
 
   const buildAxisSlider = (axis: FontAxis): HTMLElement => {
@@ -1305,7 +1385,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       closeAxesPopover();
       return;
     }
-    closeTopMenu();
+    closeContextMenu();
     closePreviewPopover();
     const font = currentFont;
     const panel = el("div", "axes-popover");
@@ -1378,7 +1458,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       closePreviewPopover();
       return;
     }
-    closeTopMenu();
+    closeContextMenu();
     closeAxesPopover();
 
     const panel = el("div", "viewer-preview-popover");
@@ -1515,13 +1595,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
   });
 
   dom.tabDir.addEventListener("click", () => {
-    if (activeTab === "directory") return;
+    if (singleMode || activeTab === "directory") return;
     activeTab = "directory";
     renderSidebar(true);
   });
 
   dom.installBtn.addEventListener("click", () => {
-    if (!currentFont || !currentFont.installable) return;
+    if (!currentFont || !currentFont.installable || singleMode) return;
     void api.launchInstaller([currentFont.path]).catch((err) => {
       const msg = errorText(err);
       host.showAlert(
@@ -1545,7 +1625,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   });
 
   document.addEventListener("keydown", (event) => {
-    if (host.hasOpenModal() || topMenu || axesPopover || previewPopover) return;
+    if (host.hasOpenModal() || isContextMenuOpen() || axesPopover || previewPopover) return;
     const mod = event.ctrlKey || event.metaKey;
     if (mod && !event.altKey && event.key.toLowerCase() === "o") {
       event.preventDefault();
@@ -1564,7 +1644,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       (activeEl instanceof HTMLElement && activeEl.isContentEditable);
     if (inInput) return;
 
-    if (!mod && !event.altKey && !event.shiftKey) {
+    if (!singleMode && !mod && !event.altKey && !event.shiftKey) {
       if (event.key === "ArrowLeft" && activeIndex > 0) {
         event.preventDefault();
         void selectDirIndex(activeIndex - 1);
@@ -1589,5 +1669,6 @@ export function mountViewer(host: ViewerHost): ViewerController {
     showLoading: showLoadingCanvas,
     refreshPreview: () => renderPreviewContent(false),
     isBusy: () => pickerBusy,
+    hasFont: () => currentFont !== null,
   };
 }

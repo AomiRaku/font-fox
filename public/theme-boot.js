@@ -4,7 +4,9 @@
 // 在首屏样式生效前恢复上次主题，避免深色模式启动时闪白。
 (() => {
   try {
-    const mode = localStorage.getItem("fontfox.themeMode");
+    const key =
+      document.currentScript?.getAttribute("data-storage-key") || "fontfox.themeMode";
+    const mode = localStorage.getItem(key) ?? localStorage.getItem("fontfox.themeMode");
     const dark =
       mode === "dark" ||
       (mode !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);

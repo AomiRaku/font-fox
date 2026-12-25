@@ -80,9 +80,9 @@
   --bg-hover: rgba(0, 0, 0, 0.035);
   --bg-active: rgba(0, 0, 0, 0.06);
   --row-alt: rgba(0, 0, 0, 0.02);
-  --row-hover: rgba(0, 0, 0, 0.08);
+  --row-hover: rgba(0, 0, 0, 0.05);
   --group-bg: #e9e9ea;
-  --row-selected: rgba(0, 0, 0, 0.13);
+  --row-selected: rgba(0, 0, 0, 0.09);
   --family-line: rgba(0, 0, 0, 0.16);
   --group-rule: rgba(0, 0, 0, 0.04);
   --group-chevron: rgba(0, 0, 0, 0.22);
@@ -157,9 +157,9 @@ html[data-theme="dark"] {
   --bg-hover: rgba(255, 255, 255, 0.045);
   --bg-active: rgba(255, 255, 255, 0.08);
   --row-alt: rgba(255, 255, 255, 0.024);
-  --row-hover: rgba(255, 255, 255, 0.12);
+  --row-hover: rgba(255, 255, 255, 0.065);
   --group-bg: #1e2023;
-  --row-selected: rgba(255, 255, 255, 0.16);
+  --row-selected: rgba(255, 255, 255, 0.11);
   --family-line: rgba(255, 255, 255, 0.18);
   --group-rule: rgba(255, 255, 255, 0.04);
   --group-chevron: rgba(255, 255, 255, 0.24);
@@ -687,12 +687,12 @@ html[data-theme-mode="dark"] .icon-sun {
   height: 15px;
 }
 
-.icon-btn--close:hover {
+.icon-btn--close:hover:not(:disabled) {
   background: var(--close);
   color: var(--on-close);
 }
 
-.icon-btn--close:active {
+.icon-btn--close:active:not(:disabled) {
   background: var(--close-active);
   color: var(--on-close);
 }
@@ -830,6 +830,10 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
 /* 不画任何行分隔线：靠 A/B 交替底色区分相邻行 */
 .row--alt {
   background-color: var(--row-alt);
+}
+
+html[data-row-stripes="off"] .row--alt:not(.row--selected) {
+  background-color: transparent;
 }
 
 .row--compact {
@@ -2916,12 +2920,12 @@ html[data-detail="closed"] .pane--detail {
   pointer-events: none;
 }
 
-/* ── 右键菜单 ─────────────────────────────────────────────────────── */
+/* ── 弹出菜单（右键 / 工具栏 / 二级菜单） ─────────────────────────── */
 .ctx {
   position: fixed;
   z-index: 120;
   min-width: 168px;
-  padding: var(--sp-1) 0;
+  padding: var(--sp-1);
   background: var(--bg-raised);
   border: 1px solid var(--popover-line);
   border-radius: var(--menu-radius);
@@ -2930,7 +2934,13 @@ html[data-detail="closed"] .pane--detail {
   user-select: none;
 }
 
+.ctx.is-closing {
+  pointer-events: none;
+  animation: fmenu-out 50ms ease-in both;
+}
+
 .ctx--submenu {
+  min-width: 140px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -2943,9 +2953,15 @@ html[data-detail="closed"] .pane--detail {
 
 /* 右键菜单顶部的说明行（例如「3 个项目」） */
 .ctx__note {
-  padding: 4px var(--sp-4) 6px;
+  padding: 4px var(--sp-3) 6px;
   color: var(--muted);
   font-size: var(--fs-2xs);
+}
+
+.ctx__sep {
+  height: 1px;
+  margin: var(--sp-1) var(--sp-2);
+  background: var(--line);
 }
 
 .ctx__item {
@@ -2953,16 +2969,24 @@ html[data-detail="closed"] .pane--detail {
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
-  text-align: left;
   height: 32px;
-  padding: 0 var(--sp-4);
+  padding: 0 var(--sp-3);
   border: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--ink);
   font: inherit;
   font-size: var(--fs-sm);
   text-align: left;
   cursor: default;
+}
+
+.ctx__item--marked {
+  padding-left: var(--sp-2);
+}
+
+.ctx__item--checked {
+  font-weight: 600;
 }
 
 .ctx__item:hover:not(:disabled),
@@ -3358,7 +3382,7 @@ html[data-detail="closed"] .pane--detail {
   position: fixed;
   z-index: 50;
   min-width: 168px;
-  padding: var(--sp-1) 0;
+  padding: var(--sp-1);
   background: var(--bg-raised);
   border: 1px solid var(--popover-line);
   border-radius: var(--menu-radius);
@@ -3371,8 +3395,9 @@ html[data-detail="closed"] .pane--detail {
   gap: var(--sp-2);
   width: 100%;
   height: 32px;
-  padding: 0 var(--sp-3);
+  padding: 0 var(--sp-2);
   border: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--ink-soft);
   font: inherit;
@@ -3627,15 +3652,62 @@ html[data-theme="dark"] .about__wordmark--dark {
 
 /* ── 设置窗口 ─────────────────────────────────────────────────────── */
 .modal__panel--settings {
-  width: min(520px, calc(100vw - 32px));
+  flex-direction: row;
+  width: min(700px, calc(100vw - 32px));
   height: min(560px, calc(100vh - 32px));
   max-height: none;
+  overflow: hidden;
+}
+
+.settings-sidebar {
+  flex: 0 0 180px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+
+.settings-sidebar__head {
+  flex: 0 0 auto;
+  padding: 20px var(--sp-4) var(--sp-4);
+}
+
+.settings-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 var(--sp-2);
+  overflow-y: auto;
+}
+
+.settings-nav__item {
+  width: 100%;
+}
+
+.settings-sidebar__bottom {
+  flex: 0 0 auto;
+  margin-top: auto;
+  padding: var(--sp-2);
+}
+
+.settings-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .settings-list {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+}
+
+.settings-list[hidden] {
+  display: none;
 }
 
 /* 名称在左、控件在右；描述换行占满整行 */
@@ -3645,6 +3717,35 @@ html[data-theme="dark"] .about__wordmark--dark {
   align-items: center;
   column-gap: var(--sp-4);
   row-gap: var(--sp-1);
+}
+
+.settings-row--stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.settings-row__actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.settings-row__actions .btn {
+  padding: 0 var(--sp-3);
+}
+
+.settings-assoc__hint:not([hidden]) {
+  margin-top: var(--sp-2);
+}
+
+.settings-assoc__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
 }
 
 /* 分割线属于上方条目：每个条目都画底边 */
@@ -3754,7 +3855,7 @@ html[data-theme="dark"] .about__wordmark--dark {
 
 .dropdown__menu {
   max-width: min(360px, calc(100vw - 16px));
-  padding: var(--sp-1) 0;
+  padding: var(--sp-1);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -4499,7 +4600,7 @@ html[data-mica="full"] .viewer-app {
 }
 
 .viewer-titlebar {
-  padding-left: var(--sp-1);
+  padding-left: var(--sp-4);
   border-bottom: 1px solid var(--line);
 }
 
@@ -4558,6 +4659,7 @@ html[data-focused="false"] .viewer-titlebar__title {
 .viewer-toolbar {
   flex: 0 0 auto;
   gap: var(--sp-2);
+  padding: 0 var(--sp-2);
 }
 
 .viewer-toolbar__install {
@@ -4605,11 +4707,6 @@ html[data-focused="false"] .viewer-titlebar__title {
   height: var(--control-h);
 }
 
-.viewer-top-menu {
-  animation: ctx-fade 50ms linear both;
-}
-
-.viewer-top-menu.is-closing,
 .axes-popover.is-closing,
 .viewer-preview-popover.is-closing {
   pointer-events: none;
@@ -4907,6 +5004,10 @@ html[data-detail-ready="true"] .viewer-sidebar {
   gap: var(--sp-1);
 }
 
+.viewer-tabs [hidden] {
+  display: none;
+}
+
 .viewer-sidebar__close {
   margin-left: auto;
   align-self: center;
@@ -4983,7 +5084,7 @@ html[data-detail-ready="true"] .viewer-sidebar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
   padding: var(--sp-2) var(--sp-4);
   border-bottom: 1px solid var(--line);
 }
@@ -5009,6 +5110,7 @@ html[data-detail-ready="true"] .viewer-sidebar {
 .viewer-dir-head__btn {
   width: 24px;
   height: 24px;
+  margin-left: -5px;
   flex: 0 0 auto;
 }
 
@@ -5041,7 +5143,7 @@ html[data-detail-ready="true"] .viewer-sidebar {
   cursor: default;
 }
 
-.viewer-dir-item:hover:not(.is-selected) {
+html[data-row-hover="on"] .viewer-dir-item:hover:not(.is-selected) {
   box-shadow: inset 0 0 0 999px var(--row-hover);
 }
 

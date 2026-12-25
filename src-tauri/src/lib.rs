@@ -9,6 +9,8 @@ pub mod delete;
 pub mod elevation;
 pub mod enumerate;
 pub mod export;
+pub mod file_assoc;
+pub mod file_drop;
 pub mod fontchange;
 pub mod i18n;
 pub mod inactive;
@@ -43,11 +45,16 @@ pub fn run() {
         std::process::exit(code);
     }
 
+    let initial_drop_enabled = settings::load().drop_action != "none";
+    let main_drop_state = file_drop::MainDropState::new(initial_drop_enabled);
+    let main_drop_flag = main_drop_state.flag();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::default())
-        .setup(|app| {
-            tauri::WebviewWindowBuilder::new(
+        .manage(main_drop_state)
+        .setup(move |app| {
+            let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
@@ -59,6 +66,7 @@ pub fn run() {
             .center()
             .background_color(tauri::window::Color(0, 0, 0, 0))
             .transparent(true)
+            .disable_drag_drop_handler()
             .additional_browser_args(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
             )
@@ -66,6 +74,16 @@ pub fn run() {
             .visible(false)
             .shadow(true)
             .build()?;
+
+            if let Ok(hwnd) = window.hwnd() {
+                viewer::record_main_hwnd(hwnd.0 as isize);
+                file_drop::install(hwnd.0, app.handle().clone(), main_drop_flag);
+            }
+            window.on_window_event(|event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    viewer::clear_main_hwnd();
+                }
+            });
 
             // 上次会话中被 GDI 锁定的字体文件，在这里Retry清理。
             std::thread::spawn(delete::retry_pending);
@@ -90,6 +108,11 @@ pub fn run() {
             commands::export_fonts,
             commands::launch_installer,
             commands::launch_viewer,
+            commands::set_main_drop_enabled,
+            commands::viewer_association_status,
+            commands::set_viewer_associations,
+            commands::clear_viewer_associations,
+            commands::open_default_apps_settings,
             mica::mica_supported,
             mica::set_window_mica,
             commands::app_info,
@@ -209,8 +232,8 @@ pub fn run_installer() {
 pub fn run_viewer() {
     preview::use_viewer_cache_limits();
     let args: Vec<String> = std::env::args().collect();
-    let initial_path = viewer::parse_cli_path(&args);
-    let viewer_state = std::sync::Arc::new(viewer::ViewerState::with_initial_path(initial_path));
+    let initial_launch = viewer::parse_cli_launch(&args);
+    let viewer_state = std::sync::Arc::new(viewer::ViewerState::with_initial_launch(initial_launch));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -249,8 +272,9 @@ pub fn run_viewer() {
             commands::open_devtools,
             commands::reveal_path,
             commands::launch_installer,
+            commands::launch_main_app,
             commands::render_preview,
-            commands::take_initial_viewer_path,
+            commands::take_initial_viewer_launch,
             commands::pick_viewer_font,
             commands::pick_viewer_folder,
             commands::open_viewer_target,

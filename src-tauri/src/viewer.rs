@@ -20,29 +20,46 @@ use crate::parse;
 pub const VIEWER_EXE_NAME: &str = "fontfox-viewer.exe";
 /// 找不到独立字体查看器时的统一错误码。
 pub const VIEWER_NOT_FOUND: &str = "VIEWER_NOT_FOUND";
+/// 主程序可执行文件名（与查看器同目录）。
+pub const MAIN_EXE_NAME: &str = "fontfox.exe";
+/// 找不到主程序时的统一错误码。
+pub const MAIN_APP_NOT_FOUND: &str = "MAIN_APP_NOT_FOUND";
 /// 所选目录中没有受支持字体时的统一错误码。
 pub const VIEWER_EMPTY_FOLDER: &str = "VIEWER_EMPTY_FOLDER";
 /// 所选文件格式不受支持时的统一错误码。
 pub const VIEWER_UNSUPPORTED_FILE: &str = "VIEWER_UNSUPPORTED_FILE";
 
-const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2", "fon", "fnt"];
+pub const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2", "fon", "fnt"];
 const INSTALLABLE_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "fon", "fnt"];
+/// 单文件模式标志：仅打开指定字体文件，不扫描同层目录。
+pub const SINGLE_MODE_FLAG: &str = "--single";
+/// 初始打开的 TTC/OTC face 索引标志。
+pub const FACE_INDEX_FLAG: &str = "--face";
 
-/// 进程级查看器初始路径状态。
+/// 查看器命令行初始打开参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerInitialLaunch {
+    pub path: String,
+    pub single: bool,
+    pub face_index: u32,
+}
+
+/// 进程级查看器初始启动状态。
 #[derive(Default)]
 pub struct ViewerState {
-    initial_path: Mutex<Option<String>>,
+    initial_launch: Mutex<Option<ViewerInitialLaunch>>,
 }
 
 impl ViewerState {
-    pub fn with_initial_path(path: Option<String>) -> Self {
+    pub fn with_initial_launch(launch: Option<ViewerInitialLaunch>) -> Self {
         Self {
-            initial_path: Mutex::new(path),
+            initial_launch: Mutex::new(launch),
         }
     }
 
-    pub fn take_initial_path(&self) -> Option<String> {
-        self.initial_path
+    pub fn take_initial_launch(&self) -> Option<ViewerInitialLaunch> {
+        self.initial_launch
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
@@ -101,6 +118,7 @@ pub struct ViewerFontInfo {
     pub face_index: u32,
     pub faces: Vec<ViewerFaceOption>,
     pub installable: bool,
+    pub already_installed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,19 +128,49 @@ pub struct ViewerOpenResult {
     pub directory_name: String,
     pub entries: Vec<ViewerDirEntry>,
     pub active_index: usize,
+    pub single_mode: bool,
     pub font: ViewerFontInfo,
 }
 
-/// 从命令行参数中提取第一个待打开的文件或文件夹路径。
-pub fn parse_cli_path(args: &[String]) -> Option<String> {
-    args.iter()
-        .skip(1)
-        .find(|arg| !arg.starts_with("--") && !arg.trim().is_empty())
-        .cloned()
+/// 从命令行参数中解析初始打开目标（支持 `--single`、`--face <N>`、`--` 选项终止符与位置路径参数）。
+pub fn parse_cli_launch(args: &[String]) -> Option<ViewerInitialLaunch> {
+    let mut single = false;
+    let mut face_index = 0u32;
+    let mut path: Option<String> = None;
+    let mut after_double_dash = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if !after_double_dash {
+            if arg == "--" {
+                after_double_dash = true;
+                continue;
+            }
+            if arg == SINGLE_MODE_FLAG {
+                single = true;
+                continue;
+            }
+            if arg == FACE_INDEX_FLAG {
+                if let Some(val) = iter.next() {
+                    if let Ok(parsed) = val.trim().parse::<u32>() {
+                        face_index = parsed;
+                    }
+                }
+                continue;
+            }
+        }
+        if !arg.trim().is_empty() && path.is_none() {
+            path = Some(arg.clone());
+        }
+    }
+    path.map(|path| ViewerInitialLaunch {
+        path,
+        single,
+        face_index,
+    })
 }
 
-/// 主程序唤起同目录 `fontfox-viewer.exe`，可选携带初始字体或文件夹路径。
-pub fn launch_viewer(path: Option<String>) -> Result<(), String> {
+/// 定位同目录 `fontfox-viewer.exe`；缺失时返回 `VIEWER_NOT_FOUND`。
+pub fn viewer_exe_path() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
         .map_err(|err| format!("Unable to locate main executable: {err}"))?;
     let dir = current
@@ -132,16 +180,104 @@ pub fn launch_viewer(path: Option<String>) -> Result<(), String> {
     if !viewer.is_file() {
         return Err(VIEWER_NOT_FOUND.to_string());
     }
+    Ok(viewer)
+}
+
+/// 主程序唤起同目录 `fontfox-viewer.exe`，可选携带初始字体或文件夹路径、单文件模式与 face 索引。
+pub fn launch_viewer(
+    path: Option<String>,
+    single: bool,
+    face_index: Option<u32>,
+) -> Result<(), String> {
+    let viewer = viewer_exe_path()?;
 
     let mut command = std::process::Command::new(&viewer);
+    if single {
+        command.arg(SINGLE_MODE_FLAG);
+    }
+    if let Some(idx) = face_index {
+        if idx > 0 {
+            command.arg(FACE_INDEX_FLAG).arg(idx.to_string());
+        }
+    }
     if let Some(target) = path {
         if !target.trim().is_empty() {
-            command.arg(target);
+            command.arg("--").arg(target);
         }
     }
     command
         .spawn()
         .map_err(|err| format!("Failed to launch font viewer: {err}"))?;
+    Ok(())
+}
+
+fn main_hwnd_file() -> PathBuf {
+    std::env::temp_dir().join("fontfox-main.hwnd")
+}
+
+/// 记录主程序窗口 HWND，供查看器前置已运行的主程序。
+pub fn record_main_hwnd(hwnd: isize) {
+    let _ = fs::write(main_hwnd_file(), hwnd.to_string());
+}
+
+/// 主程序退出时清理 HWND 记录。
+pub fn clear_main_hwnd() {
+    let _ = fs::remove_file(main_hwnd_file());
+}
+
+fn focus_hwnd(hwnd: *mut std::ffi::c_void) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return false;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+fn focus_existing_main_app() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    if let Ok(text) = fs::read_to_string(main_hwnd_file()) {
+        if let Ok(raw) = text.trim().parse::<isize>() {
+            if focus_hwnd(raw as *mut std::ffi::c_void) {
+                return true;
+            }
+        }
+    }
+    let title: Vec<u16> = "FontFox\0".encode_utf16().collect();
+    let found = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    focus_hwnd(found)
+}
+
+/// 激活已运行的主程序窗口；若主程序未运行则启动同目录 `fontfox.exe`。
+pub fn launch_main_app() -> Result<(), String> {
+    if focus_existing_main_app() {
+        return Ok(());
+    }
+    let current = std::env::current_exe()
+        .map_err(|err| format!("Unable to locate viewer executable: {err}"))?;
+    let dir = current
+        .parent()
+        .ok_or_else(|| "Unable to determine executable directory.".to_string())?;
+    let main_exe = dir.join(MAIN_EXE_NAME);
+    if !main_exe.is_file() {
+        return Err(MAIN_APP_NOT_FOUND.to_string());
+    }
+    std::process::Command::new(&main_exe)
+        .spawn()
+        .map_err(|err| format!("Failed to launch FontFox: {err}"))?;
     Ok(())
 }
 
@@ -280,10 +416,11 @@ pub fn peek_font_name(raw_path: &str) -> Option<String> {
     parse::peek_display_name(Path::new(raw_path))
 }
 
-/// 批量轻量读取桌面字体文件的展示名称（跳过 WOFF / WOFF2 以避免后台解压耗时）。
+/// 批量轻量读取桌面字体文件的展示名称（跳过 WOFF / WOFF2，并限制单批最多 80 项以避免大型目录 I/O 尖峰）。
 pub fn peek_font_names(paths: &[String]) -> Vec<(String, String)> {
+    const MAX_BATCH: usize = 80;
     let mut out = Vec::new();
-    for raw in paths {
+    for raw in paths.iter().take(MAX_BATCH) {
         let path = Path::new(raw);
         let ext = ext_lower(path);
         if ext == "woff" || ext == "woff2" {
@@ -294,6 +431,22 @@ pub fn peek_font_names(paths: &[String]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// 判断字体文件是否已位于 Windows 系统或当前用户字体安装目录中。
+fn is_in_installed_font_dir(path: &Path) -> bool {
+    let file_key = normalize_path_key(path);
+    let dirs = [
+        crate::registry::system_font_dir(),
+        crate::registry::user_font_dir(),
+    ];
+    dirs.into_iter().any(|dir| {
+        let mut dir_key = normalize_path_key(&dir);
+        if !dir_key.ends_with('\\') && !dir_key.ends_with('/') {
+            dir_key.push('\\');
+        }
+        file_key.starts_with(&dir_key)
+    })
 }
 
 /// 解析单个字体文件（及其指定 face）的完整详情。
@@ -328,14 +481,12 @@ pub fn inspect_font(raw_path: &str, face_index: u32) -> Result<ViewerFontInfo, S
 
     let faces = face_names
         .into_iter()
-        .enumerate()
-        .map(|(index, label)| ViewerFaceOption {
-            index: index as u32,
-            label,
-        })
+        .map(|(index, label)| ViewerFaceOption { index, label })
         .collect();
 
-    let installable = is_installable_ext(&ext) && meta.format != "WOFF" && meta.format != "WOFF2";
+    let already_installed = is_in_installed_font_dir(path);
+    let installable =
+        !already_installed && is_installable_ext(&ext) && meta.format != "WOFF" && meta.format != "WOFF2";
 
     Ok(ViewerFontInfo {
         path: path.to_string_lossy().to_string(),
@@ -361,6 +512,7 @@ pub fn inspect_font(raw_path: &str, face_index: u32) -> Result<ViewerFontInfo, S
         face_index: meta.face_index,
         faces,
         installable,
+        already_installed,
     })
 }
 
@@ -372,9 +524,10 @@ fn dir_display_name(dir: &Path) -> String {
 }
 
 /// 打开单个字体文件或文件夹：
+/// - `single == true` 且目标为文件：仅解析该单文件与指定 face，不扫描同层目录；
 /// - 文件夹：扫描本层受支持字体并打开第一个；
 /// - 文件：解析该字体并加载其所在目录本层的全部受支持字体。
-pub fn open_target(raw_path: &str) -> Result<ViewerOpenResult, String> {
+pub fn open_target(raw_path: &str, single: bool, face_index: u32) -> Result<ViewerOpenResult, String> {
     let target = PathBuf::from(raw_path.trim());
     if !target.exists() {
         return Err(format!("Path does not exist: {}", target.display()));
@@ -385,14 +538,27 @@ pub fn open_target(raw_path: &str) -> Result<ViewerOpenResult, String> {
         if entries.is_empty() {
             return Err(VIEWER_EMPTY_FOLDER.to_string());
         }
-        let font = inspect_font(&entries[0].path, 0)?;
-        return Ok(ViewerOpenResult {
-            directory: target.to_string_lossy().to_string(),
-            directory_name: dir_display_name(&target),
-            entries,
-            active_index: 0,
-            font,
-        });
+        let mut first_err = None;
+        for (idx, entry) in entries.iter().enumerate() {
+            match inspect_font(&entry.path, 0) {
+                Ok(font) => {
+                    return Ok(ViewerOpenResult {
+                        directory: target.to_string_lossy().to_string(),
+                        directory_name: dir_display_name(&target),
+                        entries,
+                        active_index: idx,
+                        single_mode: false,
+                        font,
+                    });
+                }
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        return Err(first_err.unwrap_or_else(|| VIEWER_EMPTY_FOLDER.to_string()));
     }
 
     if !target.is_file() {
@@ -400,13 +566,24 @@ pub fn open_target(raw_path: &str) -> Result<ViewerOpenResult, String> {
     }
 
     let ext = ext_lower(&target);
-    let font = inspect_font(&target.to_string_lossy(), 0).map_err(|err| {
+    let font = inspect_font(&target.to_string_lossy(), face_index).map_err(|err| {
         if !is_supported_ext(&ext) {
             VIEWER_UNSUPPORTED_FILE.to_string()
         } else {
             err
         }
     })?;
+
+    if single {
+        return Ok(ViewerOpenResult {
+            directory: String::new(),
+            directory_name: String::new(),
+            entries: Vec::new(),
+            active_index: 0,
+            single_mode: true,
+            font,
+        });
+    }
 
     let dir = target
         .parent()
@@ -441,6 +618,7 @@ pub fn open_target(raw_path: &str) -> Result<ViewerOpenResult, String> {
         directory_name: dir_display_name(&dir),
         entries,
         active_index,
+        single_mode: false,
         font,
     })
 }
@@ -454,5 +632,73 @@ mod tests {
         let mut names = vec!["font10.ttf", "font2.ttf", "Font1.ttf", "font20.otf"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, vec!["Font1.ttf", "font2.ttf", "font10.ttf", "font20.otf"]);
+    }
+
+    #[test]
+    fn parses_cli_single_and_face_flags() {
+        let args = vec![
+            "fontfox-viewer.exe".to_string(),
+            "--single".to_string(),
+            "--face".to_string(),
+            "2".to_string(),
+            r"C:\Windows\Fonts\msyh.ttc".to_string(),
+        ];
+        assert_eq!(
+            parse_cli_launch(&args),
+            Some(ViewerInitialLaunch {
+                path: r"C:\Windows\Fonts\msyh.ttc".to_string(),
+                single: true,
+                face_index: 2,
+            })
+        );
+
+        let dashed = vec![
+            "fontfox-viewer.exe".to_string(),
+            "--single".to_string(),
+            "--".to_string(),
+            "--weird-font.ttf".to_string(),
+        ];
+        assert_eq!(
+            parse_cli_launch(&dashed),
+            Some(ViewerInitialLaunch {
+                path: "--weird-font.ttf".to_string(),
+                single: true,
+                face_index: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn detects_installed_system_font_dir() {
+        let sys_font = crate::registry::system_font_dir().join("arial.ttf");
+        assert!(is_in_installed_font_dir(&sys_font));
+        let external = std::env::temp_dir().join("fontfox-external-test.ttf");
+        assert!(!is_in_installed_font_dir(&external));
+    }
+
+    #[test]
+    fn open_folder_skips_corrupted_first_font() {
+        let sys_arial = crate::registry::system_font_dir().join("arial.ttf");
+        if !sys_arial.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "fontfox-viewer-corrupt-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::write(dir.join("000_broken.ttf"), b"").expect("write empty broken font");
+        fs::copy(&sys_arial, dir.join("001_valid.ttf")).expect("copy valid font");
+
+        let opened = open_target(&dir.to_string_lossy(), false, 0)
+            .expect("folder should skip broken first file and open valid second file");
+        assert_eq!(opened.entries.len(), 2);
+        assert_eq!(opened.active_index, 1);
+        assert_eq!(opened.font.file_name, "001_valid.ttf");
+        assert!(opened.font.installable);
+        assert!(!opened.font.already_installed);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -490,7 +490,7 @@ pub fn save_settings(settings: Settings) -> Result<(), String> {
     settings_store::save(&settings)
 }
 
-/// 仅更新 `config.ini` 中的主题模式，供独立模块与主程序双向同步深浅模式。
+/// 更新字体查看器的主题模式：跟随主程序时同步更新 `Theme`，否则仅写入 `ViewerTheme`。
 #[tauri::command]
 pub fn set_theme(theme: String) -> Result<(), String> {
     let normalized = match theme.as_str() {
@@ -498,7 +498,10 @@ pub fn set_theme(theme: String) -> Result<(), String> {
         _ => return Err(format!("Unsupported theme mode: {theme}")),
     };
     let mut current = settings_store::load();
-    current.theme = normalized;
+    if current.viewer_follow_theme {
+        current.theme = normalized.clone();
+    }
+    current.viewer_theme = normalized;
     settings_store::save(&current)
 }
 
@@ -530,14 +533,54 @@ pub fn launch_installer(
 }
 
 #[tauri::command]
-pub fn launch_viewer(path: Option<String>) -> Result<(), String> {
-    crate::viewer::launch_viewer(path)
+pub fn launch_viewer(
+    path: Option<String>,
+    single: Option<bool>,
+    face_index: Option<u32>,
+) -> Result<(), String> {
+    crate::viewer::launch_viewer(path, single.unwrap_or(false), face_index)
 }
 
 #[tauri::command]
-pub fn take_initial_viewer_path(app: tauri::AppHandle) -> Option<String> {
+pub fn set_main_drop_enabled(app: tauri::AppHandle, enabled: bool) {
+    let state = app.state::<crate::file_drop::MainDropState>();
+    state.set_enabled(enabled);
+    state.ensure_hooked(&app);
+}
+
+#[tauri::command]
+pub fn viewer_association_status() -> crate::file_assoc::FileAssociationStatus {
+    crate::file_assoc::status()
+}
+
+#[tauri::command]
+pub fn set_viewer_associations(
+    app_name: String,
+) -> Result<crate::file_assoc::FileAssociationStatus, String> {
+    crate::file_assoc::set_viewer_associations(&app_name)
+}
+
+#[tauri::command]
+pub fn clear_viewer_associations() -> Result<crate::file_assoc::FileAssociationStatus, String> {
+    crate::file_assoc::clear_viewer_associations()
+}
+
+#[tauri::command]
+pub fn open_default_apps_settings() -> Result<(), String> {
+    crate::file_assoc::open_default_apps_settings()
+}
+
+#[tauri::command]
+pub fn launch_main_app() -> Result<(), String> {
+    crate::viewer::launch_main_app()
+}
+
+#[tauri::command]
+pub fn take_initial_viewer_launch(
+    app: tauri::AppHandle,
+) -> Option<crate::viewer::ViewerInitialLaunch> {
     let state = app.state::<std::sync::Arc<crate::viewer::ViewerState>>();
-    state.take_initial_path()
+    state.take_initial_launch()
 }
 
 #[tauri::command]
@@ -559,10 +602,18 @@ pub async fn pick_viewer_folder(
 }
 
 #[tauri::command]
-pub async fn open_viewer_target(path: String) -> Result<crate::viewer::ViewerOpenResult, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::viewer::open_target(&path))
-        .await
-        .map_err(|e| format!("Failed to open font target: {e}"))?
+pub async fn open_viewer_target(
+    path: String,
+    single: Option<bool>,
+    face_index: Option<u32>,
+) -> Result<crate::viewer::ViewerOpenResult, String> {
+    let single = single.unwrap_or(false);
+    let face_index = face_index.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::viewer::open_target(&path, single, face_index)
+    })
+    .await
+    .map_err(|e| format!("Failed to open font target: {e}"))?
 }
 
 #[tauri::command]
@@ -683,17 +734,9 @@ pub async fn end_install_session(
     .map_err(|e| format!("Failed to finish install session: {e}"))
 }
 
-/// 对外版本号：内部 semver 为 `major.minor.0`，界面显示为 `major.minor`（minor 补足两位）。
+/// 对外版本号：复用 `update::display_version`，去掉末尾 `.0` 段落。
 fn display_version(version: &str) -> String {
-    let mut parts = version.split('.');
-    let major = parts.next().unwrap_or("0");
-    let minor = parts.next().unwrap_or("0");
-    let patch = parts.next().unwrap_or("0");
-    if patch == "0" {
-        format!("{major}.{minor}")
-    } else {
-        version.to_string()
-    }
+    crate::update::display_version(version)
 }
 /// 诊断接口：版本、提权状态、待清理文件与受保护字体统计。
 #[tauri::command]
@@ -1280,8 +1323,8 @@ mod tests {
     use super::display_version;
 
     #[test]
-    fn formats_two_part_release_version() {
-        assert_eq!(display_version("1000.0.0"), "1000.0");
+    fn formats_display_release_version() {
+        assert_eq!(display_version("1200.0.0"), "1200");
         assert_eq!(display_version("2200.13.0"), "2200.13");
         assert_eq!(display_version("1000.1.2"), "1000.1.2");
     }

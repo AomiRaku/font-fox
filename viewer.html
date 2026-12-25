@@ -8,7 +8,7 @@
       content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; script-src 'self'"
     />
     <title>FontFox 字体查看器</title>
-    <script src="/theme-boot.js"></script>
+    <script src="/theme-boot.js" data-storage-key="fontfox.viewerThemeMode"></script>
     <style>
       #splash {
         position: fixed;
@@ -33,19 +33,6 @@
     <div id="splash" aria-hidden="true"></div>
     <div id="viewer-app" class="viewer-app is-empty">
       <header class="titlebar viewer-titlebar" data-tauri-drag-region>
-        <button
-          id="viewer-menu"
-          class="icon-btn viewer-titlebar__menu"
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded="false"
-          data-i18n-title="viewer.menu"
-          data-i18n-aria="viewer.menu"
-          title="菜单"
-          aria-label="菜单"
-        >
-          <span class="icon-slot" data-icon="app-menu"></span>
-        </button>
         <span
           id="viewer-title"
           class="viewer-titlebar__title"
@@ -56,21 +43,19 @@
         <div class="titlebar__spacer" data-tauri-drag-region></div>
         <div class="window-actions">
           <button
-            id="theme"
-            class="icon-btn"
+            id="viewer-menu"
+            class="icon-btn viewer-titlebar__menu"
             type="button"
-            data-i18n-title="window.toggleTheme"
-            data-i18n-aria="window.toggleTheme"
-            title="切换深浅色"
-            aria-label="切换深浅色"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            data-i18n-title="viewer.menu"
+            data-i18n-aria="viewer.menu"
+            title="菜单"
+            aria-label="菜单"
           >
-            <span class="icon-slot icon-sun" data-icon="sun"></span>
-            <span class="icon-slot icon-moon" data-icon="moon"></span>
-            <span class="icon-slot icon-auto" data-icon="screen"></span>
+            <span class="icon-slot" data-icon="app-menu"></span>
           </button>
-
           <span class="window-actions__sep" aria-hidden="true"></span>
-
           <button
             id="win-min"
             class="icon-btn icon-btn--window"

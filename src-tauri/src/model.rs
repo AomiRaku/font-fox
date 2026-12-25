@@ -196,6 +196,12 @@ pub struct Settings {
     /// 预览文字：只存在于本次会话，不持久化（启动时为空）。
     pub preview_text: String,
     pub theme: String,
+    /// 字体查看器主题是否跟随主程序。
+    #[serde(default = "default_true")]
+    pub viewer_follow_theme: bool,
+    /// 字体查看器独立主题模式（关闭跟随时生效）。
+    #[serde(default = "default_theme")]
+    pub viewer_theme: String,
     /// 界面语言：`system` 表示跟随系统，其余为语言文件名（如 `zh-cn`）。
     pub language: String,
     /// 启动与打开关于页时是否自动检查更新。
@@ -213,12 +219,21 @@ pub struct Settings {
     /// 选中 / 取消选择时是否自动展开 / 收起详情面板。
     #[serde(default)]
     pub auto_detail: bool,
+    /// 双击列表字体时是否直接用字体查看器打开（开启时禁用自动显示详情面板）。
+    #[serde(default)]
+    pub dbl_click_open_viewer: bool,
+    /// 主窗口拖放文件执行的操作：`none`、`install` 或 `view`。
+    #[serde(default = "default_drop_action")]
+    pub drop_action: String,
     /// 是否持久启用开发者工具快捷键。
     #[serde(default)]
     pub dev_tools: bool,
     /// 字体列表行是否显示悬停底色。
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub row_hover: bool,
+    /// 字体列表行是否显示深浅交错底色。
+    #[serde(default)]
+    pub row_stripes: bool,
     /// Mica 模式：off / sidebar / full。
     #[serde(default = "default_mica_mode")]
     pub mica_mode: String,
@@ -242,6 +257,14 @@ fn default_update_source() -> String {
     "github".to_string()
 }
 
+fn default_drop_action() -> String {
+    "install".to_string()
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -251,7 +274,9 @@ impl Default for Settings {
         Self {
             view_mode: "preview".to_string(),
             preview_text: String::new(),
-            theme: "system".to_string(),
+            theme: default_theme(),
+            viewer_follow_theme: true,
+            viewer_theme: default_theme(),
             disable_mode: default_disable_mode(),
             disable_mode_next: String::new(),
             language: "system".to_string(),
@@ -260,8 +285,11 @@ impl Default for Settings {
             ignored_update_version: String::new(),
             detail_open: true,
             auto_detail: false,
+            dbl_click_open_viewer: false,
+            drop_action: default_drop_action(),
             dev_tools: false,
-            row_hover: false,
+            row_hover: true,
+            row_stripes: false,
             mica_mode: default_mica_mode(),
         }
     }

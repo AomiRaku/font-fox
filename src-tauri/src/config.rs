@@ -81,6 +81,14 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "Theme") {
         settings.theme = v.to_string();
     }
+    if let Some(v) = entry(&entries, "ViewerFollowTheme") {
+        settings.viewer_follow_theme = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = entry(&entries, "ViewerTheme") {
+        settings.viewer_theme = v.to_string();
+    } else {
+        settings.viewer_theme = settings.theme.clone();
+    }
     if let Some(v) = entry(&entries, "Language") {
         settings.language = v.to_string();
     }
@@ -101,11 +109,20 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "AutoDetail") {
         settings.auto_detail = v.eq_ignore_ascii_case("true");
     }
+    if let Some(v) = entry(&entries, "DblClickOpenViewer") {
+        settings.dbl_click_open_viewer = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = entry(&entries, "DropAction") {
+        settings.drop_action = v.to_string();
+    }
     if let Some(v) = entry(&entries, "DevTools") {
         settings.dev_tools = v.eq_ignore_ascii_case("true");
     }
     if let Some(v) = entry(&entries, "RowHover") {
         settings.row_hover = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = entry(&entries, "RowStripes") {
+        settings.row_stripes = v.eq_ignore_ascii_case("true");
     }
     if let Some(v) = entry(&entries, "MicaMode") {
         settings.mica_mode = v.to_string();
@@ -141,11 +158,16 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          [general]\r\n\
          ViewMode={}\r\n\
          Theme={}\r\n\
+         ViewerFollowTheme={}\r\n\
+         ViewerTheme={}\r\n\
          Language={}\r\n\
          DetailOpen={}\r\n\
          AutoDetail={}\r\n\
+         DblClickOpenViewer={}\r\n\
+         DropAction={}\r\n\
          DevTools={}\r\n\
          RowHover={}\r\n\
+         RowStripes={}\r\n\
          MicaMode={}\r\n\
          DisableMode={}\r\n\
          DisableModeNext={}\r\n\
@@ -154,11 +176,16 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          IgnoredUpdateVersion={}\r\n",
         one_line(&settings.view_mode),
         one_line(&settings.theme),
+        settings.viewer_follow_theme,
+        one_line(&settings.viewer_theme),
         one_line(&settings.language),
         settings.detail_open,
         settings.auto_detail,
+        settings.dbl_click_open_viewer,
+        one_line(&settings.drop_action),
         settings.dev_tools,
         settings.row_hover,
+        settings.row_stripes,
         one_line(&settings.mica_mode),
         one_line(&settings.disable_mode),
         one_line(&settings.disable_mode_next),

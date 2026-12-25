@@ -48,6 +48,7 @@ import {
   type Settings,
   type ThemeMode,
   type DisableMode,
+  type DropAction,
   type UpdateInfo,
   type UpdateProgress,
   type UpdateSource,
@@ -351,6 +352,9 @@ function applyTheme(): void {
   document.documentElement.dataset.themeMode = state.settings.theme;
   try {
     localStorage.setItem("fontfox.themeMode", state.settings.theme);
+    if (state.settings.viewerFollowTheme) {
+      localStorage.setItem("fontfox.viewerThemeMode", state.settings.theme);
+    }
   } catch {
     /* localStorage 不可用时只影响启动遮罩，不影响主题 */
   }
@@ -371,6 +375,11 @@ function themeLabel(mode: ThemeMode): string {
 /** 应用字体列表行悬停设置。 */
 function applyRowHover(): void {
   dom.rows.classList.toggle("rows--hover", state.settings.rowHover);
+}
+
+/** 应用字体列表交错行底色设置。 */
+function applyRowStripes(): void {
+  document.documentElement.dataset.rowStripes = state.settings.rowStripes ? "on" : "off";
 }
 
 function syncThemeButton(): void {
@@ -992,7 +1001,9 @@ function makeRowContext(): RowContext {
   return {
     settings: state.settings,
     pool,
-    selectedIds: state.selectedIds,
+    get selectedIds() {
+      return state.selectedIds;
+    },
     favoriteIds: new Set(state.library.favorites),
     isTogglePending: (id) => pendingToggleIds.has(id),
     effectiveHidden,
@@ -1146,7 +1157,7 @@ function toggleFamily(scopeKey: string, family: string): void {
   rebuild();
 }
 
-/** 双击字族标题行：详情收起时先打开详情，已展开时才切换字族展开状态。 */
+/** 双击字族标题行：开启直接打开时直接切换字族展开状态；否则详情收起时先打开详情，已展开时再切换。 */
 function activateFamily(
   scopeKey: string,
   displayName: string,
@@ -1154,7 +1165,7 @@ function activateFamily(
   members: FontEntry[],
   rowKey: string,
 ): void {
-  if (!state.settings.detailOpen) {
+  if (!state.settings.dblClickOpenViewer && !state.settings.detailOpen) {
     selectFamily(displayName, undefined, members, rowKey);
     if (hasBatchSelection()) autoDetailSuppressed = false;
     applyDetailOpen(true);
@@ -1706,7 +1717,6 @@ function toggleMoreMenu(): void {
     },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
-    { label: t("more.about"), icon: "about", run: () => void openAbout() },
   ];
 
   for (const item of items) {
@@ -2350,6 +2360,7 @@ document.addEventListener("keydown", (event) => {
 function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
   hideFileDropOverlay();
   modalStack.push({ overlay, onEscape });
+  syncMainDropEnabled();
   document.body.appendChild(overlay);
   // 先让初始状态真正参与一次布局，否则同一帧里加类不会触发过渡
   void overlay.offsetWidth;
@@ -2360,6 +2371,7 @@ function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
 function dismissModal(overlay: HTMLElement): void {
   const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
   if (idx >= 0) modalStack.splice(idx, 1);
+  syncMainDropEnabled();
   detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
   for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
     detachOverlayScrollbar(listEl);
@@ -3014,15 +3026,47 @@ async function resolveLanguageId(
 }
 /* ───────────────────────────── 设置 ───────────────────────────── */
 
-/** 设置窗口：界面语言 + 折叠的高级选项。 */
-function openSettings(): void {
+type SettingsTab = "appearance" | "behavior" | "fileAssociation" | "viewer" | "other";
+
+/** 设置窗口：左侧分类侧栏 + 右侧内容区。 */
+function openSettings(initialTab: SettingsTab = "appearance"): void {
   const shell = buildModal({ title: t("settings.title"), closable: false });
-  const { overlay, body, footer, panel } = shell;
+  const { overlay, head, body, footer, panel } = shell;
   panel.classList.add("modal__panel--settings");
 
   const dismiss = (): void => dismissModal(overlay);
 
-  const list = el("div", "settings-list");
+  const tabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
+    { id: "appearance", label: t("settings.tabAppearance"), icon: "palette" },
+    { id: "behavior", label: t("settings.tabBehavior"), icon: "mouse-click" },
+    { id: "fileAssociation", label: t("settings.tabFileAssociation"), icon: "document-link" },
+    { id: "viewer", label: t("settings.tabViewer"), icon: "document-info" },
+    { id: "other", label: t("settings.tabOther"), icon: "cogwheel" },
+  ];
+
+  // 左侧分类栏 + 右侧主列（复用原 head / body / footer）
+  const sidebar = el("aside", "settings-sidebar");
+  const sidebarHead = el("div", "settings-sidebar__head");
+  sidebarHead.appendChild(el("span", "modal__title", t("settings.title")));
+  const nav = el("nav", "settings-nav");
+  nav.setAttribute("role", "tablist");
+  nav.setAttribute("aria-orientation", "vertical");
+
+  const sidebarBottom = el("div", "settings-sidebar__bottom");
+  const aboutBtn = el("button", "sidebar__item settings-nav__item") as HTMLButtonElement;
+  aboutBtn.type = "button";
+  aboutBtn.append(icon("about"), el("span", "sidebar__name", t("settings.tabAbout")));
+  aboutBtn.addEventListener("click", () => {
+    void openAbout();
+  });
+  sidebarBottom.appendChild(aboutBtn);
+  sidebar.append(sidebarHead, nav, sidebarBottom);
+
+  const mainCol = el("div", "settings-main");
+  const headTitle = head.querySelector<HTMLElement>(".modal__title");
+  mainCol.append(head, body, footer);
+  panel.replaceChildren(sidebar, mainCol);
+
   const row = (labelText: string, control: HTMLElement, desc?: string): HTMLElement => {
     const item = el("div", "settings-row");
     item.appendChild(el("div", "settings-row__label", labelText));
@@ -3052,6 +3096,8 @@ function openSettings(): void {
     return row(label, control, desc);
   };
 
+  // ── 界面 ──
+  const appearancePane = el("div", "settings-list");
   const languageSelect = createDropdown(
     [{ value: SYSTEM_LANGUAGE, label: t("settings.systemLanguage") }],
     state.settings.language,
@@ -3064,7 +3110,7 @@ function openSettings(): void {
   languageRow.querySelector(".settings-row__label")?.append(
     icon("earth-filled", "settings-row__icon"),
   );
-  list.appendChild(languageRow);
+  appearancePane.appendChild(languageRow);
 
   const themeSelect = createDropdown(
     THEME_ORDER.map((mode) => ({ value: mode, label: themeLabel(mode) })),
@@ -3078,7 +3124,7 @@ function openSettings(): void {
     },
   );
   themeSelect.el.classList.add("settings-row__control", "dropdown--sm");
-  list.appendChild(row(t("settings.theme"), themeSelect.el));
+  appearancePane.appendChild(row(t("settings.theme"), themeSelect.el));
 
   const micaSelect = createDropdown(
     [
@@ -3101,7 +3147,7 @@ function openSettings(): void {
     micaSelect.el,
     t("settings.sidebarMicaHint"),
   );
-  list.appendChild(micaRow);
+  appearancePane.appendChild(micaRow);
   void api
     .micaSupported()
     .then((supported) => {
@@ -3115,7 +3161,7 @@ function openSettings(): void {
     })
     .catch(() => undefined);
 
-  list.appendChild(
+  appearancePane.appendChild(
     switchRow(
       t("settings.rowHover"),
       state.settings.rowHover,
@@ -3128,22 +3174,226 @@ function openSettings(): void {
     ),
   );
 
-  list.appendChild(
+  appearancePane.appendChild(
     switchRow(
-      t("settings.autoDetail"),
-      state.settings.autoDetail,
+      t("settings.rowStripes"),
+      state.settings.rowStripes,
       (value) => {
-        state.settings.autoDetail = value;
-        autoDetailSuppressed = false;
+        state.settings.rowStripes = value;
+        applyRowStripes();
         scheduleSave();
-        if (value) syncAutoDetail();
       },
-      t("settings.autoDetailHint"),
+      t("settings.rowStripesHint"),
     ),
   );
 
+  // ── 操作 ──
+  const behaviorPane = el("div", "settings-list");
+  const autoDetailRow = switchRow(
+    t("settings.autoDetail"),
+    state.settings.autoDetail,
+    (value) => {
+      state.settings.autoDetail = value;
+      autoDetailSuppressed = false;
+      scheduleSave();
+      if (value) syncAutoDetail();
+    },
+    t("settings.autoDetailHint"),
+  );
+  const autoDetailSwitch = autoDetailRow.querySelector<HTMLButtonElement>(".switch");
+  const syncAutoDetailControl = (): void => {
+    const locked = state.settings.dblClickOpenViewer;
+    autoDetailRow.classList.toggle("is-disabled", locked);
+    if (autoDetailSwitch) {
+      autoDetailSwitch.disabled = locked;
+      autoDetailSwitch.setAttribute(
+        "aria-checked",
+        String(locked ? false : state.settings.autoDetail),
+      );
+    }
+  };
+  syncAutoDetailControl();
+  behaviorPane.appendChild(autoDetailRow);
 
-  list.appendChild(
+  behaviorPane.appendChild(
+    switchRow(
+      t("settings.dblClickOpenViewer"),
+      state.settings.dblClickOpenViewer,
+      (value) => {
+        state.settings.dblClickOpenViewer = value;
+        syncAutoDetailControl();
+        if (!value && state.settings.autoDetail) {
+          autoDetailSuppressed = false;
+          syncAutoDetail();
+        }
+        scheduleSave();
+      },
+      t("settings.dblClickOpenViewerHint"),
+    ),
+  );
+
+  const dropActionSelect = createDropdown(
+    [
+      { value: "none", label: t("settings.dropActionNone") },
+      { value: "install", label: t("settings.dropActionInstall") },
+      { value: "view", label: t("settings.dropActionView") },
+    ],
+    state.settings.dropAction,
+    (value) => {
+      state.settings.dropAction = value as DropAction;
+      syncMainDropEnabled();
+      scheduleSave();
+    },
+  );
+  dropActionSelect.el.classList.add("settings-row__control", "dropdown--sm");
+  behaviorPane.appendChild(
+    row(
+      t("settings.dropAction"),
+      dropActionSelect.el,
+      t("settings.dropActionHint"),
+    ),
+  );
+
+  // ── 文件关联 ──
+  const fileAssociationPane = el("div", "settings-list");
+  const assocRow = el("div", "settings-row settings-row--stacked");
+  assocRow.appendChild(el("div", "settings-row__label", t("settings.assocViewerTitle")));
+  const defaultFormats = ".ttf .otf .ttc .otc .woff .woff2 .fon .fnt";
+  const assocDesc = el(
+    "p",
+    "settings-row__desc",
+    t("settings.assocViewerDesc", { formats: defaultFormats }),
+  );
+  const assocActions = el("div", "settings-row__actions");
+  const assocSetBtn = el(
+    "button",
+    "btn btn--primary btn--sm",
+    t("settings.assocSetDefault"),
+  ) as HTMLButtonElement;
+  assocSetBtn.type = "button";
+  const assocClearBtn = el(
+    "button",
+    "btn btn--soft btn--sm",
+    t("settings.assocClear"),
+  ) as HTMLButtonElement;
+  assocClearBtn.type = "button";
+  assocActions.append(assocSetBtn, assocClearBtn);
+
+  const assocOverriddenHint = el("p", "settings-hint settings-assoc__hint");
+  const assocOverriddenText = el("span", "");
+  const assocOpenSystemBtn = el(
+    "button",
+    "link settings-assoc__link",
+    t("settings.assocOpenSystem"),
+  ) as HTMLButtonElement;
+  assocOpenSystemBtn.type = "button";
+  assocOpenSystemBtn.addEventListener("click", () => {
+    void api.openDefaultAppsSettings().catch((err) => {
+      showErrorDialog(errorText(err));
+    });
+  });
+  assocOverriddenHint.append(assocOverriddenText, document.createTextNode(" "), assocOpenSystemBtn);
+  assocOverriddenHint.hidden = true;
+  assocRow.append(assocDesc, assocActions, assocOverriddenHint);
+  fileAssociationPane.appendChild(assocRow);
+
+  let assocBusy = false;
+  const setAssocBusy = (busy: boolean): void => {
+    assocBusy = busy;
+    assocSetBtn.disabled = busy;
+    assocClearBtn.disabled = busy;
+  };
+  const applyAssocStatus = (
+    status: {
+      associated: boolean;
+      hasAny: boolean;
+      overriddenExts: string[];
+      extensions: string[];
+    },
+  ): void => {
+    if (status.extensions.length > 0) {
+      assocDesc.textContent = t("settings.assocViewerDesc", {
+        formats: status.extensions.join(" "),
+      });
+    }
+    if (status.overriddenExts.length > 0) {
+      assocOverriddenText.textContent = t("settings.assocOverriddenHint", {
+        formats: status.overriddenExts.join(" "),
+      });
+      assocOverriddenHint.hidden = false;
+    } else {
+      assocOverriddenHint.hidden = true;
+    }
+  };
+
+  void api
+    .viewerAssociationStatus()
+    .then(applyAssocStatus)
+    .catch(() => undefined);
+
+  assocSetBtn.addEventListener("click", () => {
+    if (assocBusy) return;
+    setAssocBusy(true);
+    void api
+      .setViewerAssociations(t("viewer.title"))
+      .then((status) => {
+        setAssocBusy(false);
+        applyAssocStatus(status);
+        toast(t("settings.assocDone"));
+        if (status.overriddenExts.length > 0) {
+          void api.openDefaultAppsSettings().catch(() => undefined);
+        }
+      })
+      .catch((err) => {
+        setAssocBusy(false);
+        const msg = errorText(err);
+        showErrorDialog(
+          msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
+        );
+      });
+  });
+
+  assocClearBtn.addEventListener("click", () => {
+    if (assocBusy) return;
+    setAssocBusy(true);
+    void api
+      .clearViewerAssociations()
+      .then((status) => {
+        setAssocBusy(false);
+        applyAssocStatus(status);
+        toast(t("settings.assocCleared"));
+      })
+      .catch((err) => {
+        setAssocBusy(false);
+        showErrorDialog(errorText(err));
+      });
+  });
+
+  // ── 字体查看器 ──
+  const viewerPane = el("div", "settings-list");
+  viewerPane.appendChild(
+    switchRow(
+      t("settings.viewerFollowTheme"),
+      state.settings.viewerFollowTheme,
+      (value) => {
+        state.settings.viewerFollowTheme = value;
+        try {
+          localStorage.setItem(
+            "fontfox.viewerThemeMode",
+            value ? state.settings.theme : state.settings.viewerTheme,
+          );
+        } catch {
+          /* localStorage 不可用时不影响设置保存 */
+        }
+        scheduleSave();
+      },
+      t("settings.viewerFollowThemeHint"),
+    ),
+  );
+
+  // ── 其他设置 ──
+  const otherPane = el("div", "settings-list");
+  otherPane.appendChild(
     switchRow(
       t("settings.autoCheckUpdates"),
       state.settings.autoCheckUpdates,
@@ -3198,7 +3448,8 @@ function openSettings(): void {
       },
     });
   });
-  list.appendChild(row(t("settings.checkUpdate"), checkControl));
+  otherPane.appendChild(row(t("settings.checkUpdate"), checkControl));
+
   void api
     .listLanguages()
     .then((languages) => {
@@ -3214,6 +3465,8 @@ function openSettings(): void {
       languageSelect.setValue(current);
     })
     .catch(() => undefined);
+
+  let activeTab: SettingsTab = initialTab;
 
   async function changeLanguage(id: string): Promise<void> {
     if (id === state.settings.language) return;
@@ -3233,9 +3486,9 @@ function openSettings(): void {
       updateFilterButton();
       syncGroupButton();
       renderAll();
-      // 用新语言重建设置窗口本身
+      // 用新语言重建设置窗口并保持当前分类
       dismiss();
-      openSettings();
+      openSettings(activeTab);
     } catch (err) {
       showErrorDialog(errorText(err));
       languageSelect.setValue(state.settings.language);
@@ -3337,9 +3590,47 @@ function openSettings(): void {
     const open = !advanced.classList.contains("is-open");
     advanced.classList.toggle("is-open", open);
     advancedToggle.setAttribute("aria-expanded", String(open));
+    window.setTimeout(() => refreshOverlayScrollbar(body), 190);
   });
-  list.appendChild(advanced);
-  body.appendChild(list);
+  otherPane.appendChild(advanced);
+
+  const panes: Record<SettingsTab, HTMLElement> = {
+    appearance: appearancePane,
+    behavior: behaviorPane,
+    fileAssociation: fileAssociationPane,
+    viewer: viewerPane,
+    other: otherPane,
+  };
+  body.append(appearancePane, behaviorPane, fileAssociationPane, viewerPane, otherPane);
+
+  const tabButtons = new Map<SettingsTab, HTMLButtonElement>();
+  const selectTab = (tabId: SettingsTab): void => {
+    activeTab = tabId;
+    const activeDef = tabs.find((item) => item.id === tabId);
+    if (headTitle && activeDef) headTitle.textContent = activeDef.label;
+    for (const [id, button] of tabButtons) {
+      const selected = id === tabId;
+      button.classList.toggle("is-active", selected);
+      button.setAttribute("aria-selected", String(selected));
+    }
+    for (const [id, pane] of Object.entries(panes) as Array<[SettingsTab, HTMLElement]>) {
+      pane.hidden = id !== tabId;
+    }
+    body.scrollTop = 0;
+    requestAnimationFrame(() => refreshOverlayScrollbar(body));
+  };
+
+  for (const item of tabs) {
+    const btn = el("button", "sidebar__item settings-nav__item") as HTMLButtonElement;
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.append(icon(item.icon), el("span", "sidebar__name", item.label));
+    btn.addEventListener("click", () => selectTab(item.id));
+    tabButtons.set(item.id, btn);
+    nav.appendChild(btn);
+  }
+
+  selectTab(initialTab);
 
   const close = el("button", "btn btn--soft", t("settings.close")) as HTMLButtonElement;
   close.type = "button";
@@ -4039,6 +4330,13 @@ async function syncMaximizeLabel(): Promise<void> {
 let autoDetailSuppressed = false;
 /** 本次多选开始前的详情面板状态，用于关闭自动展开时恢复。 */
 let batchDetailBefore: boolean | null = null;
+/** 自动显示详情面板刚把收起态展开的时刻，避免同一组双击顺带打开查看器。 */
+let autoDetailOpenedAt = 0;
+
+/** 自动显示详情面板是否当前生效（开启「双击列表字体直接打开」时禁用）。 */
+function isAutoDetailActive(): boolean {
+  return state.settings.autoDetail && !state.settings.dblClickOpenViewer;
+}
 
 /** 批量多选始终自动展开；其余选择由自动显示详情面板开关决定。 */
 function syncAutoDetail(): void {
@@ -4047,7 +4345,7 @@ function syncAutoDetail(): void {
   if (multi && batchDetailBefore === null) batchDetailBefore = state.settings.detailOpen;
   if (!multi && batchDetailBefore !== null) {
     autoDetailSuppressed = false;
-    if (!state.settings.autoDetail) {
+    if (!isAutoDetailActive()) {
       const restore = batchDetailBefore;
       batchDetailBefore = null;
       if (state.settings.detailOpen !== restore) {
@@ -4060,13 +4358,15 @@ function syncAutoDetail(): void {
   }
   if (multi) {
     if (autoDetailSuppressed || state.settings.detailOpen) return;
+    autoDetailOpenedAt = Date.now();
     applyDetailOpen(true);
     scheduleSave();
     return;
   }
-  if (!state.settings.autoDetail) return;
+  if (!isAutoDetailActive()) return;
   const open = state.selectedIds.size > 0;
   if (state.settings.detailOpen === open) return;
+  if (open) autoDetailOpenedAt = Date.now();
   applyDetailOpen(open);
   scheduleSave();
 }
@@ -4380,18 +4680,32 @@ function bindRowMenu(): void {
 
   dom.filter.addEventListener("click", () => toggleFilterMenu());
 
-  // 双击：保持选中；详情面板收起时展开
+  // 双击：开启直接打开时始终唤起查看器；否则详情收起时先展开、已展开时唤起查看器
   dom.rows.addEventListener("dblclick", (event) => {
     const row = (event.target as HTMLElement).closest<HTMLElement>(".row");
     if (!row) return;
     // 字族标题行有自己的双击逻辑（见 activateFamily）；字体行同样带 data-family，按 id 区分
     if (!row.dataset.id) return;
     if ((event.target as HTMLElement).closest(".switch, .row__gutter")) return;
-    if (!state.settings.detailOpen) {
-      if (hasBatchSelection()) autoDetailSuppressed = false;
-      applyDetailOpen(true);
-      scheduleSave();
+    if (!state.settings.dblClickOpenViewer) {
+      if (!state.settings.detailOpen) {
+        if (hasBatchSelection()) autoDetailSuppressed = false;
+        applyDetailOpen(true);
+        scheduleSave();
+        return;
+      }
+      if (Date.now() - autoDetailOpenedAt < 500) return;
     }
+    const entry = state.fonts.find((f) => f.id === row.dataset.id);
+    if (!entry || !entry.exists) return;
+    void api
+      .launchViewer(entry.path, { single: true, faceIndex: entry.faceIndex ?? 0 })
+      .catch((err) => {
+        const msg = errorText(err);
+        showErrorDialog(
+          msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
+        );
+      });
   });
 
   dom.rows.addEventListener("contextmenu", (event) => {
@@ -4684,26 +4998,48 @@ function bindSidebar(): void {
 }
 
 let fileDropOverlay: HTMLElement | null = null;
+let fileDropContent: HTMLElement | null = null;
+let fileDropIcon: Element | null = null;
 let fileDropHeading: HTMLElement | null = null;
 let fileDropTitle: HTMLElement | null = null;
+let fileDropIconMode: "install" | "view" | null = null;
+
+function syncMainDropEnabled(): void {
+  const enabled = state.settings.dropAction !== "none" && modalStack.length === 0;
+  void api.setMainDropEnabled(enabled).catch(() => undefined);
+}
 
 function showFileDropOverlay(): void {
+  const mode = state.settings.dropAction === "view" ? "view" : "install";
   if (!fileDropOverlay) {
     const overlay = el("div", "drop-overlay");
     overlay.setAttribute("aria-hidden", "true");
     const content = el("div", "drop-overlay__content");
+    const glyph = icon(mode === "view" ? "document-info" : "import", "drop-overlay__icon");
     const heading = el("div", "drop-overlay__heading");
     const title = el("div", "drop-overlay__title");
-    content.append(icon("import", "drop-overlay__icon"), heading, title);
+    content.append(glyph, heading, title);
     overlay.appendChild(content);
     document.body.appendChild(overlay);
     fileDropOverlay = overlay;
+    fileDropContent = content;
+    fileDropIcon = glyph;
     fileDropHeading = heading;
     fileDropTitle = title;
+    fileDropIconMode = mode;
     void overlay.offsetWidth;
+  } else if (fileDropIconMode !== mode && fileDropContent && fileDropIcon) {
+    const nextGlyph = icon(mode === "view" ? "document-info" : "import", "drop-overlay__icon");
+    fileDropContent.replaceChild(nextGlyph, fileDropIcon);
+    fileDropIcon = nextGlyph;
+    fileDropIconMode = mode;
   }
-  if (fileDropHeading) fileDropHeading.textContent = t("install.title");
-  if (fileDropTitle) fileDropTitle.textContent = t("install.dropHint");
+  if (fileDropHeading) {
+    fileDropHeading.textContent = t(mode === "view" ? "viewer.dropTitle" : "install.title");
+  }
+  if (fileDropTitle) {
+    fileDropTitle.textContent = t(mode === "view" ? "viewer.dropHint" : "install.dropHint");
+  }
   fileDropOverlay.classList.add("is-visible");
 }
 
@@ -4711,33 +5047,51 @@ function hideFileDropOverlay(): void {
   fileDropOverlay?.classList.remove("is-visible");
 }
 
-/** 主窗口文件拖放：拖入时压暗窗口并在中央显示提示，整窗范围松手后唤起安装模块进入确认清单。 */
+/** 主窗口文件拖放：按设置执行安装字体、查看字体或禁用拖放。 */
 function bindFileDropOverlay(): void {
-  void appWindow.onDragDropEvent((event) => {
-    const payload = event.payload;
-    if (payload.type === "enter" || payload.type === "over") {
-      if (modalStack.length > 0) {
+  void listen<{ type: "enter" | "leave" | "drop"; paths: string[] }>(
+    "main-file-drop",
+    (event) => {
+      const payload = event.payload;
+      if (payload.type === "enter") {
+        if (modalStack.length > 0 || state.settings.dropAction === "none") {
+          hideFileDropOverlay();
+          return;
+        }
+        showFileDropOverlay();
+        return;
+      }
+      if (payload.type === "leave") {
         hideFileDropOverlay();
         return;
       }
-      showFileDropOverlay();
-      return;
-    }
-    if (payload.type === "leave") {
-      hideFileDropOverlay();
-      return;
-    }
-    if (payload.type === "drop") {
-      hideFileDropOverlay();
-      if (modalStack.length > 0 || payload.paths.length === 0) return;
-      void api.launchInstaller(payload.paths).catch((err) => {
-        const msg = errorText(err);
-        showErrorDialog(
-          msg.includes("INSTALLER_NOT_FOUND") ? t("install.moduleMissing") : msg,
-        );
-      });
-    }
-  });
+      if (payload.type === "drop") {
+        hideFileDropOverlay();
+        if (
+          modalStack.length > 0 ||
+          payload.paths.length === 0 ||
+          state.settings.dropAction === "none"
+        ) {
+          return;
+        }
+        if (state.settings.dropAction === "view") {
+          void api.launchViewer(payload.paths[0]).catch((err) => {
+            const msg = errorText(err);
+            showErrorDialog(
+              msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
+            );
+          });
+          return;
+        }
+        void api.launchInstaller(payload.paths).catch((err) => {
+          const msg = errorText(err);
+          showErrorDialog(
+            msg.includes("INSTALLER_NOT_FOUND") ? t("install.moduleMissing") : msg,
+          );
+        });
+      }
+    },
+  );
 }
 
 /** 点击标题栏（拖拽区）时让输入框失焦，避免输入状态跟着窗口拖拽走。 */
@@ -4863,9 +5217,17 @@ function bindEvents(): void {
       event.payload === "light" || event.payload === "dark" ? event.payload : "system";
     if (state.settings.theme === next) return;
     state.settings.theme = next;
+    if (state.settings.viewerFollowTheme) {
+      state.settings.viewerTheme = next;
+    }
     applyTheme();
     syncThemeButton();
     if (state.settings.micaMode !== "off") void syncWindowMica();
+  });
+  void listen<string>("app-viewer-theme", (event) => {
+    const next: ThemeMode =
+      event.payload === "light" || event.payload === "dark" ? event.payload : "system";
+    state.settings.viewerTheme = next;
   });
   // 独立安装模块完成安装并退出时，自动重新扫描字体库
   void listen<boolean>("installer-finished", () => {
@@ -5040,9 +5402,10 @@ async function boot(): Promise<void> {
   if (colored) scheduleLibrarySave();
 
   list = new VirtualList(dom.viewport, dom.spacer, dom.rows);
-  if (state.settings.autoDetail) state.settings.detailOpen = false;
+  if (isAutoDetailActive()) state.settings.detailOpen = false;
   applyDetailOpen(state.settings.detailOpen);
   applyRowHover();
+  applyRowStripes();
   syncGroupButton();
 
   // 为滚动容器挂载悬浮滚动条：不占轨道，滚动时浮在右侧
@@ -5057,6 +5420,7 @@ async function boot(): Promise<void> {
   bindInputMenu(dom.previewText);
   bindTitlebarBlur();
   bindFileDropOverlay();
+  syncMainDropEnabled();
   bindEvents();
 
 

@@ -11,6 +11,7 @@ const THEMES: [&str; 3] = ["system", "dark", "light"];
 const DISABLE_MODES: [&str; 2] = ["windows", "dynamic"];
 const UPDATE_SOURCES: [&str; 3] = ["github", "mirror1", "mirror2"];
 const MICA_MODES: [&str; 3] = ["off", "sidebar", "full"];
+const DROP_ACTIONS: [&str; 3] = ["none", "install", "view"];
 
 /// 待应用的禁用方式：只接受已知值，且不能与当前生效值相同。
 fn pick_optional_mode(value: &str, current: &str) -> String {
@@ -40,6 +41,7 @@ pub fn load() -> Settings {
 
     settings.view_mode = pick(&settings.view_mode, &VIEW_MODES, &defaults.view_mode);
     settings.theme = pick(&settings.theme, &THEMES, &defaults.theme);
+    settings.viewer_theme = pick(&settings.viewer_theme, &THEMES, &settings.theme);
     settings.disable_mode = pick(
         &settings.disable_mode,
         &DISABLE_MODES,
@@ -50,6 +52,7 @@ pub fn load() -> Settings {
     settings.update_source =
         normalize_update_source(&settings.update_source, &defaults.update_source);
     settings.mica_mode = pick(&settings.mica_mode, &MICA_MODES, &defaults.mica_mode);
+    settings.drop_action = pick(&settings.drop_action, &DROP_ACTIONS, &defaults.drop_action);
     if !crate::mica::is_supported() {
         settings.mica_mode = "off".to_string();
     }
@@ -64,6 +67,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     let mut normalized = settings.clone();
     normalized.view_mode = pick(&settings.view_mode, &VIEW_MODES, &defaults.view_mode);
     normalized.theme = pick(&settings.theme, &THEMES, &defaults.theme);
+    normalized.viewer_theme = pick(&settings.viewer_theme, &THEMES, &normalized.theme);
     normalized.disable_mode = pick(
         &settings.disable_mode,
         &DISABLE_MODES,
@@ -74,6 +78,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     normalized.update_source =
         normalize_update_source(&settings.update_source, &defaults.update_source);
     normalized.mica_mode = pick(&settings.mica_mode, &MICA_MODES, &defaults.mica_mode);
+    normalized.drop_action = pick(&settings.drop_action, &DROP_ACTIONS, &defaults.drop_action);
     if !crate::mica::is_supported() {
         normalized.mica_mode = "off".to_string();
     }

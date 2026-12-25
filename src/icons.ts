@@ -13,21 +13,21 @@ import configuration from "@siemens/ix-icons/svg/configuration.svg?raw";
 import controlTextbox from "@siemens/ix-icons/svg/control-textbox.svg?raw";
 import documentIcon from "@siemens/ix-icons/svg/document.svg?raw";
 import documentInfo from "@siemens/ix-icons/svg/document-info.svg?raw";
+import documentLink from "@siemens/ix-icons/svg/document-link.svg?raw";
 import documentBulk from "./assets/icons/document-bulk-filled.svg?raw";
 import reset from "@siemens/ix-icons/svg/reset.svg?raw";
 import dataTypeString from "@siemens/ix-icons/svg/data-type-string.svg?raw";
 import filter from "@siemens/ix-icons/svg/filter.svg?raw";
 import filterFilled from "@siemens/ix-icons/svg/filter-filled.svg?raw";
-import check from "@siemens/ix-icons/svg/check.svg?raw";
 import checkboxCheck from "./assets/icons/checkbox-check.svg?raw";
 import about from "@siemens/ix-icons/svg/about.svg?raw";
 import cogwheel from "@siemens/ix-icons/svg/cogwheel.svg?raw";
 import earthFilled from "@siemens/ix-icons/svg/earth-filled.svg?raw";
 import appMenu from "./assets/icons/app-menu.svg?raw";
+import fontfoxMark from "./assets/icons/fontfox-mark.svg?raw";
 import errorFilled from "@siemens/ix-icons/svg/error-filled.svg?raw";
 import exportIcon from "@siemens/ix-icons/svg/export.svg?raw";
 import expandAll from "@siemens/ix-icons/svg/expand-all.svg?raw";
-import listGraphicsText from "@siemens/ix-icons/svg/list-graphics-text.svg?raw";
 import navigationRight from "@siemens/ix-icons/svg/navigation-right.svg?raw";
 import navigationRightHide from "@siemens/ix-icons/svg/navigation-right-hide.svg?raw";
 import heartFilled from "@siemens/ix-icons/svg/heart-filled.svg?raw";
@@ -43,6 +43,8 @@ import importIcon from "@siemens/ix-icons/svg/import.svg?raw";
 import lock from "@siemens/ix-icons/svg/lock.svg?raw";
 import minus from "@siemens/ix-icons/svg/minus.svg?raw";
 import moon from "@siemens/ix-icons/svg/moon.svg?raw";
+import mouseClick from "@siemens/ix-icons/svg/mouse-click.svg?raw";
+import palette from "@siemens/ix-icons/svg/palette.svg?raw";
 import refresh from "@siemens/ix-icons/svg/refresh.svg?raw";
 import screen from "@siemens/ix-icons/svg/screen.svg?raw";
 import search from "@siemens/ix-icons/svg/search.svg?raw";
@@ -61,22 +63,22 @@ const SOURCES = {
   "control-textbox": controlTextbox,
   document: documentIcon,
   "document-info": documentInfo,
+  "document-link": documentLink,
   "document-bulk": documentBulk,
   reset,
   "data-type-string": dataTypeString,
   filter,
   "filter-filled": filterFilled,
-  check,
   "checkbox-check": checkboxCheck,
   about,
   "context-menu": contextMenu,
   cogwheel,
   "earth-filled": earthFilled,
   "app-menu": appMenu,
+  "fontfox-mark": fontfoxMark,
   "error-filled": errorFilled,
   export: exportIcon,
   "expand-all": expandAll,
-  "list-graphics-text": listGraphicsText,
   "navigation-right": navigationRight,
   "navigation-right-hide": navigationRightHide,
   "heart-filled": heartFilled,
@@ -93,6 +95,8 @@ const SOURCES = {
   lock,
   minus,
   moon,
+  "mouse-click": mouseClick,
+  palette,
   refresh,
   screen,
   search,
@@ -104,6 +108,9 @@ const SOURCES = {
 } as const;
 
 export type IconName = keyof typeof SOURCES;
+
+/** 保留自身品牌配色的多色图标。 */
+const COLOR_ICONS = new Set<IconName>(["fontfox-mark"]);
 
 /** 把 `fill:#000;stroke:none` 这类声明拆成键值对。 */
 function parseDeclarations(text: string | null): Record<string, string> {
@@ -121,8 +128,8 @@ function parseDeclarations(text: string | null): Record<string, string> {
 
 const KEPT_PROPS = /^(stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|fill-rule|fill-opacity|stroke-opacity|opacity|clip-rule)$/;
 
-/** 将 SVG 源规整为可内联、颜色跟随 currentColor 的标记。 */
-function normalize(svg: string): string {
+/** 将 SVG 源规整为可内联的标记；单色图标颜色跟随 currentColor，品牌多色图标保留原填充。 */
+function normalize(svg: string, preserveColor = false): string {
   const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
   const root = doc.documentElement;
   if (!root || root.nodeName.toLowerCase() !== "svg") return "";
@@ -148,43 +155,45 @@ function normalize(svg: string): string {
 
   const elements = [root, ...Array.from(root.querySelectorAll("*"))];
 
-  // 3) class / style → 属性
-  for (const element of elements) {
-    const declarations: Record<string, string> = {};
-    const className = element.getAttribute("class");
-    if (className) {
-      for (const name of className.split(/\s+/)) {
-        Object.assign(declarations, classRules.get(name) ?? {});
+  if (!preserveColor) {
+    // 3) class / style → 属性
+    for (const element of elements) {
+      const declarations: Record<string, string> = {};
+      const className = element.getAttribute("class");
+      if (className) {
+        for (const name of className.split(/\s+/)) {
+          Object.assign(declarations, classRules.get(name) ?? {});
+        }
+      }
+      Object.assign(declarations, parseDeclarations(element.getAttribute("style")));
+      element.removeAttribute("class");
+      element.removeAttribute("style");
+      element.removeAttribute("data-name");
+      element.removeAttribute("enable-background");
+
+      for (const [prop, value] of Object.entries(declarations)) {
+        if (prop === "fill" || prop === "stroke") {
+          element.setAttribute(prop, value.toLowerCase() === "none" ? "none" : "currentColor");
+        } else if (KEPT_PROPS.test(prop)) {
+          element.setAttribute(prop, value);
+        }
       }
     }
-    Object.assign(declarations, parseDeclarations(element.getAttribute("style")));
-    element.removeAttribute("class");
-    element.removeAttribute("style");
-    element.removeAttribute("data-name");
-    element.removeAttribute("enable-background");
 
-    for (const [prop, value] of Object.entries(declarations)) {
-      if (prop === "fill" || prop === "stroke") {
-        element.setAttribute(prop, value.toLowerCase() === "none" ? "none" : "currentColor");
-      } else if (KEPT_PROPS.test(prop)) {
-        element.setAttribute(prop, value);
+    // 4) 表现属性里写死的颜色也统一成 currentColor
+    for (const element of elements) {
+      for (const attr of ["fill", "stroke"] as const) {
+        const value = element.getAttribute(attr);
+        if (!value) continue;
+        element.setAttribute(attr, value.trim().toLowerCase() === "none" ? "none" : "currentColor");
       }
     }
   }
 
-  // 4) 表现属性里写死的颜色也统一成 currentColor
-  for (const element of elements) {
-    for (const attr of ["fill", "stroke"] as const) {
-      const value = element.getAttribute(attr);
-      if (!value) continue;
-      element.setAttribute(attr, value.trim().toLowerCase() === "none" ? "none" : "currentColor");
-    }
-  }
-
-  const isStroke = elements.some((element) => element.getAttribute("stroke") === "currentColor");
+  const isStroke = !preserveColor && elements.some((element) => element.getAttribute("stroke") === "currentColor");
 
   // 5) 填充型：剥掉 fill="none" 的包裹层，让路径继承根节点颜色
-  if (!isStroke) {
+  if (!preserveColor && !isStroke) {
     for (const element of elements) {
       if (element !== root && element.getAttribute("fill") === "none") element.removeAttribute("fill");
     }
@@ -211,8 +220,10 @@ function normalize(svg: string): string {
     root.removeAttribute(attr);
   }
   root.setAttribute("viewBox", viewBox);
-  root.setAttribute("fill", isStroke ? "none" : "currentColor");
-  if (isStroke) root.setAttribute("stroke", "currentColor");
+  if (!preserveColor) {
+    root.setAttribute("fill", isStroke ? "none" : "currentColor");
+    if (isStroke) root.setAttribute("stroke", "currentColor");
+  }
   root.setAttribute("aria-hidden", "true");
   root.setAttribute("focusable", "false");
 
@@ -221,7 +232,7 @@ function normalize(svg: string): string {
 
 /** 直接拿到 SVG 标记（用于 innerHTML 场景）。 */
 export function iconMarkup(name: IconName): string {
-  return normalize(SOURCES[name]);
+  return normalize(SOURCES[name], COLOR_ICONS.has(name));
 }
 
 /** 生成一个 SVG 元素。 */

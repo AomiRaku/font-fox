@@ -5,6 +5,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // 卸载程序调用：清理当前用户的文件关联后退出（不创建窗口）
+    if std::env::args().any(|arg| arg == "--clear-associations") {
+        let _ = fontfox_lib::file_assoc::clear_viewer_associations();
+        return;
+    }
     // 卸载程序调用：恢复所有停用字体后直接退出（不创建窗口）
     if std::env::args().any(|arg| arg == "--restore-fonts") {
         let result = fontfox_lib::restore_fonts_for_uninstall_with_retry();

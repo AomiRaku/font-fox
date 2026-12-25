@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 羽梦千景 Raku Inkyetta
+
+//! 字体查看器当前用户（`HKCU`）文件关联：
+//! 注册 / 取消受支持字体格式的默认打开方式，保留系统字体默认图标与资源管理器缩略图预览。
+
+use std::path::Path;
+
+use serde::Serialize;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
+use winreg::{RegKey, RegValue};
+
+const PROGID_PREFIX: &str = "FontFox.Viewer.";
+const APP_EXE_KEY: &str = r"Software\Classes\Applications\fontfox-viewer.exe";
+const CAPABILITIES_KEY: &str = r"Software\FontFox\Capabilities";
+const REGISTERED_APPS_KEY: &str = r"Software\RegisteredApplications";
+const REGISTERED_APP_NAME: &str = "FontFoxViewer";
+
+const DEFAULT_FONT_ICON: &str = r"%SystemRoot%\System32\fontext.dll,-419";
+const DEFAULT_PRINT_COMMAND: &str = r"%SystemRoot%\System32\fontview.exe /p %1";
+
+/// Windows 资源管理器字体缩略图提取器（`IExtractImage`）。
+const SHELLEX_THUMBNAIL_IID: &str = "{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}";
+const SHELLEX_THUMBNAIL_CLSID: &str = "{B8BE1E19-B9E4-4ebb-B7F6-A8FE1B3871E0}";
+/// Windows 资源管理器字体预览窗格处理器（`IPreviewHandler`）。
+const SHELLEX_PREVIEW_IID: &str = "{8895b1c6-b41f-4c1c-a562-0d564250836f}";
+const SHELLEX_PREVIEW_CLSID: &str = "{8a7cae0e-5951-49cb-bf20-ab3fa1e44b01}";
+/// Windows 右键「安装 / 为所有用户安装」上下文菜单扩展。
+const SHELLEX_INSTALL_CLSID: &str = "{1a184871-359e-4f67-aad9-5b9905d62232}";
+
+struct FormatSpec {
+    ext: &'static str,
+    system_progid: Option<&'static str>,
+    default_desc: &'static str,
+    friendly_type_name: Option<&'static str>,
+    /// 保留 Windows `fontext.dll` 缩略图、预览窗格、右键安装与打印。
+    desktop_shellex: bool,
+}
+
+const FORMAT_SPECS: &[FormatSpec] = &[
+    FormatSpec {
+        ext: "ttf",
+        system_progid: Some("ttffile"),
+        default_desc: "TrueType Font file",
+        friendly_type_name: Some("@shell32.dll,-10158"),
+        desktop_shellex: true,
+    },
+    FormatSpec {
+        ext: "otf",
+        system_progid: Some("otffile"),
+        default_desc: "OpenType Font file",
+        friendly_type_name: Some("@shell32.dll,-10149"),
+        desktop_shellex: true,
+    },
+    FormatSpec {
+        ext: "ttc",
+        system_progid: Some("ttcfile"),
+        default_desc: "TrueType Collection Font file",
+        friendly_type_name: Some("@shell32.dll,-10159"),
+        desktop_shellex: true,
+    },
+    FormatSpec {
+        ext: "otc",
+        system_progid: None,
+        default_desc: "OpenType Collection Font file",
+        friendly_type_name: None,
+        desktop_shellex: true,
+    },
+    FormatSpec {
+        ext: "woff",
+        system_progid: None,
+        default_desc: "WOFF Font file",
+        friendly_type_name: None,
+        desktop_shellex: false,
+    },
+    FormatSpec {
+        ext: "woff2",
+        system_progid: None,
+        default_desc: "WOFF2 Font file",
+        friendly_type_name: None,
+        desktop_shellex: false,
+    },
+    FormatSpec {
+        ext: "fon",
+        system_progid: Some("fonfile"),
+        default_desc: "Font file",
+        friendly_type_name: Some("@shell32.dll,-10157"),
+        desktop_shellex: true,
+    },
+    FormatSpec {
+        ext: "fnt",
+        system_progid: None,
+        default_desc: "Font file",
+        friendly_type_name: Some("@shell32.dll,-10157"),
+        desktop_shellex: false,
+    },
+];
+
+/// 前端展示与按钮联动所需的当前用户文件关联状态。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileAssociationStatus {
+    pub associated: bool,
+    pub has_any: bool,
+    pub overridden_exts: Vec<String>,
+    pub extensions: Vec<String>,
+}
+
+fn progid_for(ext: &str) -> String {
+    format!("{PROGID_PREFIX}{ext}")
+}
+
+fn open_command_for(viewer_exe: &Path) -> String {
+    format!("\"{}\" \"%1\"", viewer_exe.to_string_lossy())
+}
+
+fn expand_sz(text: &str) -> RegValue {
+    let mut bytes = Vec::with_capacity((text.len() + 1) * 2);
+    for unit in text.encode_utf16().chain(std::iter::once(0)) {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    RegValue {
+        bytes,
+        vtype: REG_EXPAND_SZ,
+    }
+}
+
+fn read_system_default_icon(system_progid: Option<&str>) -> RegValue {
+    if let Some(sys) = system_progid {
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let key_path = format!(r"Software\Classes\{sys}\DefaultIcon");
+        if let Ok(key) = hklm.open_subkey_with_flags(&key_path, KEY_READ) {
+            if let Ok(val) = key.get_raw_value("") {
+                if !val.bytes.is_empty() {
+                    return val;
+                }
+            }
+        }
+    }
+    expand_sz(DEFAULT_FONT_ICON)
+}
+
+fn user_choice_progid(hkcu: &RegKey, ext: &str) -> Option<String> {
+    let candidates = [
+        // Windows 11 24H2+
+        format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoiceLatest\ProgId"
+        ),
+        // Windows 10 / 早期 Windows 11
+        format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"
+        ),
+    ];
+    for path in candidates {
+        let Ok(key) = hkcu.open_subkey_with_flags(&path, KEY_READ) else {
+            continue;
+        };
+        if let Ok(prog) = key.get_value::<String, _>("ProgId") {
+            let trimmed = prog.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 打开 Windows「默认应用」设置页；已注册能力时直达 FontFox 字体查看器条目。
+pub fn open_default_apps_settings() -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let registered = hkcu
+        .open_subkey_with_flags(REGISTERED_APPS_KEY, KEY_READ)
+        .ok()
+        .and_then(|k| k.get_value::<String, _>(REGISTERED_APP_NAME).ok())
+        .is_some();
+
+    let primary = if registered {
+        format!("ms-settings:defaultapps?registeredAppUser={REGISTERED_APP_NAME}")
+    } else {
+        "ms-settings:defaultapps".to_string()
+    };
+
+    let launch_uri = |uri: &str| -> bool {
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            ) as isize
+        };
+        code > 32
+    };
+
+    if launch_uri(&primary) {
+        return Ok(());
+    }
+    if registered && launch_uri("ms-settings:defaultapps") {
+        return Ok(());
+    }
+    Err("Unable to open Windows Default Apps settings.".to_string())
+}
+
+fn notify_shell_assoc_changed() {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    }
+}
+
+fn delete_subkey_if_empty(parent: &RegKey, name: &str) {
+    let Ok(sub) = parent.open_subkey_with_flags(name, KEY_READ) else {
+        return;
+    };
+    let empty_vals = sub.enum_values().next().is_none();
+    let empty_keys = sub.enum_keys().next().is_none();
+    drop(sub);
+    if empty_vals && empty_keys {
+        let _ = parent.delete_subkey(name);
+    }
+}
+
+/// 查询字体查看器的当前用户文件关联状态。
+pub fn status() -> FileAssociationStatus {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let expected_cmd = crate::viewer::viewer_exe_path()
+        .ok()
+        .map(|p| open_command_for(&p));
+
+    let mut all_associated = expected_cmd.is_some();
+    let mut has_any = false;
+    let mut overridden_exts = Vec::new();
+
+    if let Ok(reg_apps) = hkcu.open_subkey_with_flags(REGISTERED_APPS_KEY, KEY_READ) {
+        if reg_apps.get_value::<String, _>(REGISTERED_APP_NAME).is_ok() {
+            has_any = true;
+        }
+    }
+    if hkcu.open_subkey_with_flags(APP_EXE_KEY, KEY_READ).is_ok() {
+        has_any = true;
+    }
+
+    for spec in FORMAT_SPECS {
+        let progid = progid_for(spec.ext);
+        let ext_path = format!(r"Software\Classes\.{}", spec.ext);
+        let prog_path = format!(r"Software\Classes\{progid}");
+
+        let ext_default = hkcu
+            .open_subkey_with_flags(&ext_path, KEY_READ)
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("").ok());
+        let prog_cmd = hkcu
+            .open_subkey_with_flags(format!(r"{prog_path}\shell\open\command"), KEY_READ)
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("").ok());
+
+        let has_open_with = hkcu
+            .open_subkey_with_flags(format!(r"{ext_path}\OpenWithProgids"), KEY_READ)
+            .ok()
+            .and_then(|k| k.get_raw_value(&progid).ok())
+            .is_some();
+
+        if ext_default.as_deref() == Some(progid.as_str()) || prog_cmd.is_some() || has_open_with {
+            has_any = true;
+        }
+
+        let ext_linked = ext_default.as_deref() == Some(progid.as_str())
+            && match (&expected_cmd, &prog_cmd) {
+                (Some(expected), Some(actual)) => expected.eq_ignore_ascii_case(actual),
+                _ => false,
+            };
+
+        if let Some(uc) = user_choice_progid(&hkcu, spec.ext) {
+            if !uc.eq_ignore_ascii_case(&progid) {
+                overridden_exts.push(format!(".{}", spec.ext));
+                all_associated = false;
+                continue;
+            }
+        }
+
+        if !ext_linked {
+            all_associated = false;
+        }
+    }
+
+    FileAssociationStatus {
+        associated: all_associated && overridden_exts.is_empty(),
+        has_any,
+        overridden_exts,
+        extensions: FORMAT_SPECS
+            .iter()
+            .map(|spec| format!(".{}", spec.ext))
+            .collect(),
+    }
+}
+
+/// 将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，保留系统图标与缩略图预览。
+pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, String> {
+    let viewer_exe = crate::viewer::viewer_exe_path()?;
+    let cmd = open_command_for(&viewer_exe);
+    let display_name = if app_name.trim().is_empty() {
+        "FontFox Font Viewer"
+    } else {
+        app_name.trim()
+    };
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+    // 1. Applications\fontfox-viewer.exe
+    let (app_key, _) = hkcu
+        .create_subkey(APP_EXE_KEY)
+        .map_err(|e| format!("Unable to register viewer application: {e}"))?;
+    app_key
+        .set_value("FriendlyAppName", &display_name)
+        .map_err(|e| format!("Unable to write FriendlyAppName: {e}"))?;
+    let (app_cmd, _) = app_key
+        .create_subkey(r"shell\open\command")
+        .map_err(|e| format!("Unable to write viewer open command: {e}"))?;
+    app_cmd
+        .set_value("", &cmd)
+        .map_err(|e| format!("Unable to write viewer command value: {e}"))?;
+    let (supported_types, _) = app_key
+        .create_subkey("SupportedTypes")
+        .map_err(|e| format!("Unable to write SupportedTypes: {e}"))?;
+
+    // 2. RegisteredApplications + Capabilities
+    let (cap_key, _) = hkcu
+        .create_subkey(CAPABILITIES_KEY)
+        .map_err(|e| format!("Unable to create capabilities key: {e}"))?;
+    cap_key
+        .set_value("ApplicationName", &display_name)
+        .map_err(|e| format!("Unable to write ApplicationName: {e}"))?;
+    cap_key
+        .set_value("ApplicationDescription", &display_name)
+        .map_err(|e| format!("Unable to write ApplicationDescription: {e}"))?;
+    let (file_assocs, _) = cap_key
+        .create_subkey("FileAssociations")
+        .map_err(|e| format!("Unable to create FileAssociations key: {e}"))?;
+    let (reg_apps, _) = hkcu
+        .create_subkey(REGISTERED_APPS_KEY)
+        .map_err(|e| format!("Unable to open RegisteredApplications: {e}"))?;
+    reg_apps
+        .set_value(REGISTERED_APP_NAME, &CAPABILITIES_KEY)
+        .map_err(|e| format!("Unable to register application capabilities: {e}"))?;
+
+    // 3. 逐格式写入 ProgID（保留系统默认图标与资源管理器缩略图/预览扩展）与 .ext 默认指向
+    for spec in FORMAT_SPECS {
+        let dot_ext = format!(".{}", spec.ext);
+        let progid = progid_for(spec.ext);
+
+        let _ = supported_types.set_value(&dot_ext, &"");
+        file_assocs
+            .set_value(&dot_ext, &progid)
+            .map_err(|e| format!("Unable to write capability for {dot_ext}: {e}"))?;
+
+        let (prog_key, _) = hkcu
+            .create_subkey(format!(r"Software\Classes\{progid}"))
+            .map_err(|e| format!("Unable to create ProgID {progid}: {e}"))?;
+        prog_key
+            .set_value("", &spec.default_desc)
+            .map_err(|e| format!("Unable to write description for {progid}: {e}"))?;
+        if let Some(ftn) = spec.friendly_type_name {
+            let _ = prog_key.set_value("FriendlyTypeName", &ftn);
+        }
+        // 与系统 ttffile/otffile 保持一致：避免资源管理器在缩略图上叠加额外角标
+        let _ = prog_key.set_value("Treatment", &0u32);
+        let _ = prog_key.set_value("TypeOverlay", &"");
+
+        let icon_val = read_system_default_icon(spec.system_progid);
+        let (icon_key, _) = prog_key
+            .create_subkey("DefaultIcon")
+            .map_err(|e| format!("Unable to create DefaultIcon for {progid}: {e}"))?;
+        icon_key
+            .set_raw_value("", &icon_val)
+            .map_err(|e| format!("Unable to write DefaultIcon for {progid}: {e}"))?;
+
+        let (open_cmd_key, _) = prog_key
+            .create_subkey(r"shell\open\command")
+            .map_err(|e| format!("Unable to create open command for {progid}: {e}"))?;
+        open_cmd_key
+            .set_value("", &cmd)
+            .map_err(|e| format!("Unable to write open command for {progid}: {e}"))?;
+
+        if spec.desktop_shellex {
+            if let Ok((thumb_key, _)) =
+                prog_key.create_subkey(format!(r"shellex\{SHELLEX_THUMBNAIL_IID}"))
+            {
+                let _ = thumb_key.set_value("", &SHELLEX_THUMBNAIL_CLSID);
+            }
+            if let Ok((preview_key, _)) =
+                prog_key.create_subkey(format!(r"shellex\{SHELLEX_PREVIEW_IID}"))
+            {
+                let _ = preview_key.set_value("", &SHELLEX_PREVIEW_CLSID);
+            }
+            if let Ok((install_key, _)) =
+                prog_key.create_subkey(r"shellex\ContextMenuHandlers\InstallFont")
+            {
+                let _ = install_key.set_value("", &SHELLEX_INSTALL_CLSID);
+            }
+            if let Ok((print_key, _)) = prog_key.create_subkey(r"shell\print\command") {
+                let _ = print_key.set_raw_value("", &expand_sz(DEFAULT_PRINT_COMMAND));
+            }
+        }
+
+        let (ext_key, _) = hkcu
+            .create_subkey(format!(r"Software\Classes\{dot_ext}"))
+            .map_err(|e| format!("Unable to create {dot_ext} key: {e}"))?;
+        ext_key
+            .set_value("", &progid)
+            .map_err(|e| format!("Unable to set default ProgID for {dot_ext}: {e}"))?;
+        let (open_with, _) = ext_key
+            .create_subkey("OpenWithProgids")
+            .map_err(|e| format!("Unable to create OpenWithProgids for {dot_ext}: {e}"))?;
+        open_with
+            .set_value(&progid, &"")
+            .map_err(|e| format!("Unable to register OpenWithProgids for {dot_ext}: {e}"))?;
+    }
+
+    notify_shell_assoc_changed();
+    Ok(status())
+}
+
+/// 取消全部由 FontFox 写入的字体查看器文件关联并恢复系统默认。
+pub fn clear_viewer_associations() -> Result<FileAssociationStatus, String> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let classes = hkcu.open_subkey_with_flags(r"Software\Classes", KEY_READ | KEY_WRITE);
+
+    for spec in FORMAT_SPECS {
+        let dot_ext = format!(".{}", spec.ext);
+        let progid = progid_for(spec.ext);
+
+        let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\{progid}"));
+
+        if let Ok(ext_key) =
+            hkcu.open_subkey_with_flags(format!(r"Software\Classes\{dot_ext}"), KEY_READ | KEY_WRITE)
+        {
+            if let Ok(open_with) =
+                ext_key.open_subkey_with_flags("OpenWithProgids", KEY_READ | KEY_WRITE)
+            {
+                let _ = open_with.delete_value(&progid);
+                drop(open_with);
+                delete_subkey_if_empty(&ext_key, "OpenWithProgids");
+            }
+            if let Ok(current_default) = ext_key.get_value::<String, _>("") {
+                if current_default.eq_ignore_ascii_case(&progid) {
+                    let _ = ext_key.delete_value("");
+                }
+            }
+            drop(ext_key);
+            if let Ok(ref cls) = classes {
+                delete_subkey_if_empty(cls, &dot_ext);
+            }
+        }
+    }
+
+    let _ = hkcu.delete_subkey_all(APP_EXE_KEY);
+    if let Ok(reg_apps) = hkcu.open_subkey_with_flags(REGISTERED_APPS_KEY, KEY_READ | KEY_WRITE) {
+        let _ = reg_apps.delete_value(REGISTERED_APP_NAME);
+    }
+    let _ = hkcu.delete_subkey_all(CAPABILITIES_KEY);
+    if let Ok(software) = hkcu.open_subkey_with_flags("Software", KEY_READ | KEY_WRITE) {
+        delete_subkey_if_empty(&software, "FontFox");
+    }
+
+    notify_shell_assoc_changed();
+    Ok(status())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_specs_match_viewer_supported_exts() {
+        let spec_exts: Vec<&str> = FORMAT_SPECS.iter().map(|s| s.ext).collect();
+        assert_eq!(spec_exts, crate::viewer::SUPPORTED_EXTS);
+    }
+
+    #[test]
+    fn formats_progid_and_open_command() {
+        assert_eq!(progid_for("ttf"), "FontFox.Viewer.ttf");
+        assert_eq!(
+            open_command_for(Path::new(r"C:\Program Files\FontFox\fontfox-viewer.exe")),
+            r#""C:\Program Files\FontFox\fontfox-viewer.exe" "%1""#
+        );
+    }
+}

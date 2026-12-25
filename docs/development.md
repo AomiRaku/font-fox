@@ -69,7 +69,7 @@ Vite 固定使用 **1420** 端口。若上一次 `tauri dev` 的进程没退干�
 npm install
 npm run tauri dev        # 开发（Vite + 热更新）
 npm run tauri:build:exe  # 只出可执行文件，不打包安装器
-npm run tauri:build      # 出安装包并重命名为 FontFox_[major.minor]_x64.exe（src-tauri/target/release/bundle/nsis）
+npm run tauri:build      # 出安装包并重命名为 FontFox_[版本号]_x64.exe（src-tauri/target/release/bundle/nsis）
 ```
 
 检查与测试：
@@ -175,7 +175,7 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 - 不修改字体文件内容，不重命名、不编辑字体。
 - 自绘标题栏意味着 Win11「悬停最大化按钮弹出贴靠布局」不可用（该能力只随系统标题栏提供）。
 - 分组依据、筛选条件、预览文字为会话内状态，重启后回到默认（不分组、无筛选、预览框为空）；
-  视图模式、主题、详情面板开合、语言、窗口 Mica、行悬停开关、自动显示详情面板开关、开发者工具开关、自动检查更新开关、更新源、忽略的更新版本、禁用方式会写入配置；禁用方式变更先写入 `DisableModeNext`，重启启动时执行迁移后再清空。
+  视图模式、主题、详情面板开合、语言、窗口 Mica、行悬停开关、自动显示详情面板开关、拖放文件功能、开发者工具开关、自动检查更新开关、更新源、忽略的更新版本、禁用方式会写入配置；禁用方式变更先写入 `DisableModeNext`，重启启动时执行迁移后再清空。
 - **禁用状态持久化**：退出应用不会自动恢复字体，`disabled.json` 里的记录下次启动继续有效；
   动态模式下隔离字体启动时会重新解析字体文件，恢复可变字体轴、语言、格式等元信息，停用后仍可预览和调节。改动隔离目录会触发启动对账弹窗（补充未登记文件 / 清理失效记录）。
 - 动态安装卸载模式只处理用户作用域字体：系统作用域字体需要提权改动 `C:\Windows\Fonts` 与 `HKLM`，
@@ -214,8 +214,8 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 
 ## 版本号
 
-- 对外版本使用 `major.minor`（不补前导零，当前 **1200.0**）。
-- 内部需要 semver 的工具（Cargo / Tauri / NSIS）使用 `major.minor.0`，例如 `1200.0.0`；`about` 与 `app_info` 对外显示 `major.minor`。
+- 对外版本使用四位版本号（去掉末尾 `.0` 段落，当前 **1200**）。
+- 内部需要 semver 的工具（Cargo / Tauri / NSIS）使用 `major.minor.patch`，例如 `1200.0.0`；`about`、`app_info` 与安装包名对外显示去掉末尾 `.0` 后的版本号（如 `1200`）。
 - 发版时同步：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（fontfox 条目）、`src-tauri/tauri.conf.json`。
 
 ## 许可证

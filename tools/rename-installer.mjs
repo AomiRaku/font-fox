@@ -6,8 +6,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const config = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
 const product = String(config.productName || "FontFox");
 const fullVersion = String(config.version);
-const [major, minor] = fullVersion.split(".");
-const displayVersion = `${major}.${minor}`;
+const [major = "0", minor = "0", patch = "0"] = fullVersion.split(".");
+const displayVersion =
+  minor === "0" && patch === "0"
+    ? major
+    : patch === "0"
+      ? `${major}.${minor}`
+      : fullVersion;
 const expected = `${product}_${displayVersion}_x64.exe`;
 const rawSetup = `${product}_${fullVersion}_x64-setup.exe`;
 const bundleDir = join(root, "src-tauri", "target", "release", "bundle", "nsis");

@@ -15,6 +15,12 @@ const APPS_USE_LIGHT: &str = "AppsUseLightTheme";
 pub const THEME_EVENT: &str = "system-theme";
 /// 事件名：应用主题设置变化，值为 `"system"`、`"light"` 或 `"dark"`。
 pub const APP_THEME_EVENT: &str = "app-theme";
+/// 事件名：字体查看器独立主题变化，值为 `"system"`、`"light"` 或 `"dark"`。
+pub const APP_VIEWER_THEME_EVENT: &str = "app-viewer-theme";
+/// 事件名：字体查看器是否跟随主程序主题开关变化，值为 `bool`。
+pub const APP_VIEWER_FOLLOW_THEME_EVENT: &str = "app-viewer-follow-theme";
+/// 事件名：行悬停高亮开关变化，值为 `bool`。
+pub const APP_ROW_HOVER_EVENT: &str = "app-row-hover";
 
 /// 读取「应用模式」是否为浅色；缺省按浅色处理（与 Windows 默认一致）。
 pub fn apps_use_light() -> bool {
@@ -50,14 +56,18 @@ fn normalized_theme(value: &str) -> &'static str {
     }
 }
 
-/// 后台轮询系统明暗（约 1s）与 `config.ini` 中的应用主题设置（200ms 轻量 stat），变化时发事件。
+/// 后台轮询系统明暗（约 1s）与 `config.ini` 中的共享外观设置（200ms 轻量 stat），变化时发事件。
 pub fn spawn_watcher(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         use tauri::Emitter;
 
         let mut last_sys = apps_use_light();
         let mut last_stamp = config_theme_stamp();
-        let mut last_app_theme = normalized_theme(&crate::config::load().theme).to_string();
+        let initial_cfg = crate::config::load();
+        let mut last_app_theme = normalized_theme(&initial_cfg.theme).to_string();
+        let mut last_viewer_theme = normalized_theme(&initial_cfg.viewer_theme).to_string();
+        let mut last_viewer_follow = initial_cfg.viewer_follow_theme;
+        let mut last_row_hover = initial_cfg.row_hover;
         let mut ticks = 0u32;
 
         loop {
@@ -67,10 +77,24 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
             let stamp = config_theme_stamp();
             if stamp != last_stamp {
                 last_stamp = stamp;
-                let now_theme = normalized_theme(&crate::config::load().theme);
+                let cfg = crate::config::load();
+                let now_theme = normalized_theme(&cfg.theme);
                 if now_theme != last_app_theme {
                     last_app_theme = now_theme.to_string();
                     let _ = app.emit(APP_THEME_EVENT, now_theme);
+                }
+                let now_viewer_theme = normalized_theme(&cfg.viewer_theme);
+                if now_viewer_theme != last_viewer_theme {
+                    last_viewer_theme = now_viewer_theme.to_string();
+                    let _ = app.emit(APP_VIEWER_THEME_EVENT, now_viewer_theme);
+                }
+                if cfg.viewer_follow_theme != last_viewer_follow {
+                    last_viewer_follow = cfg.viewer_follow_theme;
+                    let _ = app.emit(APP_VIEWER_FOLLOW_THEME_EVENT, last_viewer_follow);
+                }
+                if cfg.row_hover != last_row_hover {
+                    last_row_hover = cfg.row_hover;
+                    let _ = app.emit(APP_ROW_HOVER_EVENT, last_row_hover);
                 }
             }
 

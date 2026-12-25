@@ -498,6 +498,13 @@ pub(crate) fn font_map(path: &str) -> Result<Arc<FontBytes>, String> {
     }
 
     let file = File::open(path).map_err(|error| format!("Failed to open font: {error}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|error| format!("Failed to read font metadata: {error}"))?
+        .len();
+    if file_len < 12 {
+        return Err("Font file is too small or corrupted.".to_string());
+    }
     let map =
         unsafe { Mmap::map(&file) }.map_err(|error| format!("Failed to map font: {error}"))?;
     let bytes = if crate::webfont::detect(&map[..]).is_some() {
@@ -556,6 +563,22 @@ pub(crate) fn font_map(path: &str) -> Result<Arc<FontBytes>, String> {
     Ok(bytes)
 }
 
+/// 将 CSS 像素字号（`1 em = em_px` 物理像素）换算为 `ab_glyph::PxScale`（`ascender - descender`）。
+fn em_to_px_scale(font: &FontRef<'_>, em_px: f32) -> PxScale {
+    let scale = match font.units_per_em() {
+        Some(upem) if upem.is_finite() && upem > 0.0 => {
+            let height = font.height_unscaled();
+            if height.is_finite() && height > 0.0 {
+                (em_px * height / upem).min(4096.0)
+            } else {
+                em_px
+            }
+        }
+        _ => em_px,
+    };
+    PxScale::from(scale)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rasterize(
     font: &FontRef<'_>,
@@ -567,12 +590,12 @@ fn rasterize(
     max_width: f32,
     clip_width: f32,
 ) -> Result<String, String> {
-    let raw_scale = size * dpr;
-    if !raw_scale.is_finite() {
+    let raw_em = size * dpr;
+    if !raw_em.is_finite() {
         return Err("Invalid preview size".to_string());
     }
-    let scale = raw_scale.clamp(6.0, 512.0);
-    let px_scale = PxScale::from(scale);
+    let em_px = raw_em.clamp(6.0, 512.0);
+    let px_scale = em_to_px_scale(font, em_px);
     let scaled = font.as_scaled(px_scale);
     let (red, green, blue) = parse_color(color);
     let limit = if max_width.is_finite() && max_width > 0.0 {
@@ -591,9 +614,9 @@ fn rasterize(
     if !raw_ascent.is_finite() || !raw_descent.is_finite() {
         return Err("Font has invalid vertical metrics".to_string());
     }
-    let ascent = raw_ascent.ceil().clamp(0.0, scale * 4.0);
-    let descent = raw_descent.floor().clamp(-scale * 4.0, 0.0);
-    let line_height = (ascent - descent).max(scale).min(scale * 4.0);
+    let ascent = raw_ascent.ceil().clamp(0.0, em_px * 4.0);
+    let descent = raw_descent.floor().clamp(-em_px * 4.0, 0.0);
+    let line_height = (ascent - descent).max(em_px).min(em_px * 4.0);
 
     let lines = layout(font, glyphs, px_scale, text, limit, clip_limit);
     let mut widest = 0.0f32;
@@ -999,5 +1022,24 @@ mod tests {
             });
             assert_eq!(right_edge_black, 0, "right edge should stay clear at wght={wght}");
         }
+    }
+
+    #[test]
+    fn em_to_px_scale_matches_units_per_em() {
+        let path = crate::registry::system_font_dir().join("segoeui.ttf");
+        if !path.exists() {
+            return;
+        }
+        let raw = std::fs::read(&path).expect("read segoeui.ttf");
+        let font = FontRef::try_from_slice(&raw).expect("parse segoeui");
+        let upem = font.units_per_em().expect("units_per_em");
+        let em_px = 96.0f32;
+        let px_scale = em_to_px_scale(&font, em_px);
+        let factor = font.as_scaled(px_scale).scale_factor().vertical;
+        let expected = em_px / upem;
+        assert!(
+            (factor - expected).abs() < 1e-5,
+            "scale factor {factor} should match em_px/upem {expected}"
+        );
     }
 }

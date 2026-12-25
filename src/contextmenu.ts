@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 羽梦千景 Raku Inkyetta
 
-/** 轻量右键菜单：单实例、点击外部 / Esc / 滚动即关闭。 */
+/** 统一弹出菜单：单实例、支持图标 / 分割线 / 选中圆点 / 二级菜单，点击外部 / Esc / 滚动即关闭。 */
 
 import { icon, type IconName } from "./icons";
 import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
@@ -10,6 +10,10 @@ export interface MenuItem {
   label: string;
   /** 可选的菜单项图标。 */
   icon?: IconName;
+  /** 选中态：同层任一项传入布尔值时统一预留左侧圆点位，为 `true` 时显示品牌色圆点并加粗。 */
+  checked?: boolean;
+  /** 在此项上方插入一条分割线。 */
+  dividerBefore?: boolean;
   /** 置灰不可点。 */
   disabled?: boolean;
   /** 危险项：文字转为 --danger。 */
@@ -33,49 +37,99 @@ function labelNode(text: string): HTMLSpanElement {
   return node;
 }
 
-function closeSubmenu(): void {
+function dismissMenuEl(el: HTMLElement, immediate: boolean): void {
+  if (immediate) {
+    el.remove();
+    return;
+  }
+  el.classList.add("is-closing");
+  window.setTimeout(() => el.remove(), 60);
+}
+
+function appendMenuPrefix(button: HTMLButtonElement, item: MenuItem, hasChecks: boolean): void {
+  if (hasChecks) {
+    button.classList.add("ctx__item--marked");
+    button.setAttribute("role", "menuitemradio");
+    button.setAttribute("aria-checked", String(Boolean(item.checked)));
+    const mark = document.createElement("span");
+    mark.className = "dropdown__mark";
+    if (item.checked) {
+      button.classList.add("ctx__item--checked");
+      const dot = document.createElement("span");
+      dot.className = "dropdown__dot";
+      mark.appendChild(dot);
+    }
+    button.appendChild(mark);
+  } else if (item.icon) {
+    button.appendChild(icon(item.icon, "ctx__icon"));
+  }
+}
+
+function closeSubmenu(immediate = false): void {
+  window.clearTimeout(closeTimer);
+  closeTimer = 0;
   openSubmenuParent?.classList.remove("is-open");
   openSubmenuParent = null;
   if (!openSubmenuEl) return;
-  detachOverlayScrollbar(openSubmenuEl);
-  openSubmenuEl.remove();
+  const sub = openSubmenuEl;
   openSubmenuEl = null;
+  detachOverlayScrollbar(sub);
+  dismissMenuEl(sub, immediate);
 }
 
 function scheduleCloseSubmenu(): void {
   window.clearTimeout(closeTimer);
-  closeTimer = window.setTimeout(closeSubmenu, 120);
+  closeTimer = window.setTimeout(() => closeSubmenu(), 120);
 }
 
-/** 关闭当前右键菜单；传入 `within` 时仅关闭锚点位于该容器内的菜单。 */
-export function closeContextMenu(within?: HTMLElement): void {
+/** 当前是否存在展开的弹出菜单；传入 `anchor` 时判断是否为该锚点对应的菜单。 */
+export function isContextMenuOpen(anchor?: HTMLElement): boolean {
+  if (!openMenu) return false;
+  if (anchor) return openMenuAnchor === anchor;
+  return true;
+}
+
+/** 关闭当前弹出菜单；传入 `within` 时仅关闭锚点位于该容器内的菜单。 */
+export function closeContextMenu(within?: HTMLElement, immediate = false): void {
   if (within && (!openMenuAnchor || !within.contains(openMenuAnchor))) return;
   window.clearTimeout(closeTimer);
-  closeSubmenu();
-  openMenu?.remove();
-  openMenu = null;
+  closeTimer = 0;
+  closeSubmenu(immediate);
+  if (openMenu) {
+    const menu = openMenu;
+    openMenu = null;
+    dismissMenuEl(menu, immediate);
+  }
   openMenuAnchor = null;
-  cleanup?.();
+  const onCleanup = cleanup;
   cleanup = null;
+  onCleanup?.();
 }
 
 /** 在触发项右侧展开二级菜单，右侧放不下就翻到左边。 */
 function openSubmenu(parent: HTMLElement, items: MenuItem[]): void {
   window.clearTimeout(closeTimer);
   if (openSubmenuEl && openSubmenuParent === parent) return;
-  closeSubmenu();
+  closeSubmenu(true);
   openSubmenuParent = parent;
   parent.classList.add("is-open");
 
   const menu = document.createElement("div");
   menu.className = "ctx ctx--submenu";
   menu.setAttribute("role", "menu");
+  const hasChecks = items.some((item) => item.checked !== undefined);
   for (const item of items) {
+    if (item.dividerBefore) {
+      const sep = document.createElement("div");
+      sep.className = "ctx__sep";
+      sep.setAttribute("role", "separator");
+      menu.appendChild(sep);
+    }
     const button = document.createElement("button");
     button.type = "button";
     button.className = "ctx__item";
     button.setAttribute("role", "menuitem");
-    if (item.icon) button.appendChild(icon(item.icon, "ctx__icon"));
+    appendMenuPrefix(button, item, hasChecks);
     button.appendChild(labelNode(item.label));
     if (item.danger) button.classList.add("ctx__item--danger");
     if (item.disabled) {
@@ -97,15 +151,16 @@ function openSubmenu(parent: HTMLElement, items: MenuItem[]): void {
   attachOverlayScrollbar(menu)?.setInset(4).setPinned(true);
 
   const rect = parent.getBoundingClientRect();
+  const hostRect = parent.closest(".ctx")?.getBoundingClientRect() ?? rect;
   const size = menu.getBoundingClientRect();
-  const gap = 2;
-  let left = rect.right + gap;
+  const gap = 4;
+  let left = hostRect.right + gap;
   if (left + size.width > window.innerWidth - 4) {
-    left = Math.max(4, rect.left - size.width - gap);
+    left = Math.max(4, hostRect.left - size.width - gap);
   }
-  const top = Math.min(rect.top - 4, window.innerHeight - size.height - 4);
-  menu.style.left = `${left}px`;
-  menu.style.top = `${Math.max(4, top)}px`;
+  const top = Math.min(rect.top - 5, window.innerHeight - size.height - 4);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(Math.max(4, top))}px`;
   openSubmenuEl = menu;
 }
 
@@ -114,9 +169,15 @@ export function openContextMenu(
   items: MenuItem[],
   x: number,
   y: number,
-  options: { above?: boolean; alignRight?: boolean; onClose?: () => void; note?: string; anchor?: HTMLElement } = {},
+  options: {
+    above?: boolean;
+    alignRight?: boolean;
+    onClose?: () => void;
+    note?: string;
+    anchor?: HTMLElement;
+  } = {},
 ): void {
-  closeContextMenu();
+  closeContextMenu(undefined, true);
   if (items.length === 0) return;
 
   const menu = document.createElement("div");
@@ -130,15 +191,23 @@ export function openContextMenu(
     menu.appendChild(note);
   }
 
+  const hasChecks = items.some((item) => item.checked !== undefined);
   for (const item of items) {
+    if (item.dividerBefore) {
+      const sep = document.createElement("div");
+      sep.className = "ctx__sep";
+      sep.setAttribute("role", "separator");
+      menu.appendChild(sep);
+    }
     const button = document.createElement("button");
     button.type = "button";
     button.className = "ctx__item";
     button.setAttribute("role", "menuitem");
-    if (item.icon) button.appendChild(icon(item.icon, "ctx__icon"));
+    appendMenuPrefix(button, item, hasChecks);
     button.appendChild(labelNode(item.label));
     if (item.children && item.children.length > 0) {
       button.classList.add("ctx__item--parent");
+      button.setAttribute("aria-haspopup", "menu");
       const arrow = document.createElement("span");
       arrow.className = "ctx__arrow";
       arrow.textContent = "›";
@@ -147,13 +216,14 @@ export function openContextMenu(
     if (item.danger) button.classList.add("ctx__item--danger");
     if (item.disabled) {
       button.disabled = true;
-      button.addEventListener("mouseenter", closeSubmenu);
+      button.addEventListener("mouseenter", () => closeSubmenu());
     } else if (item.children && item.children.length > 0) {
       const children = item.children ?? [];
       button.addEventListener("mouseenter", () => openSubmenu(button, children));
       button.addEventListener("mouseleave", scheduleCloseSubmenu);
+      button.addEventListener("click", () => openSubmenu(button, children));
     } else {
-      button.addEventListener("mouseenter", closeSubmenu);
+      button.addEventListener("mouseenter", () => closeSubmenu());
       button.addEventListener("click", () => {
         closeContextMenu();
         void item.run?.();
@@ -174,8 +244,8 @@ export function openContextMenu(
   const top = options.above
     ? Math.max(gap, y - rect.height)
     : Math.min(y, window.innerHeight - rect.height - gap);
-  menu.style.left = `${Math.max(gap, left)}px`;
-  menu.style.top = `${Math.max(gap, top)}px`;
+  menu.style.left = `${Math.round(Math.max(gap, left))}px`;
+  menu.style.top = `${Math.round(Math.max(gap, top))}px`;
 
   const onPointerDown = (event: PointerEvent): void => {
     const target = event.target as Node | null;
@@ -193,7 +263,9 @@ export function openContextMenu(
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       event.stopPropagation();
+      const anchor = options.anchor;
       closeContextMenu();
+      anchor?.focus();
     }
   };
   const onScroll = (event: Event): void => {

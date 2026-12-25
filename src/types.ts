@@ -134,14 +134,22 @@ export interface Settings {
   viewMode: ViewMode;
   previewText: string;
   theme: ThemeMode;
+  /** 字体查看器主题是否跟随主程序。 */
+  viewerFollowTheme: boolean;
+  /** 字体查看器独立主题模式（关闭跟随时生效）。 */
+  viewerTheme: ThemeMode;
   /** 右侧详情面板是否展开（持久化）。 */
   detailOpen: boolean;
   /** 选中 / 取消选择时是否自动展开 / 收起详情面板。 */
   autoDetail: boolean;
+  /** 双击列表字体时是否直接用字体查看器打开（开启时禁用自动显示详情面板）。 */
+  dblClickOpenViewer: boolean;
   /** 是否持久启用开发者工具快捷键。 */
   devTools: boolean;
   /** 字体列表行是否显示悬停底色。 */
   rowHover: boolean;
+  /** 字体列表行是否显示深浅交错底色。 */
+  rowStripes: boolean;
   /** Mica 模式：关闭 / 仅侧栏 / 整个界面。 */
   micaMode: MicaMode;
   /** 启动与打开关于页时是否自动检查更新。 */
@@ -154,7 +162,11 @@ export interface Settings {
   disableMode: DisableMode;
   /** 下次启动时应用的禁用方式；空串表示没有待应用变更。 */
   disableModeNext: DisableMode | "";
+  /** 拖放文件到主窗口时执行的操作。 */
+  dropAction: DropAction;
 }
+
+export type DropAction = "none" | "install" | "view";
 
 export interface FontAxis {
   /** 四字符轴标签：wght / wdth / slnt / ital / opsz … */
@@ -264,6 +276,20 @@ export interface ViewerFontInfo {
   faceIndex: number;
   faces: ViewerFaceOption[];
   installable: boolean;
+  alreadyInstalled: boolean;
+}
+
+export interface ViewerInitialLaunch {
+  path: string;
+  single: boolean;
+  faceIndex: number;
+}
+
+export interface FileAssociationStatus {
+  associated: boolean;
+  hasAny: boolean;
+  overriddenExts: string[];
+  extensions: string[];
 }
 
 export interface ViewerOpenResult {
@@ -272,6 +298,7 @@ export interface ViewerOpenResult {
   entries: ViewerDirEntry[];
   activeIndex: number;
   font: ViewerFontInfo;
+  singleMode: boolean;
 }
 
 /** 预览文本为空时使用的默认文案（输入框留空 ≠ 没有预览文字）。 */
@@ -283,17 +310,22 @@ export const DEFAULT_SETTINGS: Settings = {
   viewMode: "preview",
   previewText: "",
   theme: "system",
+  viewerFollowTheme: true,
+  viewerTheme: "system",
   language: "system",
   autoCheckUpdates: true,
   updateSource: "github",
   ignoredUpdateVersion: "",
   detailOpen: true,
   autoDetail: false,
+  dblClickOpenViewer: false,
   devTools: false,
-  rowHover: false,
+  rowHover: true,
+  rowStripes: false,
   micaMode: "sidebar",
   disableMode: "dynamic",
   disableModeNext: "",
+  dropAction: "install",
 };
 
 const PROTECTION_KEYS: Record<Protection, string> = {

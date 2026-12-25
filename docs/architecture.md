@@ -6,7 +6,7 @@
 ## 运行形态
 
 - 三个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
-  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），启用原生文件拖放（侧栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；向主窗口拖入文件或文件夹时压暗窗口并在中央显示拖放提示，整窗范围松手后将路径交给安装程序直接读取进入确认清单；缺少安装程序或查看器时仍可独立运行。
+  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），使用可控原生文件拖放目标（按设置项 `DropAction` 切换「无操作 / 安装字体 / 查看字体」，「无操作」或存在模态弹窗时返回 `DROPEFFECT_NONE` 显示系统禁用光标；侧栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；在详情面板已展开时双击字体行会以单文件模式唤起 `fontfox-viewer.exe`；缺少安装程序或查看器时仍可独立运行。
   - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」、主窗口拖入文件/文件夹或字体查看器「安装」按钮唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。重复启动携带路径时通过临时交接文件与命名事件 `Local\FontFoxInstallerOpenPaths` 转发给已有实例并前置窗口。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
   - `fontfox-viewer.exe`：独立字体查看器模块，单窗口（`viewer`，`viewer.html`），启用原生拖放且允许独立多窗口运行；可由主程序「更多 → 字体查看器」唤起，也可单独运行、由命令行传入字体文件/文件夹路径或拖入文件/文件夹直接预览。支持 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 以及 `.woff` / `.woff2` 网页字体，结合当前目录（单层）字体浏览与详情侧栏，桌面字体可直接点击「安装」转交 `fontfox-installer.exe`。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
@@ -62,12 +62,14 @@
 | `src-tauri/src/export.rs` | 字体导出：原生保存/选择文件夹对话框、文件名清洗与重名处理 |
 | `src-tauri/src/install.rs` | 字体安装：原生文件/文件夹选择、目录递归扫描与元数据解析、重复检测、用户/系统字体安装与单次 UAC 提权工作进程 |
 | `src-tauri/src/elevation.rs` | 提权拉起自身子进程 |
+| `src-tauri/src/file_drop.rs` | 主窗口可控 Win32 OLE `IDropTarget`：按启用标志切换 `DROPEFFECT_COPY` / `DROPEFFECT_NONE`，并在拖入/离开/松手时向前端发送 `main-file-drop` 事件 |
+| `src-tauri/src/file_assoc.rs` | 字体查看器当前用户（`HKCU`）文件关联：注册/取消 `.ttf / .otf / .ttc / .otc / .woff / .woff2 / .fon / .fnt` 的 ProgID、`OpenWithProgids` 与 `RegisteredApplications`，保留系统字体默认图标与资源管理器缩略图预览扩展并调用 `SHChangeNotify` |
 | `src-tauri/src/fontchange.rs` | `WM_FONTCHANGE` 广播（后台线程） |
 | `src-tauri/src/config.rs` | `config.ini` 解析与原子写 |
 | `src-tauri/src/settings.rs` | 设置校验（枚举值、默认值） |
 | `src-tauri/src/library.rs` | `library.json` 读写（收藏 / 字体单） |
 | `src-tauri/src/i18n.rs` | 外挂语言包解析（`section.key`） |
-| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 主题设置变化，分别推送 `system-theme` 与 `app-theme` 事件实现多窗口同步 |
+| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 共享外观设置（`Theme`、`ViewerTheme`、`ViewerFollowTheme`、`RowHover`）变化，分别推送 `system-theme`、`app-theme`、`app-viewer-theme`、`app-viewer-follow-theme` 与 `app-row-hover` 事件实现多窗口同步 |
 | `src-tauri/src/mica.rs` | Windows 11 Mica 支持检测与窗口效果控制 |
 | `src-tauri/src/restore_dialog.rs` | 卸载恢复失败时的原生重试对话框 |
 | `src-tauri/src/update.rs` | 版本检查、Release 日志、更新下载与取消 |
@@ -85,15 +87,21 @@
 | `clean_missing` | `ids` | 同上 |
 | `export_fonts` | `items, labels` | 导出数量；单文件弹保存窗口，多文件弹文件夹窗口 |
 | `launch_installer` | `paths?` | 主程序或查看器拉起同目录 `fontfox-installer.exe`；携带 `paths` 时写入临时 JSON 并通过 `--paths-file` 传入，跳过主页直接扫描进入确认清单 |
-| `launch_viewer` | `path?` | 主程序拉起同目录 `fontfox-viewer.exe`；携带 `path` 时直接打开该字体或文件夹 |
-| `take_initial_viewer_path` | — | （查看器）读取并清空命令行传入的初始文件或文件夹路径 |
+| `launch_viewer` | `path?, single?, faceIndex?` | 主程序拉起同目录 `fontfox-viewer.exe`；携带 `path` 时直接打开该字体或文件夹，`single` 为 `true` 时以单文件模式打开指定 `faceIndex` |
+| `take_initial_viewer_launch` | — | （查看器）读取并清空命令行传入的初始打开参数（路径、`single` 模式与 `faceIndex`） |
 | `pick_viewer_font` | `labels` | （查看器）原生单选字体文件对话框（含 WOFF/WOFF2），返回路径或 `null` |
 | `pick_viewer_folder` | `labels` | （查看器）原生单选文件夹对话框，返回目录路径或 `null` |
-| `open_viewer_target` | `path` | （查看器）打开单个字体文件或文件夹，返回当前打开路径、所在目录、本层字体文件列表与首个字体元信息 |
+| `open_viewer_target` | `path, single?, faceIndex?` | （查看器）打开单个字体文件或文件夹；`single` 为 `true` 时仅解析单文件不扫描目录，否则返回所在目录本层字体文件列表与首个字体元信息 |
 | `inspect_viewer_font` | `path, faceIndex?` | （查看器）解析指定字体文件及指定 face 的完整元信息（名称、版本、版权、语言、特性、可变轴、TTC 全部 face 列表等） |
 | `peek_viewer_font_name` | `path` | （查看器）轻量读取单个字体文件的展示名称（供目录项悬停提示使用） |
 | `peek_viewer_font_names` | `paths` | （查看器）批量轻量读取桌面字体文件的展示名称（供目录列表后台填充悬停提示） |
-| `set_theme` | `theme` | （查看器）将主题模式（`system` / `light` / `dark`）写回 `config.ini`，由 `theme` 监听线程同步至全部运行中窗口 |
+| `set_theme` | `theme` | （查看器）更新主题模式（`system` / `light` / `dark`）并写回 `config.ini`：`ViewerFollowTheme` 为 `true` 时同时更新 `Theme` 与 `ViewerTheme`，否则仅更新 `ViewerTheme`，由 `theme` 监听线程同步至对应运行中窗口 |
+| `set_main_drop_enabled` | `enabled` | （主程序）动态切换主窗口原生文件拖放是否接受文件（关闭时拖放光标为系统禁用态） |
+| `viewer_association_status` | — | （主程序）查询字体查看器当前用户文件关联状态（是否已关联、是否存在残留项、受 `UserChoice` 覆盖的扩展名与受支持扩展名列表） |
+| `set_viewer_associations` | `appName` | （主程序）将受支持字体格式关联到同目录 `fontfox-viewer.exe`，保留系统图标与缩略图预览，返回最新状态 |
+| `clear_viewer_associations` | — | （主程序）取消全部由 FontFox 写入的字体查看器文件关联并恢复系统默认，返回最新状态 |
+| `open_default_apps_settings` | — | （主程序）通过 `ms-settings:defaultapps` 打开 Windows 默认应用设置页（已注册时直达 FontFox 字体查看器条目） |
+| `launch_main_app` | — | （查看器）激活已运行的 `fontfox.exe` 主窗口至前台，未运行时启动同目录 `fontfox.exe` |
 | `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
 | `take_initial_install_paths` | — | （安装程序）读取并清空命令行传入的初始文件/文件夹路径 |
 | `pick_install_files` | `labels` | （安装程序）原生多选字体文件对话框，返回选中路径列表或 `null` |
@@ -161,7 +169,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`language`、`detailOpen`、`autoDetail`、`devTools`、`rowHover`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
+- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`detailOpen`、`autoDetail`、`dblClickOpenViewer`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
   （预览文字只在会话内，不写入配置）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。

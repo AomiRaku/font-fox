@@ -28,46 +28,42 @@ const appWindow = getCurrentWindow();
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 
 const dom = {
-  theme: byId<HTMLButtonElement>("theme"),
   winMin: byId<HTMLButtonElement>("win-min"),
   winMax: byId<HTMLButtonElement>("win-max"),
   winClose: byId<HTMLButtonElement>("win-close"),
 };
 
-const THEME_ORDER: ThemeMode[] = ["system", "light", "dark"];
-
 let settings: Settings = { ...DEFAULT_SETTINGS };
 let nativeTheme: ResolvedTheme | null = null;
 let viewer: ViewerController | null = null;
 
+function activeThemeMode(): ThemeMode {
+  return settings.viewerFollowTheme ? settings.theme : settings.viewerTheme;
+}
+
 function resolveTheme(): ResolvedTheme {
-  if (settings.theme === "system") {
+  const mode = activeThemeMode();
+  if (mode === "system") {
     return nativeTheme ?? (systemTheme.matches ? "dark" : "light");
   }
-  return settings.theme;
+  return mode;
 }
 
 function applyTheme(): void {
+  const mode = activeThemeMode();
   const resolved = resolveTheme();
   document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.themeMode = settings.theme;
+  document.documentElement.dataset.themeMode = mode;
   try {
-    localStorage.setItem("fontfox.themeMode", settings.theme);
+    localStorage.setItem("fontfox.viewerThemeMode", mode);
   } catch {
     /* localStorage 不可用时不影响主题应用 */
   }
   void appWindow.setTheme(resolved).catch(() => undefined);
 }
 
-function syncThemeButton(): void {
-  const mode = settings.theme;
-  const next = THEME_ORDER[(THEME_ORDER.indexOf(mode) + 1) % THEME_ORDER.length] ?? "system";
-  const label = t("theme.hint", {
-    current: t(`theme.${mode}`),
-    next: t(`theme.${next}`),
-  });
-  dom.theme.title = label;
-  dom.theme.setAttribute("aria-label", label);
+function applyRowHover(): void {
+  document.documentElement.dataset.rowHover = settings.rowHover ? "on" : "off";
 }
 
 async function syncWindowMica(): Promise<void> {
@@ -100,7 +96,7 @@ async function syncWindowMica(): Promise<void> {
 async function syncMaximizeState(): Promise<void> {
   try {
     const max = await appWindow.isMaximized();
-    document.documentElement.classList.toggle("is-maximized", max);
+    document.documentElement.dataset.maximized = String(max);
     const label = t(max ? "window.restore" : "window.maximize");
     dom.winMax.title = label;
     dom.winMax.setAttribute("aria-label", label);
@@ -323,15 +319,14 @@ async function boot(): Promise<void> {
     nativeTheme = null;
   }
   applyTheme();
-  syncThemeButton();
+  applyRowHover();
   await syncWindowMica();
   await syncMaximizeState();
 
-  const applyThemeChange = (next: ThemeMode, persist: boolean): void => {
-    const prevResolved = resolveTheme();
-    settings.theme = next;
+  const syncEffectiveTheme = (): void => {
+    const prevResolved =
+      document.documentElement.dataset.theme === "dark" ? "dark" : "light";
     applyTheme();
-    syncThemeButton();
     const resolvedChanged = resolveTheme() !== prevResolved;
     if (settings.micaMode === "full" || resolvedChanged) {
       void syncWindowMica();
@@ -339,16 +334,18 @@ async function boot(): Promise<void> {
     if (resolvedChanged) {
       viewer?.refreshPreview();
     }
+  };
+
+  const applyThemeChange = (next: ThemeMode, persist: boolean): void => {
+    if (settings.viewerFollowTheme) {
+      settings.theme = next;
+    }
+    settings.viewerTheme = next;
+    syncEffectiveTheme();
     if (persist) {
       void api.setTheme(next).catch(() => undefined);
     }
   };
-
-  dom.theme.addEventListener("click", () => {
-    const index = THEME_ORDER.indexOf(settings.theme);
-    const next = THEME_ORDER[(index + 1) % THEME_ORDER.length] ?? "system";
-    applyThemeChange(next, true);
-  });
 
   const onSystemThemeUpdated = (): void => {
     applyTheme();
@@ -358,16 +355,40 @@ async function boot(): Promise<void> {
 
   void listen<string>("system-theme", (event) => {
     nativeTheme = event.payload === "light" ? "light" : "dark";
-    if (settings.theme === "system") onSystemThemeUpdated();
+    if (activeThemeMode() === "system") onSystemThemeUpdated();
   });
   void listen<string>("app-theme", (event) => {
     const next: ThemeMode =
       event.payload === "light" || event.payload === "dark" ? event.payload : "system";
     if (settings.theme === next) return;
-    applyThemeChange(next, false);
+    settings.theme = next;
+    if (settings.viewerFollowTheme) {
+      syncEffectiveTheme();
+    }
+  });
+  void listen<string>("app-viewer-theme", (event) => {
+    const next: ThemeMode =
+      event.payload === "light" || event.payload === "dark" ? event.payload : "system";
+    if (settings.viewerTheme === next) return;
+    settings.viewerTheme = next;
+    if (!settings.viewerFollowTheme) {
+      syncEffectiveTheme();
+    }
+  });
+  void listen<boolean>("app-viewer-follow-theme", (event) => {
+    const next = Boolean(event.payload);
+    if (settings.viewerFollowTheme === next) return;
+    settings.viewerFollowTheme = next;
+    syncEffectiveTheme();
+  });
+  void listen<boolean>("app-row-hover", (event) => {
+    const next = Boolean(event.payload);
+    if (settings.rowHover === next) return;
+    settings.rowHover = next;
+    applyRowHover();
   });
   systemTheme.addEventListener("change", () => {
-    if (nativeTheme === null && settings.theme === "system") onSystemThemeUpdated();
+    if (nativeTheme === null && activeThemeMode() === "system") onSystemThemeUpdated();
   });
 
   // 监测屏幕缩放变化（跨 DPI 屏幕拖动窗口时重绘清晰位图）
@@ -467,12 +488,17 @@ async function boot(): Promise<void> {
     showAlert,
     hasOpenModal: () => modalStack.length > 0,
     bindInputMenu,
+    getThemeMode: () => activeThemeMode(),
+    setThemeMode: (mode) => {
+      if (activeThemeMode() === mode) return;
+      applyThemeChange(mode, true);
+    },
   });
 
   void appWindow.onDragDropEvent((event) => {
     const payload = event.payload;
     if (payload.type === "enter" || payload.type === "over") {
-      if (modalStack.length > 0 || viewer?.isBusy()) {
+      if (modalStack.length > 0 || viewer?.isBusy() || !viewer?.hasFont()) {
         hideDropOverlay();
         return;
       }
@@ -490,16 +516,19 @@ async function boot(): Promise<void> {
     }
   });
 
-  const initialPath = await api.takeInitialViewerPath().catch(() => null);
-  if (initialPath) {
+  const initialLaunch = await api.takeInitialViewerLaunch().catch(() => null);
+  if (initialLaunch) {
     viewer.showLoading();
   }
 
   await revealWindow();
   hideSplash();
 
-  if (initialPath) {
-    void viewer.openPath(initialPath);
+  if (initialLaunch) {
+    void viewer.openPath(initialLaunch.path, {
+      single: initialLaunch.single,
+      faceIndex: initialLaunch.faceIndex,
+    });
   }
 }
 

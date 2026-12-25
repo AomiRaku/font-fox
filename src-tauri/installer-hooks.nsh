@@ -12,11 +12,14 @@
 Var FontFoxRestoreFailed
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; 更新模式不恢复字体、不删除用户数据
+  ; 更新模式不恢复字体、不删除用户数据、不清除文件关联
   ${GetOptions} $CMDLINE "/UPDATE" $2
   ${IfNot} ${Errors}
     Goto FontFoxRestoreDone
   ${EndIf}
+  ; 卸载时清理当前用户已注册的字体查看器文件关联
+  IfFileExists "$INSTDIR\fontfox.exe" 0 +2
+    ExecWait '"$INSTDIR\fontfox.exe" --clear-associations'
   StrCpy $0 ""
   ; 恢复失败时保留 %USERPROFILE%\.FontFox，避免隔离字体被连目录删除
   StrCpy $FontFoxRestoreFailed "0"
