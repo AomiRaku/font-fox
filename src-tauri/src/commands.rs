@@ -837,7 +837,7 @@ pub async fn list_languages() -> Vec<crate::i18n::LanguageInfo> {
         .await
         .unwrap_or_default()
 }
-/// 切换禁用方式：先在旧模式下恢复，再切到新模式并按原集合重新禁用。
+/// 切换禁用方式：先恢复当前模式已停用的字体，再切到目标模式并重新停用。
 #[tauri::command]
 pub async fn set_disable_mode(
     _app: tauri::AppHandle,
@@ -908,7 +908,7 @@ fn set_disable_mode_sync(mode: String) -> Result<ModeSwitchReport, String> {
             .collect()
     };
 
-    // 1. 在旧模式下恢复启用；失败则中止切换，保持原模式不变
+    // 1. 恢复当前模式已停用的字体；失败则中止切换，保持当前模式不变
     if current == "dynamic" {
         crate::mode::restore_all()
             .map_err(|err| format!("Failed to restore isolated fonts: {}", err))?;
@@ -1127,7 +1127,7 @@ pub async fn remove_extra_disabled(paths: Vec<String>) -> Result<usize, String> 
     .await
     .map_err(|err| format!("Font file operation failed: {err}"))?
 }
-/// 详情面板需要的附加字段（列表接口不再携带）。
+/// 详情面板所需的附加字段（按需查询，不包含在列表返回中）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontExtras {

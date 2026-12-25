@@ -190,7 +190,7 @@ export class OverlayScrollbar {
   };
 }
 
-/** 让一个滚动容器改用悬浮滚动条（重复调用无副作用）。 */
+/** 为滚动容器挂载悬浮滚动条（重复调用无副作用）。 */
 export function attachOverlayScrollbar(target: HTMLElement | null): OverlayScrollbar | null {
   if (!target) return null;
   const existing = instances.get(target);

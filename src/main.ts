@@ -1436,7 +1436,7 @@ function ensurePinBand(): PinBand {
   return pinBand;
 }
 
-/** 本次切换要旋转三角的分组，rebuild 时消费一次。 */
+/** 本次切换要旋转加减号的分组，rebuild 时消费一次。 */
 let spinChevron: { key: string; dir: "expand" | "collapse" } | null = null;
 
 function toggleGroup(key: string): void {
@@ -3945,7 +3945,7 @@ function renderSidebar(): void {
     }
 
     const marker = el("span", "sidebar__marker");
-    // 老数据没有颜色：按序号分配一个，避免全是同一个色
+    // 缺少颜色字段时按序号分配，避免重复同色
     const color = collection.color || COLLECTION_COLORS[index % COLLECTION_COLORS.length];
     marker.style.setProperty("--marker", `#${color}`);
     item.appendChild(marker);
@@ -4917,7 +4917,7 @@ async function boot(): Promise<void> {
     state.library = { ...DEFAULT_LIBRARY };
   }
 
-  // 老数据没有标记色：补一个未被占用的颜色并落盘，避免序号变化导致换色
+  // 缺少标记色时补一个未占用的颜色并落盘，避免序号变化导致换色
   let colored = false;
   for (const collection of state.library.collections) {
     if (!collection.color) {
@@ -4933,7 +4933,7 @@ async function boot(): Promise<void> {
   applyRowHover();
   syncGroupButton();
 
-  // 滚动条改为悬浮：不占轨道，滚动时浮在右侧
+  // 为滚动容器挂载悬浮滚动条：不占轨道，滚动时浮在右侧
   attachOverlayScrollbar(dom.viewport);
   attachOverlayScrollbar(dom.collections);
 

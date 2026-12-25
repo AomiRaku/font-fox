@@ -246,7 +246,7 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
   return { box, apply: paint };
 }
 
-/** 可变字体的可调轴；旧数据没有 axes 时用 wght 范围兜底。 */
+/** 可变字体的可调轴；未提供 axes 时用 wght 范围兜底。 */
 function axesOf(entry: FontEntry): FontAxis[] {
   if (entry.axes?.length) return entry.axes;
   if (entry.variable && entry.weightMax > entry.weightMin) {

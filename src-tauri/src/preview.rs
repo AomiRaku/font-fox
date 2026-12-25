@@ -121,7 +121,7 @@ pub fn render(
         .map_err(|error| format!("Failed to parse font: {error}"))?;
     if axes.is_empty() {
         if weight > 0.0 {
-            // 兼容旧调用：只传字重时实例化 wght。
+            // 仅传入字重时，按 wght 轴实例化。
             font.set_variation(b"wght", weight);
         }
     } else {

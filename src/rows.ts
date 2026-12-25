@@ -231,12 +231,11 @@ export interface GroupRowOptions {
   /** 是否在顶部压一条分隔线（首个分组不需要）。 */
   divided?: boolean;
   onToggle: () => void;
-  /** 本次切换方向，只给被点击的那个分组加旋转动画。 */
-  /** 仅在首次渲染时播放三角旋转（之后滚动重建不再重播）。 */
+  /** 切换方向：仅在首次渲染时播放加减号旋转动画，滚动重建时不重播。 */
   spin?: "expand" | "collapse" | null;
 }
 
-/** 分组头元素：色带 + 箭头 + 标签 + 计数。吸顶时复用同一个构造函数。 */
+/** 分组头元素：色带 + 加减号 + 标签 + 计数。吸顶时复用同一个构造函数。 */
 export function buildGroupBand(
   label: string,
   count: number,

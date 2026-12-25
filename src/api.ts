@@ -122,7 +122,7 @@ export const api = {
   removeExtraDisabled: (paths: string[]) =>
     invoke<number>("remove_extra_disabled", { paths }),
 
-  /** 详情面板需要的附加字段（列表接口不再携带）。 */
+  /** 详情面板所需的附加字段（按需查询，不包含在列表返回中）。 */
   fontExtras: (ids: string[]) =>
     invoke<Array<{ id: string; families: string[]; version: string; copyright: string }>>(
       "font_extras",

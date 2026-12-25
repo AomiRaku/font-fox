@@ -458,7 +458,7 @@ a {
   overflow: hidden;
 }
 
-/* 预览输入框自身带底色，外层不再重复铺一层 */
+/* 预览输入框自身带底色，外层保持透明避免叠加 */
 .cluster--preview {
   background: transparent;
 }
@@ -660,7 +660,6 @@ html[data-focused="false"] .icon-btn--window {
 
 /* 窗口按钮：与图标按钮同尺寸，仅关闭键用红 */
 
-/* 主题按钮：深色显示太阳，浅色显示月亮 */
 /* 主题按钮三态：跟随系统用显示器图标，浅色用太阳，深色用月亮 */
 .icon-auto {
   display: none;
@@ -1028,7 +1027,6 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
   color: var(--muted);
 }
 
-/* 不可操作的行：锁常驻在操作列位置 */
 /* 预览行 */
 
 .row__meta {
@@ -1070,7 +1068,7 @@ html[data-view="preview"] .list-head[data-mode="compact"] {
   line-height: 1.15;
 }
 
-/* 行内样字按原尺寸贴图，超出部分由 .row__preview 裁切（与原来的 ellipsis 一致） */
+/* 行内样字按实际尺寸贴图，超出部分由 .row__preview 裁切 */
 .row__preview-img {
   display: block;
   width: auto;
@@ -1333,9 +1331,7 @@ textarea:disabled {
   color: var(--ink-soft);
 }
 
-/* 三角与右侧横线同色；整条标题作为一个 hover 整体 */
-/* 红色加号 / 减号：两条 2px 线交叉成加号；展开时整体转 90°，原来的横线淡出，
-   转过来的竖线就成了唯一的横线（减号） */
+/* 分组展开加减号：两条 9×2.5px 线交叉成加号；展开时整体旋转 90° 且横线淡出，竖线转为减号 */
 .group__sign {
   position: relative;
   width: 10px;
@@ -1565,7 +1561,7 @@ textarea:disabled {
 }
 
 
-/* 这些容器改用悬浮滚动条：隐藏原生滚动条且不占位 */
+/* 使用悬浮滚动条的容器：隐藏原生滚动条且不占位 */
 .viewport,
 .detail__scroll,
 .sidebar__collections,
