@@ -19,6 +19,8 @@ pub const APP_THEME_EVENT: &str = "app-theme";
 pub const APP_VIEWER_THEME_EVENT: &str = "app-viewer-theme";
 /// 事件名：字体查看器是否跟随主程序主题开关变化，值为 `bool`。
 pub const APP_VIEWER_FOLLOW_THEME_EVENT: &str = "app-viewer-follow-theme";
+/// 事件名：字体查看器侧栏上次展开状态变化，值为 `bool`。
+pub const APP_VIEWER_SIDEBAR_OPEN_EVENT: &str = "app-viewer-sidebar-open";
 /// 事件名：行悬停高亮开关变化，值为 `bool`。
 pub const APP_ROW_HOVER_EVENT: &str = "app-row-hover";
 
@@ -67,6 +69,7 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
         let mut last_app_theme = normalized_theme(&initial_cfg.theme).to_string();
         let mut last_viewer_theme = normalized_theme(&initial_cfg.viewer_theme).to_string();
         let mut last_viewer_follow = initial_cfg.viewer_follow_theme;
+        let mut last_viewer_sidebar_open = initial_cfg.viewer_sidebar_open;
         let mut last_row_hover = initial_cfg.row_hover;
         let mut ticks = 0u32;
 
@@ -91,6 +94,10 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
                 if cfg.viewer_follow_theme != last_viewer_follow {
                     last_viewer_follow = cfg.viewer_follow_theme;
                     let _ = app.emit(APP_VIEWER_FOLLOW_THEME_EVENT, last_viewer_follow);
+                }
+                if cfg.viewer_sidebar_open != last_viewer_sidebar_open {
+                    last_viewer_sidebar_open = cfg.viewer_sidebar_open;
+                    let _ = app.emit(APP_VIEWER_SIDEBAR_OPEN_EVENT, last_viewer_sidebar_open);
                 }
                 if cfg.row_hover != last_row_hover {
                     last_row_hover = cfg.row_hover;

@@ -37,6 +37,7 @@
   --group-h: 28px;
   --fmenu-tab-h: 34px;
   --detail-w: 300px;
+  --batch-bar-h: 64px;
   --sidebar-w: 220px;
   --indicator-w: 6px;
   --indicator-h: 20px;
@@ -351,7 +352,90 @@ a {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
   border-right: 1px solid var(--line);
+}
+
+/* 底部多选操作栏：从列表底边向上升起，浮于列表上方不挤压内容 */
+.batch-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  height: var(--batch-bar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: 0 var(--sp-4);
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  transform: translateY(100%);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition:
+    transform 160ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 160ms ease-out;
+}
+
+html[data-mica="full"] .batch-bar {
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(18px);
+}
+
+.batch-bar.is-open {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .batch-bar {
+    transition: none;
+  }
+}
+
+.batch-bar__info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.batch-bar__title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-bar__sub {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-bar__actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.batch-bar__sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--sp-1);
+  background: var(--line);
+  flex: 0 0 auto;
 }
 
 /* ── 4. 标题栏 ───────────────────────────────────────────────────── */
@@ -443,7 +527,7 @@ a {
 
 /* 分段控件 */
 
-/* 视图切换（紧凑 / 预览）：两格等宽，高亮块固定半宽，只做水平位移 */
+/* 视图切换（紧凑 / 预览 / 宫格）：三格等宽，高亮块固定单格宽，只做水平位移 */
 .cluster {
   position: relative;
   display: flex;
@@ -451,31 +535,27 @@ a {
   gap: 0;
   height: var(--control-h);
   padding: 0;
-  background: var(--control-bg);
+  background: transparent;
   border-radius: var(--radius);
   flex: 0 0 auto;
+  transition: background-color 50ms ease-out;
 }
 
-/* 只有视图切换需要裁切：高亮块永远不越出控件边界 */
+/* 只有视图切换需要裁切：高亮块永远不越出控件边界；常态透明、悬停显示底色 */
 .cluster--view {
+  --seg-inset: 3px;
   overflow: hidden;
 }
 
-/* 预览输入框自身带底色，外层保持透明避免叠加 */
-.cluster--preview {
-  background: transparent;
-}
-
-/* 高亮块比格子小一圈，四周留等宽内边距 */
-.cluster--view {
-  --seg-inset: 3px;
+.cluster--view:hover {
+  background: var(--control-bg);
 }
 
 .seg-thumb {
   position: absolute;
   top: var(--seg-inset);
   left: var(--seg-inset);
-  width: calc(50% - var(--seg-inset) * 2);
+  width: calc(100% / 3 - var(--seg-inset) * 2);
   height: calc(100% - var(--seg-inset) * 2);
   background: var(--seg-thumb-bg);
   border-radius: var(--radius);
@@ -486,6 +566,10 @@ a {
 /* 整格平移：自身宽度 + 两侧内边距，等于一格的宽度 */
 .cluster--view[data-active="preview"] .seg-thumb {
   transform: translateX(calc(100% + var(--seg-inset) * 2));
+}
+
+.cluster--view[data-active="grid"] .seg-thumb {
+  transform: translateX(calc(200% + var(--seg-inset) * 4));
 }
 
 /* 首次定位不做动画，避免启动时从左边滑过去 */
@@ -555,13 +639,6 @@ a {
 .input:focus {
   background-color: var(--control-bg-active);
   background-size: 100% 3px;
-}
-
-.input--preview {
-  flex: 0 1 180px;
-  width: 180px;
-  min-width: 120px;
-  padding-right: 26px;
 }
 
 /* 输入框右侧的一键清空按钮，只在有内容时出现 */
@@ -731,6 +808,17 @@ html[data-maximized="true"] .icon-restore {
   column-gap: var(--sp-4);
 }
 
+.list-head[data-mode="grid"] {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+.list-head[data-mode="grid"] .col {
+  width: auto;
+  flex: 0 0 auto;
+}
+
 /* 表头左侧的选中槽：点击全选 / 取消全选当前列表 */
 .list-head__select-all {
   position: absolute;
@@ -768,8 +856,9 @@ html[data-maximized="true"] .icon-restore {
   background: var(--brand-deep);
 }
 
-html[data-view="compact"] .list-head[data-mode="preview"],
-html[data-view="preview"] .list-head[data-mode="compact"] {
+html[data-view="compact"] .list-head:not([data-mode="compact"]),
+html[data-view="preview"] .list-head:not([data-mode="preview"]),
+html[data-view="grid"] .list-head:not([data-mode="grid"]) {
   display: none;
 }
 
@@ -1097,6 +1186,314 @@ html[data-row-stripes="off"] .row--alt:not(.row--selected) {
 
 .row__preview--fallback {
   color: var(--muted);
+}
+
+.row__preview--loading {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+@keyframes preview-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.preview-img--fade {
+  animation: preview-fade-in 400ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-img--fade {
+    animation: none;
+  }
+}
+
+/* ── 宫格视图 ─────────────────────────────────────────────────────── */
+
+.grid-row {
+  --grid-card-w: 184px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols, 4), var(--grid-card-w));
+  justify-content: start;
+  gap: var(--sp-3);
+  padding: 6px var(--sp-4);
+  box-sizing: border-box;
+  user-select: none;
+}
+
+.grid-row--first {
+  padding-top: var(--sp-3);
+}
+
+.grid-row--last {
+  padding-bottom: var(--sp-3);
+}
+
+.grid-row--family-child {
+  padding-left: 48px;
+}
+
+.grid-row--family-child::before {
+  content: "";
+  position: absolute;
+  left: 32px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: var(--family-line);
+}
+
+.grid-row--family-child.grid-row--family-start::before {
+  top: 6px;
+}
+
+.grid-row--family-child.grid-row--family-end::before {
+  bottom: 6px;
+}
+
+.row.card {
+  position: relative;
+  left: auto;
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: var(--grid-card-w);
+  height: 100%;
+  padding: var(--sp-3) var(--sp-3) 10px var(--sp-3);
+  background: var(--bg-raised);
+  border: 0;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+html[data-mica="full"] .row.card {
+  background: color-mix(in srgb, var(--bg-raised) 55%, transparent);
+}
+
+.row.card.row--selected,
+.row.card.row--selected:hover {
+  background-color: var(--row-selected);
+  box-shadow: none;
+}
+
+/* 选中标记：圆心位于 (-6px, -6px)、半径 28px 的偏心圆扇形，由卡片 overflow: hidden 裁切 */
+.row.card.row--selected::after {
+  left: -34px;
+  top: -34px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  transform: none;
+  z-index: 2;
+}
+
+.row.card .row__gutter {
+  left: 0;
+  top: 0;
+  bottom: auto;
+  width: 24px;
+  height: 24px;
+  overflow: hidden;
+  z-index: 4;
+}
+
+.row.card .row__gutter::after {
+  left: -34px;
+  top: -34px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  transform: none;
+}
+
+/* 收藏标记：同圆心 (-6px, -6px)、半径 19px 的更小圆扇形，叠在选中扇形上层 */
+.row.card .row__favorite,
+.row.card.row--selected .row__favorite {
+  left: -25px;
+  top: -25px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  transform: none;
+  z-index: 3;
+}
+
+/* 右上角悬浮标记容器（字族样式数 / 可变字体 V），不挤压卡片布局 */
+.card__badges {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  pointer-events: none;
+}
+
+.card__badge {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg-raised) 86%, var(--ink));
+  color: var(--ink-soft);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.card__badges .card__badge--family {
+  gap: 1px;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 2px 0 5px;
+  background: color-mix(in srgb, var(--bg-raised) 86%, var(--ink));
+  color: var(--ink-soft);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+}
+
+.card__badges .card__badge--family .family__expand-chevron {
+  width: 11px;
+  height: 11px;
+}
+
+.card__badges .card__badge--family:hover,
+.card__badges .card__badge--family.family__expand--hover-retained {
+  background: color-mix(in srgb, var(--bg-raised) 76%, var(--ink));
+  color: var(--ink);
+}
+
+.card__badge--variable {
+  font-style: italic;
+  padding: 0 6px 0 5px;
+}
+
+.card__preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: flex-start;
+  overflow: hidden;
+  color: var(--ink);
+}
+
+.card__preview-img {
+  display: block;
+  max-width: 100%;
+}
+
+.card__preview-placeholder {
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.card__preview--fallback {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: normal;
+  line-height: 1.4;
+}
+
+.row--hidden .card__preview {
+  opacity: 0.45;
+}
+
+.card__foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+  min-width: 0;
+}
+
+.card__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.card__title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.card__name {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.row--hidden .card__name {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--ink) 50%, transparent);
+}
+
+.row--missing .card__name {
+  color: color-mix(in srgb, var(--danger) 72%, transparent);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--ink) 50%, transparent);
+}
+
+.card__style {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row--hidden .card__style {
+  color: var(--muted);
+}
+
+.card__sub {
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card__switch {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* 卡片右侧开关的等待旋转圈放到开关左侧，避免被卡片右边缘裁切 */
+.card__switch .switch::after {
+  left: auto;
+  right: calc(100% + 6px);
 }
 
 /* 标签：纯色块，无描边 */
@@ -2423,28 +2820,6 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
   background: transparent;
 }
 
-/* 多选视图：停用 / 启用按钮横向撑满剩余宽度 */
-.detail__actions .btn.detail__actions-grow {
-  flex: 1 1 auto;
-}
-
-/* 多选视图：主操作行与「反向选择」行紧挨着，只留一个 8px 间距 */
-.detail__actions--primary {
-  margin-bottom: 0;
-}
-
-/* 反向选择：独占一整行，位于停用 / 删除按钮上方 */
-.detail__actions--secondary {
-  justify-content: stretch;
-  min-height: 0;
-  margin-bottom: var(--sp-2);
-  padding-top: 0;
-}
-
-.detail__actions--secondary .btn {
-  flex: 1 1 auto;
-}
-
 /* ──────────────────────────────────────────────────────────────
    启用状态开关 / 可排序表头 / 分组动画
    ────────────────────────────────────────────────────────────── */
@@ -3216,6 +3591,7 @@ html[data-detail="closed"] .pane--detail {
 
 /* 样式数量标签：灰底矩形，文字 + 右侧箭头，整块可点 */
 .family__expand {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -3228,6 +3604,7 @@ html[data-detail="closed"] .pane--detail {
   color: var(--ink-soft);
   font: inherit;
   font-size: var(--fs-xs);
+  white-space: nowrap;
 }
 
 .family__expand:hover {
@@ -4688,6 +5065,11 @@ html[data-focused="false"] .viewer-titlebar__title {
   display: none;
 }
 
+.viewer-sidebar-open__label {
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
 .viewer-face-slot {
   flex: 0 1 auto;
   min-width: 0;
@@ -4855,7 +5237,7 @@ html[data-mica="full"] .viewer-canvas {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  padding-bottom: var(--sp-4);
+  padding-bottom: var(--sp-2);
   border-bottom: 1px solid var(--line);
 }
 
@@ -4897,7 +5279,7 @@ html[data-mica="full"] .viewer-canvas {
   display: flex;
   flex-direction: column;
   gap: 0;
-  padding: var(--sp-4) 0 0;
+  padding: var(--sp-2) 0 0;
 }
 
 .viewer-specimen__line {
@@ -5011,6 +5393,11 @@ html[data-detail-ready="true"] .viewer-sidebar {
 .viewer-sidebar__close {
   margin-left: auto;
   align-self: center;
+}
+
+.viewer-sidebar__close svg {
+  width: 16px;
+  height: 16px;
 }
 
 .viewer-tab {

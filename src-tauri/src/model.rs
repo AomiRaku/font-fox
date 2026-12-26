@@ -202,6 +202,12 @@ pub struct Settings {
     /// 字体查看器独立主题模式（关闭跟随时生效）。
     #[serde(default = "default_theme")]
     pub viewer_theme: String,
+    /// 每次打开字体查看器时侧栏是否默认保持显示（关闭则保留上次状态）。
+    #[serde(default)]
+    pub viewer_keep_sidebar_open: bool,
+    /// 字体查看器侧栏上次展开状态。
+    #[serde(default = "default_true")]
+    pub viewer_sidebar_open: bool,
     /// 界面语言：`system` 表示跟随系统，其余为语言文件名（如 `zh-cn`）。
     pub language: String,
     /// 启动与打开关于页时是否自动检查更新。
@@ -216,10 +222,10 @@ pub struct Settings {
     /// 右侧详情面板是否展开。
     #[serde(default = "default_true")]
     pub detail_open: bool,
-    /// 选中 / 取消选择时是否自动展开 / 收起详情面板。
+    /// 紧凑列表模式下选中 / 取消选择时是否自动显示 / 隐藏侧栏。
     #[serde(default)]
     pub auto_detail: bool,
-    /// 双击列表字体时是否直接用字体查看器打开（开启时禁用自动显示详情面板）。
+    /// 双击列表字体时是否直接用字体查看器打开（开启时禁用紧凑列表模式自动显示侧栏）。
     #[serde(default)]
     pub dbl_click_open_viewer: bool,
     /// 主窗口拖放文件执行的操作：`none`、`install` 或 `view`。
@@ -229,10 +235,10 @@ pub struct Settings {
     #[serde(default)]
     pub dev_tools: bool,
     /// 字体列表行是否显示悬停底色。
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub row_hover: bool,
     /// 字体列表行是否显示深浅交错底色。
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub row_stripes: bool,
     /// Mica 模式：off / sidebar / full。
     #[serde(default = "default_mica_mode")]
@@ -277,6 +283,8 @@ impl Default for Settings {
             theme: default_theme(),
             viewer_follow_theme: true,
             viewer_theme: default_theme(),
+            viewer_keep_sidebar_open: false,
+            viewer_sidebar_open: true,
             disable_mode: default_disable_mode(),
             disable_mode_next: String::new(),
             language: "system".to_string(),
@@ -288,8 +296,8 @@ impl Default for Settings {
             dbl_click_open_viewer: false,
             drop_action: default_drop_action(),
             dev_tools: false,
-            row_hover: true,
-            row_stripes: false,
+            row_hover: false,
+            row_stripes: true,
             mica_mode: default_mica_mode(),
         }
     }

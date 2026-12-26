@@ -54,14 +54,16 @@ pub fn run() {
         .manage(AppState::default())
         .manage(main_drop_state)
         .setup(move |app| {
+            let ((init_w, init_h), (min_w, min_h)) =
+                resolve_window_size(app, (1346.0, 944.0), (1120.0, 760.0));
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("FontFox")
-            .inner_size(1180.0, 760.0)
-            .min_inner_size(1120.0, 760.0)
+            .inner_size(init_w, init_h)
+            .min_inner_size(min_w, min_h)
             .resizable(true)
             .center()
             .background_color(tauri::window::Color(0, 0, 0, 0))
@@ -113,6 +115,7 @@ pub fn run() {
             commands::set_viewer_associations,
             commands::clear_viewer_associations,
             commands::open_default_apps_settings,
+            commands::reveal_window,
             mica::mica_supported,
             mica::set_window_mica,
             commands::app_info,
@@ -147,6 +150,23 @@ pub fn run() {
         .expect("FontFox failed to start");
 }
 
+/// 根据初始设置与系统主题计算窗口是否需要透明 Mica 表面及首帧底色。
+fn initial_window_surface(use_mica: bool, theme_mode: &str) -> (bool, tauri::window::Color) {
+    let dark = match theme_mode {
+        "dark" => true,
+        "light" => false,
+        _ => !theme::apps_use_light(),
+    };
+    let bg = if use_mica {
+        tauri::window::Color(0, 0, 0, 0)
+    } else if dark {
+        tauri::window::Color(0x11, 0x12, 0x14, 0xFF)
+    } else {
+        tauri::window::Color(0xF7, 0xF7, 0xF8, 0xFF)
+    };
+    (dark, bg)
+}
+
 /// 独立字体安装模块（`fontfox-installer.exe`）入口。
 pub fn run_installer() {
     let args: Vec<String> = std::env::args().collect();
@@ -163,13 +183,17 @@ pub fn run_installer() {
         return;
     };
 
+    let initial_settings = settings::load();
+    let use_mica = initial_settings.mica_mode == "full" && mica::is_supported();
+    let (initial_dark, initial_bg) = initial_window_surface(use_mica, &initial_settings.theme);
+
     let install_state = std::sync::Arc::new(install::InstallState::with_initial_paths(initial_paths));
     let exit_state = std::sync::Arc::clone(&install_state);
 
     let app = tauri::Builder::default()
         .manage(install_state)
-        .setup(|app| {
-            let window = tauri::WebviewWindowBuilder::new(
+        .setup(move |app| {
+            let mut builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "installer",
                 tauri::WebviewUrl::App("installer.html".into()),
@@ -178,15 +202,27 @@ pub fn run_installer() {
             .inner_size(720.0, 620.0)
             .resizable(false)
             .center()
-            .background_color(tauri::window::Color(0, 0, 0, 0))
-            .transparent(true)
+            .background_color(initial_bg)
             .additional_browser_args(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
             )
             .decorations(false)
             .visible(false)
-            .shadow(true)
-            .build()?;
+            .shadow(true);
+            if use_mica {
+                builder = builder.transparent(true);
+            }
+            let window = builder.build()?;
+            if use_mica {
+                let effect = if initial_dark {
+                    tauri::window::Effect::MicaDark
+                } else {
+                    tauri::window::Effect::MicaLight
+                };
+                let _ = window.set_effects(
+                    tauri::window::EffectsBuilder::new().effect(effect).build(),
+                );
+            }
 
             if let Ok(hwnd) = window.hwnd() {
                 install::record_installer_hwnd(hwnd.0 as isize);
@@ -198,10 +234,12 @@ pub fn run_installer() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_theme,
+            commands::set_viewer_sidebar_open,
             commands::system_theme,
             commands::system_locale,
             commands::list_languages,
             commands::load_language,
+            commands::reveal_window,
             mica::mica_supported,
             mica::set_window_mica,
             commands::take_initial_install_paths,
@@ -235,29 +273,52 @@ pub fn run_viewer() {
     let initial_launch = viewer::parse_cli_launch(&args);
     let viewer_state = std::sync::Arc::new(viewer::ViewerState::with_initial_launch(initial_launch));
 
+    let initial_settings = settings::load();
+    let use_mica = initial_settings.mica_mode == "full" && mica::is_supported();
+    let effective_theme = if initial_settings.viewer_follow_theme {
+        initial_settings.theme.as_str()
+    } else {
+        initial_settings.viewer_theme.as_str()
+    };
+    let (initial_dark, initial_bg) = initial_window_surface(use_mica, effective_theme);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(viewer_state)
-        .setup(|app| {
-            tauri::WebviewWindowBuilder::new(
+        .setup(move |app| {
+            let ((init_w, init_h), (min_w, min_h)) =
+                resolve_window_size(app, (1320.0, 820.0), (840.0, 560.0));
+            let mut builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "viewer",
                 tauri::WebviewUrl::App("viewer.html".into()),
             )
             .title("FontFox")
-            .inner_size(1320.0, 820.0)
-            .min_inner_size(840.0, 560.0)
+            .inner_size(init_w, init_h)
+            .min_inner_size(min_w, min_h)
             .resizable(true)
             .center()
-            .background_color(tauri::window::Color(0, 0, 0, 0))
-            .transparent(true)
+            .background_color(initial_bg)
             .additional_browser_args(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
             )
             .decorations(false)
             .visible(false)
-            .shadow(true)
-            .build()?;
+            .shadow(true);
+            if use_mica {
+                builder = builder.transparent(true);
+            }
+            let window = builder.build()?;
+            if use_mica {
+                let effect = if initial_dark {
+                    tauri::window::Effect::MicaDark
+                } else {
+                    tauri::window::Effect::MicaLight
+                };
+                let _ = window.set_effects(
+                    tauri::window::EffectsBuilder::new().effect(effect).build(),
+                );
+            }
 
             theme::spawn_watcher(app.handle().clone());
             Ok(())
@@ -265,12 +326,14 @@ pub fn run_viewer() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_theme,
+            commands::set_viewer_sidebar_open,
             commands::system_theme,
             commands::system_locale,
             commands::list_languages,
             commands::load_language,
             commands::open_devtools,
             commands::reveal_path,
+            commands::reveal_window,
             commands::launch_installer,
             commands::launch_main_app,
             commands::render_preview,
@@ -468,5 +531,72 @@ pub fn restore_fonts_for_uninstall() -> Result<usize, String> {
         Ok(restored)
     } else {
         Err(errors.join("；"))
+    }
+}
+
+const WORK_AREA_MARGIN: f64 = 24.0;
+
+/// 按显示器工作区（扣除任务栏，逻辑像素）钳制初始与最小窗口尺寸，防止小屏或高缩放下越界。
+fn clamp_window_size(
+    target: (f64, f64),
+    min: (f64, f64),
+    work_area: (f64, f64),
+) -> ((f64, f64), (f64, f64)) {
+    let clamp_axis = |goal: f64, floor: f64, avail: f64| -> (f64, f64) {
+        if !avail.is_finite() || avail <= 0.0 {
+            return (goal, floor);
+        }
+        let max_fit = (avail - WORK_AREA_MARGIN).max(avail.min(320.0));
+        let eff_min = floor.min(max_fit);
+        let eff_goal = goal.min(max_fit).max(eff_min);
+        (eff_goal.round(), eff_min.round())
+    };
+    let (w, min_w) = clamp_axis(target.0, min.0, work_area.0);
+    let (h, min_h) = clamp_axis(target.1, min.1, work_area.1);
+    ((w, h), (min_w, min_h))
+}
+
+fn resolve_window_size(
+    app: &tauri::App,
+    target: (f64, f64),
+    min: (f64, f64),
+) -> ((f64, f64), (f64, f64)) {
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| {
+            let scale = monitor.scale_factor().max(0.5);
+            let area = monitor.work_area().size;
+            clamp_window_size(
+                target,
+                min,
+                (area.width as f64 / scale, area.height as f64 / scale),
+            )
+        })
+        .unwrap_or((target, min))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_window_size;
+
+    #[test]
+    fn clamp_window_size_keeps_default_on_large_display() {
+        assert_eq!(
+            clamp_window_size((1346.0, 944.0), (1120.0, 760.0), (2048.0, 1112.0)),
+            ((1346.0, 944.0), (1120.0, 760.0))
+        );
+    }
+
+    #[test]
+    fn clamp_window_size_fits_small_or_high_dpi_work_area() {
+        assert_eq!(
+            clamp_window_size((1346.0, 944.0), (1120.0, 760.0), (1536.0, 825.0)),
+            ((1346.0, 801.0), (1120.0, 760.0))
+        );
+        assert_eq!(
+            clamp_window_size((1346.0, 944.0), (1120.0, 760.0), (1280.0, 688.0)),
+            ((1256.0, 664.0), (1120.0, 664.0))
+        );
     }
 }

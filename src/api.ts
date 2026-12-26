@@ -120,9 +120,14 @@ export const api = {
 
   setTheme: (theme: string) => invoke<void>("set_theme", { theme }),
 
+  setViewerSidebarOpen: (open: boolean) =>
+    invoke<void>("set_viewer_sidebar_open", { open }),
+
   about: () => invoke<AboutPayload>("about"),
 
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+
+  revealWindow: () => invoke<void>("reveal_window"),
 
   registryLocation: (scope: Scope) =>
     invoke<string>("registry_location", { scope }),

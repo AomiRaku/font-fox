@@ -205,9 +205,12 @@ pub fn launch_viewer(
             command.arg("--").arg(target);
         }
     }
-    command
+    let child = command
         .spawn()
         .map_err(|err| format!("Failed to launch font viewer: {err}"))?;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+    }
     Ok(())
 }
 

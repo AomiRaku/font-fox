@@ -13,6 +13,8 @@ export class VirtualList {
   private rows: VirtualRow[] = [];
   private offsets: number[] = [];
   private total = 0;
+  /** 列表底部额外留白（底部多选操作栏升起时抬高可滚动范围，避免遮挡末行）。 */
+  private bottomPadding = 0;
   private frame = 0;
   private rendered = "";
   /** 上一次渲染时每一行的位置，用于展开/收起时的位移动画。 */
@@ -82,9 +84,22 @@ export class VirtualList {
       total += rows[i].height;
     }
     this.total = total;
-    this.spacer.style.height = `${total}px`;
+    this.syncSpacerHeight();
     this.rendered = "";
     this.schedule(true);
+  }
+
+  /** 设置列表底部额外留白高度（不改变当前 scrollTop，仅扩展滚到底部时的可滚动空间）。 */
+  setBottomPadding(px: number): void {
+    const next = Math.max(0, Math.round(px));
+    if (this.bottomPadding === next) return;
+    this.bottomPadding = next;
+    this.syncSpacerHeight();
+  }
+
+  private syncSpacerHeight(): void {
+    const height = this.total > 0 ? this.total + this.bottomPadding : 0;
+    this.spacer.style.height = `${height}px`;
   }
 
   scrollToKey(key: string): void {
@@ -101,8 +116,18 @@ export class VirtualList {
     const top = this.offsets[index] ?? 0;
     const height = this.rows[index].height;
     const target = top + height / 2 - this.viewport.clientHeight / 2;
-    const max = Math.max(0, this.total - this.viewport.clientHeight);
+    const totalHeight = this.total > 0 ? this.total + this.bottomPadding : 0;
+    const max = Math.max(0, totalHeight - this.viewport.clientHeight);
     this.viewport.scrollTop = Math.max(0, Math.min(target, max));
+  }
+
+  /** 立即同步渲染当前可视区（取消挂起的 rAF，便于重排后立刻测量布局做位移动画）。 */
+  flush(): void {
+    if (this.frame) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+    this.render();
   }
 
   private schedule(force = false): void {

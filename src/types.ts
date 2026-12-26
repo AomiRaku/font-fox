@@ -120,13 +120,15 @@ export interface DeleteReport {
   errors: string[];
 }
 
-export type ViewMode = "compact" | "preview";
+export type ViewMode = "compact" | "preview" | "grid";
 /** system = 跟随系统；dark / light = 用户显式指定。 */
 export type ThemeMode = "system" | "dark" | "light";
 export type ResolvedTheme = "dark" | "light";
 
 /** 预览字号固定，不提供调节。 */
 export const PREVIEW_FONT_SIZE = 24;
+/** 宫格卡片样字字号（CSS px）。 */
+export const GRID_PREVIEW_FONT_SIZE = 18;
 
 export interface Settings {
   /** 界面语言：`system` 表示跟随系统，其余为 `lang/<id>.ini` 的 id。 */
@@ -138,11 +140,15 @@ export interface Settings {
   viewerFollowTheme: boolean;
   /** 字体查看器独立主题模式（关闭跟随时生效）。 */
   viewerTheme: ThemeMode;
+  /** 每次打开字体查看器时侧栏是否默认保持显示（关闭则保留上次状态）。 */
+  viewerKeepSidebarOpen: boolean;
+  /** 字体查看器侧栏上次展开状态。 */
+  viewerSidebarOpen: boolean;
   /** 右侧详情面板是否展开（持久化）。 */
   detailOpen: boolean;
-  /** 选中 / 取消选择时是否自动展开 / 收起详情面板。 */
+  /** 紧凑列表模式下选中 / 取消选择时是否自动显示 / 隐藏侧栏。 */
   autoDetail: boolean;
-  /** 双击列表字体时是否直接用字体查看器打开（开启时禁用自动显示详情面板）。 */
+  /** 双击列表字体时是否直接用字体查看器打开（开启时禁用紧凑列表模式自动显示侧栏）。 */
   dblClickOpenViewer: boolean;
   /** 是否持久启用开发者工具快捷键。 */
   devTools: boolean;
@@ -306,12 +312,19 @@ export function defaultPreviewText(): string {
   return t("preview.defaultText");
 }
 
+/** 字体查看器瀑布预览的默认文案。 */
+export function defaultViewerPreviewText(): string {
+  return t("preview.defaultTextLong");
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   viewMode: "preview",
   previewText: "",
   theme: "system",
   viewerFollowTheme: true,
   viewerTheme: "system",
+  viewerKeepSidebarOpen: false,
+  viewerSidebarOpen: true,
   language: "system",
   autoCheckUpdates: true,
   updateSource: "github",
@@ -320,8 +333,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoDetail: false,
   dblClickOpenViewer: false,
   devTools: false,
-  rowHover: true,
-  rowStripes: false,
+  rowHover: false,
+  rowStripes: true,
   micaMode: "sidebar",
   disableMode: "dynamic",
   disableModeNext: "",

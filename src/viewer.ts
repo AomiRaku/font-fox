@@ -26,7 +26,7 @@ import {
   refreshOverlayScrollbar,
 } from "./scrollbar";
 import {
-  defaultPreviewText,
+  defaultViewerPreviewText,
   type FontAxis,
   type ThemeMode,
   type ViewerDirEntry,
@@ -55,6 +55,8 @@ export interface ViewerHost {
   bindInputMenu: (input: HTMLInputElement) => void;
   getThemeMode: () => ThemeMode;
   setThemeMode: (mode: ThemeMode) => void;
+  initialSidebarOpen: boolean;
+  onSidebarOpenChange: (open: boolean) => void;
 }
 
 export interface ViewerController {
@@ -243,9 +245,11 @@ export function mountViewer(host: ViewerHost): ViewerController {
     app: byId<HTMLElement>("viewer-app"),
     title: byId<HTMLElement>("viewer-title"),
     sidebarOpenBtn: byId<HTMLButtonElement>("viewer-sidebar-open"),
+    sidebarOpenLabel: byId<HTMLElement>("viewer-sidebar-open-label"),
     sidebarCloseBtn: byId<HTMLButtonElement>("viewer-sidebar-close"),
     menuBtn: byId<HTMLButtonElement>("viewer-menu"),
     installBtn: byId<HTMLButtonElement>("viewer-install"),
+    installLabel: byId<HTMLElement>("viewer-install-label"),
     faceSlot: byId<HTMLElement>("viewer-face-slot"),
     axesBtn: byId<HTMLButtonElement>("viewer-axes"),
     previewBtn: byId<HTMLButtonElement>("viewer-preview-btn"),
@@ -266,7 +270,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   let singleMode = false;
   let axisValues: Record<string, number> = {};
   let previewText = "";
-  let sidebarOpen = true;
+  let sidebarOpen = host.initialSidebarOpen;
   let activeTab: SidebarTab = "directory";
   let pickerBusy = false;
   let loadingOverlayVisible = false;
@@ -344,9 +348,26 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const syncToolbar = (): void => {
     const font = currentFont;
     dom.app.classList.toggle("is-empty", !font);
-    if (!font || loadingOverlayVisible) {
+    if (!font) {
       dom.installBtn.disabled = true;
+      dom.installLabel.textContent = t("viewer.install");
       dom.installBtn.title = t("viewer.install");
+    } else {
+      const isInstalled = singleMode || font.alreadyInstalled;
+      const canInstall = font.installable && !isInstalled;
+      dom.installBtn.disabled = !canInstall || loadingOverlayVisible;
+      dom.installLabel.textContent = isInstalled
+        ? t("viewer.installed")
+        : !font.installable
+          ? t("viewer.notInstallable")
+          : t("viewer.install");
+      dom.installBtn.title = isInstalled
+        ? t("viewer.alreadyInstalled")
+        : !font.installable
+          ? t("viewer.webFontNotInstallable")
+          : t("viewer.install");
+    }
+    if (!font || loadingOverlayVisible) {
       dom.previewBtn.disabled = true;
       if (!font) {
         dom.faceSlot.hidden = true;
@@ -360,14 +381,6 @@ export function mountViewer(host: ViewerHost): ViewerController {
     } else {
       dom.axesBtn.disabled = false;
       dom.previewBtn.disabled = false;
-      const canInstall = font.installable && !singleMode;
-      dom.installBtn.disabled = !canInstall;
-      dom.installBtn.title =
-        singleMode || font.alreadyInstalled
-          ? t("viewer.alreadyInstalled")
-          : !font.installable
-            ? t("viewer.webFontNotInstallable")
-            : t("viewer.install");
 
       if (font.faces.length > 1) {
         dom.faceSlot.hidden = false;
@@ -395,6 +408,9 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
     dom.prevBtn.hidden = singleMode;
     dom.nextBtn.hidden = singleMode;
+    dom.sidebarOpenLabel.textContent = singleMode
+      ? t("viewer.sidebarOpenTextSingle")
+      : t("viewer.sidebarOpenText");
     const canPrev = !singleMode && entries.length > 1 && activeIndex > 0;
     const canNext =
       !singleMode && entries.length > 1 && activeIndex >= 0 && activeIndex < entries.length - 1;
@@ -538,7 +554,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
     const seq = ++renderSeq;
     const customText = previewText;
-    const sampleText = customText || defaultPreviewText();
+    const sampleText = customText || defaultViewerPreviewText();
     const allowFallback = !customText;
     const color = toHexColor(getComputedStyle(document.body).color);
     const axesSnapshot = { ...axisValues };
@@ -1418,7 +1434,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const rect = dom.axesBtn.getBoundingClientRect();
     const width = 268;
     panel.style.width = `${width}px`;
-    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
     const top = Math.round(rect.bottom + 4);
     panel.style.left = `${Math.round(left)}px`;
     panel.style.top = `${top}px`;
@@ -1525,7 +1541,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const rect = dom.previewBtn.getBoundingClientRect();
     const width = 260;
     panel.style.width = `${width}px`;
-    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
     panel.style.left = `${Math.round(left)}px`;
     panel.style.top = `${Math.round(rect.bottom + 4)}px`;
 
@@ -1583,6 +1599,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     if (sidebarOpen === open) return;
     sidebarOpen = open;
     syncSidebarVisibility();
+    host.onSidebarOpenChange(open);
   };
 
   dom.sidebarOpenBtn.addEventListener("click", () => setSidebarOpen(true));

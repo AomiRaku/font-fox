@@ -162,26 +162,27 @@
             <button class="seg" data-view="preview" type="button" data-i18n-title="toolbar.preview" data-i18n-aria="toolbar.preview" title="预览" aria-label="预览">
               <span class="icon-slot" data-icon="text-alignment-justified"></span>
             </button>
-          </div>
-
-          <div class="cluster cluster--preview">
-            <input
-              id="preview-text"
-              class="input input--preview"
-              type="text"
-              placeholder="输入文字预览" data-i18n-placeholder="toolbar.previewInput"
-              maxlength="512"
-              spellcheck="false"
-              aria-label="预览文本" data-i18n-aria="toolbar.previewLabel"
-            />
-            <button id="preview-clear" class="field__clear" type="button" hidden aria-label="清空预览文字" data-i18n-aria="toolbar.clearPreview">
-              <span class="icon-slot" data-icon="close"></span>
+            <button class="seg" data-view="grid" type="button" data-i18n-title="toolbar.grid" data-i18n-aria="toolbar.grid" title="宫格" aria-label="宫格">
+              <span class="icon-slot" data-icon="tiles"></span>
             </button>
-
           </div>
+
+          <button
+            id="preview-btn"
+            class="icon-btn"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            data-i18n-title="toolbar.previewInput"
+            data-i18n-aria="toolbar.previewLabel"
+            title="输入预览文字"
+            aria-label="预览文本"
+          >
+            <span class="icon-slot" data-icon="control-textbox"></span>
+          </button>
 
           <button id="detail-toggle" class="icon-btn" type="button" aria-pressed="true"
-            title="收起详细信息" aria-label="收起详细信息"
+            title="隐藏侧栏" aria-label="隐藏侧栏"
             data-i18n-title="toolbar.hideDetail" data-i18n-aria="toolbar.hideDetail">
             <span class="icon-slot" data-icon="navigation-right-hide"></span>
           </button>
@@ -214,6 +215,21 @@
               </button>
               <span class="col col--preview" data-i18n="list.colPreview">预览</span>
               <button class="col col--switch col--sort" type="button" data-sort="enabled" data-i18n-aria="list.sortByEnabled" aria-label="按启用状态排序">
+                <span data-i18n="list.colEnabled">状态</span><span class="col__mark" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div class="list-head" data-mode="grid">
+              <button class="list-head__select-all" type="button" data-i18n-title="list.selectAll" data-i18n-aria="list.selectAll" title="全选" aria-label="全选"></button>
+              <button class="col col--name col--sort" type="button" data-sort="name" data-i18n-aria="list.sortByName" aria-label="按字体名称排序">
+                <span data-i18n="list.colName">字体名称</span><span class="col__mark" aria-hidden="true"></span>
+              </button>
+              <button class="col col--sort" type="button" data-sort="language" data-i18n-aria="list.sortByLanguage" aria-label="按语言排序">
+                <span data-i18n="list.colLanguage">语言</span><span class="col__mark" aria-hidden="true"></span>
+              </button>
+              <button class="col col--sort" type="button" data-sort="size" data-i18n-aria="list.sortBySize" aria-label="按大小排序">
+                <span data-i18n="list.colSize">大小</span><span class="col__mark" aria-hidden="true"></span>
+              </button>
+              <button class="col col--sort" type="button" data-sort="enabled" data-i18n-aria="list.sortByEnabled" aria-label="按启用状态排序">
                 <span data-i18n="list.colEnabled">状态</span><span class="col__mark" aria-hidden="true"></span>
               </button>
             </div>
@@ -303,7 +319,7 @@
               </div>
             </div>
 
-
+            <div id="batch-bar" class="batch-bar" role="region" inert></div>
           </section>
 
           <aside id="detail" class="pane pane--detail" aria-label="字体详情" data-i18n-aria="list.detailLabel">

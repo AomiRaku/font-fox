@@ -506,6 +506,13 @@ pub fn set_theme(theme: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn set_viewer_sidebar_open(open: bool) -> Result<(), String> {
+    let mut current = settings_store::load();
+    current.viewer_sidebar_open = open;
+    settings_store::save(&current)
+}
+
+#[tauri::command]
 pub fn load_library() -> library::Library {
     library::load()
 }
@@ -1296,6 +1303,7 @@ pub async fn render_preview(
     color: String,
     dpr: f32,
     max_width: Option<f32>,
+    max_height: Option<f32>,
     clip_width: Option<f32>,
     weight: Option<f32>,
     axes: Option<HashMap<String, f32>>,
@@ -1304,6 +1312,7 @@ pub async fn render_preview(
 ) -> Result<String, String> {
     let face_index = face_index.unwrap_or(0);
     let max_width = max_width.unwrap_or(0.0);
+    let max_height = max_height.unwrap_or(0.0);
     let clip_width = clip_width.unwrap_or(0.0);
     let weight = weight.unwrap_or(0.0);
     let axes = axes.unwrap_or_default();
@@ -1311,13 +1320,47 @@ pub async fn render_preview(
     let fallback = fallback.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
         crate::preview::render(
-            &path, face_index, &text, size, &color, dpr, max_width, clip_width, weight, &axes,
-            fresh, fallback,
+            &path, face_index, &text, size, &color, dpr, max_width, max_height, clip_width, weight,
+            &axes, fresh, fallback,
         )
     })
     .await
     .map_err(|error| error.to_string())?
 }
+
+/// 显示并聚焦当前窗口，同时补发 `WM_SIZE` 与重绘通知，
+/// 避免隐藏初始化的 WebView2 在首帧显示或非激活态下滞留空白/透明帧。
+#[tauri::command]
+pub fn reveal_window(window: tauri::Window) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, PostMessageW, SIZE_RESTORED, WM_SIZE,
+        };
+        unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            if GetClientRect(hwnd.0, &mut rect) != 0 {
+                let w = (rect.right - rect.left).max(0) as usize;
+                let h = (rect.bottom - rect.top).max(0) as usize;
+                let lparam = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
+                PostMessageW(hwnd.0, WM_SIZE, SIZE_RESTORED as usize, lparam as isize);
+            }
+            RedrawWindow(
+                hwnd.0,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::display_version;

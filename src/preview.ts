@@ -22,6 +22,10 @@ export interface PreviewRequest {
   color: string;
   /** 折行宽度（CSS px）；0 / 缺省表示不折行 */
   maxWidth?: number;
+  /** 折行区域最大高度（CSS px）；传入后按高度上限截断行数 */
+  maxHeight?: number;
+  /** 单行裁剪宽度（CSS px）；传入后仅栅格化可视宽度内字形 */
+  clipWidth?: number;
   /** 可变字体的 `wght` 值；0 / 缺省表示不实例化 */
   weight?: number;
   /** 可变字体轴值；键为四字符标签。 */
@@ -56,7 +60,7 @@ function keyOf(request: PreviewRequest): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([tag, value]) => `${tag}=${value}`)
     .join(",");
-  return `${request.entry.path}|${request.entry.faceIndex ?? 0}|${request.entry.size}|${request.entry.addedAt}|${request.fontSize}|${request.color}|${dpr}|${request.maxWidth ?? 0}|${request.weight ?? 0}|${axes}|${request.allowFallback !== false}|${request.text}`;
+  return `${request.entry.path}|${request.entry.faceIndex ?? 0}|${request.entry.size}|${request.entry.addedAt}|${request.fontSize}|${request.color}|${dpr}|${request.maxWidth ?? 0}|${request.maxHeight ?? 0}|${request.clipWidth ?? 0}|${request.weight ?? 0}|${axes}|${request.allowFallback !== false}|${request.text}`;
 }
 
 /** 把 `rgb(r, g, b)` / `#rrggbb` 统一成 `#rrggbb`。 */
@@ -189,6 +193,8 @@ export class PreviewPool {
       color: request.color,
       dpr,
       maxWidth: request.maxWidth && request.maxWidth > 0 ? request.maxWidth : null,
+      maxHeight: request.maxHeight && request.maxHeight > 0 ? request.maxHeight : null,
+      clipWidth: request.clipWidth && request.clipWidth > 0 ? request.clipWidth : null,
       weight: request.weight && request.weight > 0 ? request.weight : null,
       axes: request.axes ?? null,
       fresh,

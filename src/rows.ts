@@ -7,6 +7,7 @@ import { icon } from "./icons";
 import { languageLabel, t } from "./i18n";
 import {
   defaultPreviewText,
+  GRID_PREVIEW_FONT_SIZE,
   PREVIEW_FONT_SIZE,
   protectionLabel,
   type FontEntry,
@@ -38,6 +39,12 @@ export const ROW_H = 38;
 export const PREVIEW_ROW_H = 76;
 /** 分组头：上下各留 5px 外距 + 26px 色带。 */
 export const GROUP_H = 28;
+/** 宫格卡片固定宽高与列/行间距。 */
+export const GRID_CARD_W = 184;
+export const GRID_CARD_H = 144;
+export const GRID_GAP = 12;
+const GRID_PREVIEW_MAX_W = 156;
+const GRID_PREVIEW_MAX_H = 74;
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -318,11 +325,11 @@ export function buildFontVirtualRow(
 /** 用被预览字体自身渲染一行示例文字（预览行与字族标题行共用）。 */
 export function previewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
   const preview = el("div", "row__preview");
-  preview.style.fontSize = `${PREVIEW_FONT_SIZE}px`;
   const text = ctx.settings.previewText || defaultPreviewText();
 
   if (!entry.exists) {
     preview.textContent = t("detail.previewMissing");
+    preview.style.fontSize = "var(--fs-sm)";
     preview.classList.add("row__preview--fallback");
     return preview;
   }
@@ -335,7 +342,8 @@ export function previewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
     return preview;
   }
 
-  preview.textContent = text;
+  preview.textContent = t("preview.loading");
+  preview.classList.add("row__preview--loading");
 
   const color = toHexColor(getComputedStyle(document.body).color);
   const request = {
@@ -346,7 +354,9 @@ export function previewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
     weight: previewWeight(entry),
     allowFallback: !ctx.settings.previewText,
   };
+  let synchronous = true;
   ctx.pool.request(request, (url, noGlyphs) => {
+    preview.classList.remove("row__preview--loading");
     // 命中缓存时回调发生在元素挂到 DOM 之前，这里不能要求 isConnected
     if (noGlyphs) {
       preview.textContent = t("preview.noChars");
@@ -356,17 +366,22 @@ export function previewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
       return;
     }
     if (!url) {
+      preview.textContent = t("detail.previewFailedFallback");
+      preview.style.fontSize = "var(--fs-sm)";
       preview.classList.add("row__preview--fallback");
-      preview.title = t("detail.previewFailedFallback", { error: "" });
+      preview.title = t("detail.previewFailedFallback");
       return;
     }
     const image = document.createElement("img");
-    image.className = "row__preview-img";
+    image.className = synchronous
+      ? "row__preview-img"
+      : "row__preview-img preview-img--fade";
     image.alt = "";
     image.src = url;
     image.style.height = `${Math.round(PREVIEW_FONT_SIZE * 1.35)}px`;
     preview.replaceChildren(image);
   });
+  synchronous = false;
   return preview;
 }
 
@@ -542,4 +557,243 @@ function buildFamilySwitch(enabled: boolean, onChange: () => void, pending = fal
     onChange();
   });
   return button;
+}
+
+/** 宫格卡片上方样字区：18px 自动折行多行位图，排满可视高度为止。 */
+function gridPreviewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
+  const preview = el("div", "card__preview");
+  const text = ctx.settings.previewText || defaultPreviewText();
+
+  if (!entry.exists) {
+    preview.textContent = t("detail.previewMissing");
+    preview.classList.add("card__preview--fallback");
+    return preview;
+  }
+
+  if (entry.format === "Raster") {
+    preview.textContent = t("detail.previewRaster");
+    preview.classList.add("card__preview--fallback");
+    return preview;
+  }
+
+  const placeholder = el("span", "card__preview-placeholder", t("preview.loading"));
+  preview.appendChild(placeholder);
+
+  const color = toHexColor(getComputedStyle(document.body).color);
+  const dpr = window.devicePixelRatio || 1;
+  let synchronous = true;
+  ctx.pool.request(
+    {
+      entry,
+      text,
+      fontSize: GRID_PREVIEW_FONT_SIZE,
+      color,
+      maxWidth: GRID_PREVIEW_MAX_W,
+      maxHeight: GRID_PREVIEW_MAX_H,
+      weight: previewWeight(entry),
+      allowFallback: !ctx.settings.previewText,
+    },
+    (url, noGlyphs) => {
+      if (noGlyphs) {
+        preview.textContent = t("preview.noChars");
+        preview.classList.add("card__preview--fallback");
+        return;
+      }
+      if (!url) {
+        preview.textContent = t("detail.previewFailedFallback");
+        preview.classList.add("card__preview--fallback");
+        preview.title = t("detail.previewFailedFallback");
+        return;
+      }
+      const image = document.createElement("img");
+      image.className = synchronous
+        ? "card__preview-img"
+        : "card__preview-img preview-img--fade";
+      image.alt = "";
+      image.draggable = false;
+      const applySize = (): void => {
+        if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+          image.style.width = `${image.naturalWidth / dpr}px`;
+          image.style.height = `${image.naturalHeight / dpr}px`;
+        }
+      };
+      image.addEventListener("load", applySize, { once: true });
+      image.src = url;
+      if (image.complete) applySize();
+      preview.replaceChildren(image);
+    },
+  );
+  synchronous = false;
+  return preview;
+}
+
+/** 宫格卡片右上角可变字体悬浮标记：仅显示斜体 V，悬停显示完整名称。 */
+function buildCardVariableBadge(): HTMLElement {
+  const badge = el("span", "card__badge card__badge--variable", "V");
+  const full = t("list.styleVariable");
+  badge.title = full;
+  badge.setAttribute("aria-label", full);
+  return badge;
+}
+
+/** 宫格单个字体卡片：上样字、下名称/样式/元信息与启用开关；标记浮于卡片角落不挤压布局。 */
+export function buildFontCard(
+  entry: FontEntry,
+  ctx: RowContext,
+  showStyle = false,
+): HTMLElement {
+  const card = el("div", "row card");
+  card.dataset.id = entry.id;
+  card.dataset.family = entry.family;
+  applyRowState(card, entry, ctx, false, false, false, false);
+
+  if (entry.variable) {
+    const badges = el("div", "card__badges");
+    badges.appendChild(buildCardVariableBadge());
+    card.appendChild(badges);
+  }
+
+  card.appendChild(gridPreviewSample(entry, ctx));
+
+  const foot = el("div", "card__foot");
+  const meta = el("div", "card__meta");
+  const title = el("div", "card__title");
+  title.appendChild(el("span", "card__name", entry.family));
+  const style = showStyle ? (entry.variable ? entry.style : styleLabel(entry)) : "";
+  if (style) title.appendChild(el("span", "card__style", style));
+  meta.appendChild(title);
+
+  const subParts = [languageLabel(entry.language)];
+  subParts.push(entry.exists ? formatBytes(entry.size) : "—");
+  meta.appendChild(el("div", "card__sub", subParts.join(" · ")));
+  foot.appendChild(meta);
+
+  const sw = el("div", "card__switch");
+  sw.appendChild(buildSwitch(entry, ctx));
+  foot.appendChild(sw);
+
+  card.appendChild(foot);
+  return card;
+}
+
+/** 宫格折叠字族卡片：首样式预览 + 右上角悬浮数字字族标记 + 总控开关。 */
+export function buildFamilyCard(
+  family: string,
+  count: number,
+  sampleEntry: FontEntry,
+  options: FamilyRowOptions,
+  ctx: RowContext,
+  hasVariable = sampleEntry.variable,
+): HTMLElement {
+  const classes = ["row", "card", "card--family", "row--family-head"];
+  if (options.hidden) classes.push("row--hidden");
+  if (options.missing) classes.push("row--missing");
+  if (options.isSelected?.()) classes.push("row--selected");
+  const card = el("div", classes.join(" "));
+  card.dataset.family = family;
+  if (options.rowKey) card.dataset.familyKey = options.rowKey;
+  card.prepend(selectionGutter());
+  if (options.favorite) card.appendChild(favoriteMark());
+
+  if (count > 1 || hasVariable) {
+    const badges = el("div", "card__badges");
+    if (hasVariable) {
+      badges.appendChild(buildCardVariableBadge());
+    }
+    if (count > 1) {
+      const fullCount = t("list.styleCount", { count });
+      const chip = el("button", "family__expand card__badge card__badge--family");
+      chip.type = "button";
+      chip.setAttribute("aria-expanded", "false");
+      chip.setAttribute("aria-label", fullCount);
+      chip.title = fullCount;
+      chip.appendChild(el("span", "family__expand-label", String(count)));
+      chip.appendChild(icon("chevron-down", "family__expand-chevron"));
+      chip.addEventListener("click", (event) => {
+        event.stopPropagation();
+        options.onToggleExpand();
+      });
+      badges.appendChild(chip);
+    }
+    card.appendChild(badges);
+  }
+
+  card.appendChild(gridPreviewSample(sampleEntry, ctx));
+
+  const foot = el("div", "card__foot");
+  const meta = el("div", "card__meta");
+  const title = el("div", "card__title");
+  title.appendChild(el("span", "card__name", family));
+  meta.appendChild(title);
+  meta.appendChild(
+    el("div", "card__sub", `${languageLabel(options.language)} · ${options.totalSize}`),
+  );
+  foot.appendChild(meta);
+
+  const sw = el("div", "card__switch");
+  if (options.lockedLabel) {
+    const holder = el("span", "cell__lock");
+    holder.appendChild(
+      lockIcon(t("switch.protectedTitle", { protection: options.lockedLabel })),
+    );
+    sw.appendChild(holder);
+  } else {
+    const enabledNow = options.isEnabled ? options.isEnabled() : options.enabled;
+    const pendingNow = options.isPending ? options.isPending() : false;
+    sw.appendChild(buildFamilySwitch(enabledNow, options.onToggleHidden, pendingNow));
+  }
+  foot.appendChild(sw);
+  card.appendChild(foot);
+
+  card.addEventListener("click", (event) => {
+    if ((event.target as HTMLElement).closest(".family__expand, .switch")) return;
+    if ((event.target as HTMLElement).closest(".row__gutter")) {
+      options.onSelect({ ctrlKey: true, metaKey: false, shiftKey: false } as MouseEvent);
+      return;
+    }
+    if (event.detail > 1) {
+      if (event.detail % 2 === 0) options.onActivate();
+      return;
+    }
+    options.onSelect(event);
+  });
+  return card;
+}
+
+export interface GridRowOptions {
+  first?: boolean;
+  last?: boolean;
+  familyChild?: boolean;
+  familyStart?: boolean;
+  familyEnd?: boolean;
+}
+
+/** 宫格虚拟行：按当前列数并排承载 1..cols 张卡片。 */
+export function buildGridVirtualRow(
+  key: string,
+  cols: number,
+  renderCards: () => HTMLElement[],
+  options: GridRowOptions = {},
+): VirtualRow {
+  const topPad = options.first ? 12 : 6;
+  const bottomPad = options.last ? 12 : 6;
+  const height = GRID_CARD_H + topPad + bottomPad;
+  return {
+    key,
+    height,
+    render: () => {
+      const classes = ["grid-row"];
+      if (options.first) classes.push("grid-row--first");
+      if (options.last) classes.push("grid-row--last");
+      if (options.familyChild) classes.push("grid-row--family-child");
+      if (options.familyStart) classes.push("grid-row--family-start");
+      if (options.familyEnd) classes.push("grid-row--family-end");
+      const row = el("div", classes.join(" "));
+      row.style.setProperty("--grid-cols", String(cols));
+      for (const card of renderCards()) {
+        row.appendChild(card);
+      }
+      return row;
+    },
+  };
 }

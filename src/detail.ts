@@ -177,7 +177,9 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
     return noop;
   }
 
-  text.textContent = content;
+  text.textContent = t("preview.loading");
+  text.style.fontSize = "var(--fs-sm)";
+  text.style.color = "var(--muted)";
   box.appendChild(text);
   const color = toHexColor(getComputedStyle(document.body).color);
   let current: HTMLElement = text;
@@ -202,6 +204,7 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
     if (available <= 0) return;
     requestSeq += 1;
     const seq = requestSeq;
+    let synchronous = true;
     ctx.pool.request(
       {
         entry,
@@ -224,7 +227,10 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
           return;
         }
         const image = document.createElement("img");
-        image.className = "detail__preview-img";
+        image.className =
+          live || synchronous
+            ? "detail__preview-img"
+            : "detail__preview-img preview-img--fade";
         image.alt = "";
         image.src = url;
         current.replaceWith(image);
@@ -232,6 +238,7 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
       },
       { live },
     );
+    synchronous = false;
   };
 
   // 等面板挂进 DOM 拿到可用宽度，再按该宽度折行渲染
@@ -555,77 +562,76 @@ function axesConfigButton(
   return empty;
 }
 
-function multiPane(
+/** 底部多选操作栏：横向排布选中计数与批量操作按钮。 */
+export function renderBatchBar(
+  container: HTMLElement,
   entries: FontEntry[],
   handlers: DetailHandlers,
   isTogglePending: (entries: FontEntry[]) => boolean,
-): DocumentFragment {
-  const fragment = document.createDocumentFragment();
+): void {
+  closeContextMenu(container);
+  container.replaceChildren();
+  if (entries.length === 0) return;
 
-  const head = el("div", "detail__head");
-  head.appendChild(el("h2", "detail__title", t("detail.multiTitle", { count: entries.length })));
-  const sub = el("div", "detail__sub");
-  sub.appendChild(el("span", "", t("detail.multiSub")));
-  head.appendChild(sub);
-  fragment.appendChild(head);
+  const info = el("div", "batch-bar__info");
+  info.appendChild(el("div", "batch-bar__title", t("detail.multiTitle", { count: entries.length })));
+  info.appendChild(el("div", "batch-bar__sub", t("detail.multiSub")));
 
+  const actions = el("div", "batch-bar__actions");
 
-  const actions = el("div", "detail__actions detail__actions--primary");
-  const trailing = el("div", "detail__actions-end");
+  const invert = el("button", "btn btn--solid", t("detail.invertSelection"));
+  invert.type = "button";
+  invert.addEventListener("click", () => handlers.invertSelection());
+  actions.appendChild(invert);
+
+  const clear = el("button", "btn btn--solid", t("detail.clearSelection"));
+  clear.type = "button";
+  clear.addEventListener("click", () => handlers.clearSelection());
+  actions.appendChild(clear);
 
   const userEntries = entries.filter((e) => e.exists && !e.protected);
+  const deletable = entries.filter((e) => e.exists && !e.protected);
+  const exportable = entries.filter((entry) => entry.exists);
+  const hasExisting = entries.some((entry) => entry.exists);
+
+  if (userEntries.length > 0 || exportable.length > 0 || hasExisting) {
+    const sep = el("span", "batch-bar__sep");
+    sep.setAttribute("aria-hidden", "true");
+    actions.appendChild(sep);
+  }
+
   if (userEntries.length > 0) {
     const allHidden = userEntries.every((e) => e.hidden);
     const toggle = actionButton(
       allHidden ? "eye-filled" : "eye-cancelled-filled",
       allHidden ? t("ctx.enable") : t("ctx.disable"),
-      "btn btn--solid detail__actions-grow",
+      "btn btn--solid",
     );
     toggle.disabled = isTogglePending(userEntries);
     toggle.addEventListener("click", () => handlers.toggleHidden(userEntries));
     actions.appendChild(toggle);
   }
 
-  const deletable = entries.filter((e) => e.exists && !e.protected);
-  const exportable = entries.filter((entry) => entry.exists);
-
-  const secondary = el("div", "detail__actions detail__actions--secondary");
-  const invert = el("button", "btn btn--solid", t("detail.invertSelection"));
-  invert.type = "button";
-  invert.addEventListener("click", () => handlers.invertSelection());
-  secondary.appendChild(invert);
-  const clear = el("button", "btn btn--solid", t("detail.clearSelection"));
-  clear.type = "button";
-  clear.addEventListener("click", () => handlers.clearSelection());
-  secondary.appendChild(clear);
-  fragment.appendChild(secondary);
-
-  const menuItems: MenuItem[] = [];
   if (exportable.length > 0) {
-    menuItems.push({
-      label: t("detail.exportFont"),
-      icon: "export",
-      run: () => handlers.exportFonts(exportable),
-    });
+    const exp = actionButton("export", t("detail.exportFont"), "btn btn--solid");
+    exp.addEventListener("click", () => handlers.exportFonts(exportable));
+    actions.appendChild(exp);
   }
-  menuItems.push({
-    label: t("detail.reveal"),
-    icon: "folder-open-filled",
-    disabled: true,
-  });
-  if (entries.some((entry) => entry.exists)) {
-    menuItems.push({
-      label: t("detail.delete"),
-      icon: "trashcan-filled",
-      danger: deletable.length > 0,
-      disabled: deletable.length === 0,
-      run: deletable.length > 0 ? () => handlers.requestDelete(deletable) : undefined,
-    });
+
+  if (hasExisting) {
+    const del = actionButton(
+      "trashcan-filled",
+      t("detail.delete"),
+      deletable.length > 0 ? "btn btn--solid btn--danger" : "btn btn--solid",
+    );
+    del.disabled = deletable.length === 0;
+    if (deletable.length > 0) {
+      del.addEventListener("click", () => handlers.requestDelete(deletable));
+    }
+    actions.appendChild(del);
   }
-  if (menuItems.some((item) => !item.disabled)) trailing.appendChild(actionsMenu(menuItems));
-  actions.appendChild(trailing);
-  fragment.appendChild(actions);
-  return fragment;
+
+  container.append(info, actions);
 }
 
 export function renderDetail(
@@ -638,13 +644,8 @@ export function renderDetail(
   closeContextMenu(container);
   container.replaceChildren();
 
-  if (entries.length === 0) {
+  if (entries.length !== 1) {
     container.appendChild(emptyState());
-    return;
-  }
-
-  if (entries.length > 1) {
-    container.appendChild(multiPane(entries, handlers, ctx.isTogglePending));
     return;
   }
 

@@ -105,7 +105,16 @@ async function syncMaximizeState(): Promise<void> {
   }
 }
 
+let windowRevealed = false;
+let revealFallbackTimer = 0;
+
 async function revealWindow(): Promise<void> {
+  if (windowRevealed) return;
+  windowRevealed = true;
+  if (revealFallbackTimer) {
+    window.clearTimeout(revealFallbackTimer);
+    revealFallbackTimer = 0;
+  }
   try {
     const mica = document.documentElement.dataset.mica;
     await appWindow.setBackgroundColor(
@@ -118,10 +127,16 @@ async function revealWindow(): Promise<void> {
   } catch {
     /* 忽略首帧底色设置失败 */
   }
+  // 等浏览器提交一帧 DOM 画面后再显示并同步 Win32 窗口尺寸，避免 WebView2 透明空白帧
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   try {
-    await appWindow.show();
+    await api.revealWindow();
   } catch {
-    /* 窗口已显示 */
+    try {
+      await appWindow.show();
+    } catch {
+      /* 窗口已显示 */
+    }
   }
 }
 
@@ -199,11 +214,18 @@ async function resolveLanguageId(setting: string): Promise<string> {
       normalized === "zh-sg" ||
       normalized === "zh-my" ||
       normalized === "zh-cn";
+    const hkMo =
+      normalized === "zh-hk" ||
+      normalized === "zh-mo" ||
+      normalized.endsWith("-hk") ||
+      normalized.endsWith("-mo");
     const preferred = simplified
       ? ["zh-cn"]
-      : normalized.includes("hant")
-        ? ["zh-tw", "zh-hk"]
-        : ["zh-hk"];
+      : hkMo
+        ? ["zh-hk", "zh-tw"]
+        : normalized.includes("hant")
+          ? ["zh-tw", "zh-hk"]
+          : ["zh-hk"];
     for (const code of preferred) {
       const match = list.find((item) => normalizeLocale(item.code) === code);
       if (match) return match.id;
@@ -493,6 +515,11 @@ async function boot(): Promise<void> {
       if (activeThemeMode() === mode) return;
       applyThemeChange(mode, true);
     },
+    initialSidebarOpen: settings.viewerKeepSidebarOpen ? true : settings.viewerSidebarOpen,
+    onSidebarOpenChange: (open) => {
+      settings.viewerSidebarOpen = open;
+      void api.setViewerSidebarOpen(open).catch(() => undefined);
+    },
   });
 
   void appWindow.onDragDropEvent((event) => {
@@ -532,9 +559,12 @@ async function boot(): Promise<void> {
   }
 }
 
-window.setTimeout(() => {
-  void appWindow.show();
-  hideSplash();
+revealFallbackTimer = window.setTimeout(() => {
+  revealFallbackTimer = 0;
+  void revealWindow().finally(hideSplash);
 }, 2500);
 
-void boot();
+void boot().catch(async () => {
+  await revealWindow();
+  hideSplash();
+});

@@ -14,7 +14,7 @@ import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
-import { renderDetail, renderFamilyDetail } from "./detail";
+import { renderBatchBar, renderDetail, renderFamilyDetail } from "./detail";
 import { protectionLabel } from "./types";
 import {
   closeFilterMenu,
@@ -27,7 +27,12 @@ import { VirtualList, type VirtualRow } from "./list";
 import { PreviewPool } from "./preview";
 import {
   GROUP_H,
+  GRID_CARD_W,
+  GRID_GAP,
   buildFontVirtualRow,
+  buildFontCard,
+  buildFamilyCard,
+  buildGridVirtualRow,
   formatBytes,
   previewSample,
   buildFamilyRow,
@@ -58,6 +63,7 @@ import {
   attachOverlayScrollbar,
   detachOverlayScrollbar,
   refreshOverlayScrollbar,
+  setOverlayScrollbarBottomInset,
 } from "./scrollbar";
 
 const byId = <T extends HTMLElement>(id: string): T =>
@@ -66,8 +72,7 @@ const byId = <T extends HTMLElement>(id: string): T =>
 const dom = {
   search: byId<HTMLInputElement>("search"),
   searchClear: byId<HTMLButtonElement>("search-clear"),
-  previewText: byId<HTMLInputElement>("preview-text"),
-  previewClear: byId<HTMLButtonElement>("preview-clear"),
+  previewBtn: byId<HTMLButtonElement>("preview-btn"),
   filter: byId<HTMLButtonElement>("filter"),
   filterLabel: byId<HTMLSpanElement>("filter-label"),
   searchCount: byId<HTMLSpanElement>("search-count"),
@@ -75,6 +80,7 @@ const dom = {
   viewport: byId<HTMLDivElement>("viewport"),
   spacer: byId<HTMLDivElement>("spacer"),
   rows: byId<HTMLDivElement>("rows"),
+  batchBar: byId<HTMLDivElement>("batch-bar"),
   groupPin: byId<HTMLDivElement>("group-pin"),
   empty: byId<HTMLDivElement>("empty"),
   emptyTitle: byId<HTMLDivElement>("empty-title"),
@@ -186,6 +192,86 @@ let rowMeta: RowMeta[] = [];
 let rowOffsets: number[] = [];
 let rowKeys: string[] = [];
 let rowHeights: number[] = [];
+/** 视觉阅读顺序（从左到右、从上到下）的全部可选中单元键（字体 id / 字族键）。 */
+let unitKeys: string[] = [];
+/** 每个虚拟行包含的可选中单元键列表（分组头为空数组）。 */
+let rowUnitKeys: string[][] = [];
+/** 单元键到所在虚拟行下标的映射。 */
+let unitToRowIndex = new Map<string, number>();
+/** 当前宫格视图使用的列数（顶层 / 展开字族子行）。 */
+let currentGridCols = 4;
+let currentGridChildCols = 4;
+
+function computeGridCols(extraIndent = 0): number {
+  const avail = Math.max(0, (dom.viewport.clientWidth || 720) - 32 - extraIndent);
+  return Math.max(1, Math.floor((avail + GRID_GAP) / (GRID_CARD_W + GRID_GAP)));
+}
+
+function rowKeyForUnit(key: string): string {
+  const idx = unitToRowIndex.get(key);
+  return idx !== undefined ? (rowKeys[idx] ?? key) : key;
+}
+
+const GRID_FLIP_SELECTOR = ".row.card, :scope > .row--family-head, :scope > .group-slot";
+
+function gridFlipKey(node: HTMLElement): string {
+  if (node.dataset.id) return `id:${node.dataset.id}`;
+  if (node.dataset.familyKey) return `fam:${node.dataset.familyKey}`;
+  if (node.dataset.key) return `row:${node.dataset.key}`;
+  return "";
+}
+
+function unitFlipKey(unitKey: string): string {
+  return unitKey.startsWith("family:") ? `fam:${unitKey}` : `id:${unitKey}`;
+}
+
+/** 采集当前可视宫格元素的位置，用于列数变化或展开/收起后的 FLIP 位移补位动画。 */
+function captureGridRects(): Map<string, { left: number; top: number }> {
+  const rects = new Map<string, { left: number; top: number }>();
+  for (const node of dom.rows.querySelectorAll<HTMLElement>(GRID_FLIP_SELECTOR)) {
+    const key = gridFlipKey(node);
+    if (!key) continue;
+    const rect = node.getBoundingClientRect();
+    rects.set(key, { left: rect.left, top: rect.top });
+  }
+  return rects;
+}
+
+/** 将新挂载的宫格元素从旧位置平滑位移到新位置；新补入视口的卡片柔和淡入。 */
+function playGridFlip(prevRects: Map<string, { left: number; top: number }>): void {
+  if (prevRects.size === 0) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const vpRect = dom.viewport.getBoundingClientRect();
+  const maxDy = Math.max(240, dom.viewport.clientHeight * 0.9);
+  for (const node of dom.rows.querySelectorAll<HTMLElement>(GRID_FLIP_SELECTOR)) {
+    const key = gridFlipKey(node);
+    if (!key) continue;
+    const next = node.getBoundingClientRect();
+    if (next.bottom < vpRect.top - 160 || next.top > vpRect.bottom + 160) continue;
+    const prev = prevRects.get(key);
+    if (prev) {
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      const clampedDy = Math.max(-maxDy, Math.min(maxDy, dy));
+      node.animate(
+        [
+          { transform: `translate(${dx}px, ${clampedDy}px)` },
+          { transform: "translate(0, 0)" },
+        ],
+        { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    } else if (node.classList.contains("card")) {
+      node.animate(
+        [
+          { opacity: 0, transform: "scale(0.96)" },
+          { opacity: 1, transform: "scale(1)" },
+        ],
+        { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    }
+  }
+}
 
 
 /* ───────────────────────────── 通用 UI ───────────────────────────── */
@@ -439,7 +525,7 @@ function syncToolbar(): void {
     );
   }
   document.documentElement.dataset.view = state.settings.viewMode;
-  dom.previewText.value = state.settings.previewText;
+  syncPreviewButton();
   syncThemeButton();
   syncSortMarks();
   // 布局完成后才能拿到按钮位置
@@ -795,8 +881,7 @@ interface SelectionUnit {
 
 function selectionUnits(): SelectionUnit[] {
   const units: SelectionUnit[] = [];
-  for (const key of rowKeys) {
-    if (key.startsWith("group:")) continue;
+  for (const key of unitKeys) {
     if (key.startsWith("family:")) {
       units.push({
         key,
@@ -1146,6 +1231,7 @@ function familyKey(scopeKey: string, family: string): string {
 function toggleFamily(scopeKey: string, family: string): void {
   const key = familyKey(scopeKey, family);
   const expanding = !state.expandedFamilies.has(key);
+  const prevGridRects = state.settings.viewMode === "grid" ? captureGridRects() : null;
   if (expanding) {
     state.expandedFamilies.add(key);
     state.collapsed.delete(scopeKey);
@@ -1155,6 +1241,10 @@ function toggleFamily(scopeKey: string, family: string): void {
   animateNextRebuild = expanding ? "expand" : "collapse";
   spinFamily = { key, dir: expanding ? "expand" : "collapse" };
   rebuild();
+  if (prevGridRects) {
+    list.flush();
+    playGridFlip(prevGridRects);
+  }
 }
 
 /** 双击字族标题行：开启直接打开时直接切换字族展开状态；否则详情收起时先打开详情，已展开时再切换。 */
@@ -1167,7 +1257,6 @@ function activateFamily(
 ): void {
   if (!state.settings.dblClickOpenViewer && !state.settings.detailOpen) {
     selectFamily(displayName, undefined, members, rowKey);
-    if (hasBatchSelection()) autoDetailSuppressed = false;
     applyDetailOpen(true);
     scheduleSave();
     return;
@@ -1188,6 +1277,7 @@ function rebuild(): void {
   const rows: VirtualRow[] = [];
   const ordered: FontEntry[] = [];
   const meta: RowMeta[] = [];
+  const nextRowUnitKeys: string[][] = [];
   const familyMap = new Map<string, FontEntry[]>();
   // 判断字体所属字族是否本来就有多个样式；即使当前视图只剩一个样式，也要显示样式名。
   const familyStyleCounts = new Map<string, number>();
@@ -1225,10 +1315,181 @@ function rebuild(): void {
         count: entries.length,
         collapsed: false,
       });
+      nextRowUnitKeys.push([entry.id]);
     }
   };
 
+  const makeFamilyOptions = (
+    scopeKey: string,
+    family: string,
+    displayName: string,
+    members: FontEntry[],
+    expanded: boolean,
+    alternate: number,
+    rowKey: string,
+  ) => {
+    const total = members.reduce((sum, item) => sum + item.size, 0);
+    const key = familyKey(scopeKey, family);
+    return {
+      expanded,
+      alternate: alternate % 2 === 1,
+      animateChevron: spinFamily?.key === key ? spinFamily.dir : null,
+      animateMeta: spinFamily?.key === key ? spinFamily.dir : null,
+      favorite: members.every((entry) => ctx.favoriteIds.has(entry.id)),
+      isSelected: () =>
+        members.length > 0 && members.every((entry) => state.selectedIds.has(entry.id)),
+      preview: listMode === "preview",
+      sample: () => previewSample(members[0], ctx),
+      language: members[0].language || t("language.unknown"),
+      totalSize: formatBytes(total),
+      // 只要还有一个样式是启用的，总控开关就保持开启
+      enabled: members.some((item) => !item.hidden),
+      isEnabled: () => members.some((item) => !effectiveHidden(item)),
+      isPending: () => members.some((item) => pendingToggleIds.has(item.id)),
+      hidden: members.every((item) => item.hidden),
+      missing: members.every((item) => !item.exists),
+      // 整族都不可操作（受保护或文件缺失）时显示锁
+      lockedLabel: members.some((item) => item.exists && !item.protected)
+        ? undefined
+        : protectionLabel(members[0].protection) || t("detail.protected"),
+      rowKey,
+      onSelect: (event: MouseEvent) => selectFamily(displayName, event, members, rowKey),
+      onActivate: () => activateFamily(scopeKey, displayName, family, members, rowKey),
+      onToggleExpand: () => toggleFamily(scopeKey, family),
+      onToggleHidden: () => {
+        void toggleHidden(members);
+      },
+    };
+  };
+
+  const pushFamiliesGrid = (entries: FontEntry[], scopeKey: string): void => {
+    const cols = computeGridCols();
+    const childCols = computeGridCols(32);
+    currentGridCols = cols;
+    currentGridChildCols = childCols;
+    let gridRowSeq = 0;
+    let isFirstRowInScope = true;
+    let pending: Array<{ key: string; render: () => HTMLElement }> = [];
+
+    const flushPending = (isLastInScope: boolean): void => {
+      if (pending.length === 0) return;
+      const totalChunks = Math.ceil(pending.length / cols);
+      for (let c = 0; c < totalChunks; c += 1) {
+        const chunk = pending.slice(c * cols, (c + 1) * cols);
+        const first = isFirstRowInScope && c === 0;
+        const last = isLastInScope && c === totalChunks - 1;
+        const chunkKey = `grid:${scopeKey}:${gridRowSeq++}`;
+        rows.push(
+          buildGridVirtualRow(
+            chunkKey,
+            cols,
+            () => chunk.map((item) => item.render()),
+            { first, last },
+          ),
+        );
+        meta.push({
+          kind: "font",
+          groupKey: scopeKey,
+          label: "",
+          count: chunk.length,
+          collapsed: false,
+        });
+        nextRowUnitKeys.push(chunk.map((item) => item.key));
+      }
+      isFirstRowInScope = false;
+      pending = [];
+    };
+
+    const groupedFamilies = Array.from(groupByFamily(entries));
+    for (let fIdx = 0; fIdx < groupedFamilies.length; fIdx += 1) {
+      const [family, members] = groupedFamilies[fIdx];
+      const displayName = members[0].family;
+      const key = familyKey(scopeKey, family);
+      const expanded = state.expandedFamilies.has(key);
+
+      if (members.length === 1) {
+        const entry = members[0];
+        const showStyle = (familyStyleCounts.get(family) ?? 1) > 1;
+        ordered.push(entry);
+        pending.push({
+          key: entry.id,
+          render: () => buildFontCard(entry, ctx, showStyle),
+        });
+        continue;
+      }
+
+      const rowKey = `family:${key}`;
+      familyMap.set(rowKey, [...members]);
+      const famOpts = makeFamilyOptions(scopeKey, family, displayName, members, expanded, 0, rowKey);
+
+      if (!expanded) {
+        const hasVariable = members.some((entry) => entry.variable);
+        pending.push({
+          key: rowKey,
+          render: () =>
+            buildFamilyCard(displayName, members.length, members[0], famOpts, ctx, hasVariable),
+        });
+        continue;
+      }
+
+      // 展开的字族：先冲刷前面的普通卡片行，再渲染通栏字族标题与缩进的子样式宫格行
+      flushPending(false);
+      rows.push(
+        buildFamilyRow(displayName, members.length, {
+          ...famOpts,
+          alternate: false,
+          preview: false,
+        }),
+      );
+      meta.push({
+        kind: "font",
+        groupKey: scopeKey,
+        label: family,
+        count: members.length,
+        collapsed: false,
+      });
+      nextRowUnitKeys.push([rowKey]);
+      isFirstRowInScope = false;
+
+      const totalChildChunks = Math.ceil(members.length / childCols);
+      const isLastFamilyInScope = fIdx === groupedFamilies.length - 1;
+      for (let c = 0; c < totalChildChunks; c += 1) {
+        const chunk = members.slice(c * childCols, (c + 1) * childCols);
+        for (const entry of chunk) ordered.push(entry);
+        const chunkKey = `grid:${scopeKey}:fam:${key}:${c}`;
+        rows.push(
+          buildGridVirtualRow(
+            chunkKey,
+            childCols,
+            () => chunk.map((entry) => buildFontCard(entry, ctx, true)),
+            {
+              first: c === 0,
+              last: isLastFamilyInScope && c === totalChildChunks - 1,
+              familyChild: true,
+              familyStart: c === 0,
+              familyEnd: c === totalChildChunks - 1,
+            },
+          ),
+        );
+        meta.push({
+          kind: "font",
+          groupKey: scopeKey,
+          label: "",
+          count: chunk.length,
+          collapsed: false,
+        });
+        nextRowUnitKeys.push(chunk.map((entry) => entry.id));
+      }
+    }
+
+    flushPending(true);
+  };
+
   const pushFamilies = (entries: FontEntry[], scopeKey: string): void => {
+    if (listMode === "grid") {
+      pushFamiliesGrid(entries, scopeKey);
+      return;
+    }
     let alternate = 0;
     for (const [family, members] of groupByFamily(entries)) {
       const displayName = members[0].family;
@@ -1246,45 +1507,15 @@ function rebuild(): void {
         continue;
       }
 
-      const total = members.reduce((sum, item) => sum + item.size, 0);
-      // 只要还有一个样式是启用的，总控开关就保持开启
-      const enabled = members.some((item) => !item.hidden);
-      const hidden = members.every((item) => item.hidden);
-      const missing = members.every((item) => !item.exists);
-
       const rowKey = `family:${key}`;
       familyMap.set(rowKey, [...members]);
 
       rows.push(
-        buildFamilyRow(displayName, members.length, {
-          expanded,
-          alternate: alternate % 2 === 1,
-          animateChevron: spinFamily?.key === key ? spinFamily.dir : null,
-          animateMeta: spinFamily?.key === key ? spinFamily.dir : null,
-          favorite: members.every((entry) => ctx.favoriteIds.has(entry.id)),
-          isSelected: () =>
-            members.length > 0 && members.every((entry) => state.selectedIds.has(entry.id)),
-          preview: listMode === "preview",
-          sample: () => previewSample(members[0], ctx),
-          language: members[0].language || t("language.unknown"),
-          totalSize: formatBytes(total),
-          enabled,
-          isEnabled: () => members.some((item) => !effectiveHidden(item)),
-          isPending: () => members.some((item) => pendingToggleIds.has(item.id)),
-          hidden,
-          missing,
-          // 整族都不可操作（受保护或文件缺失）时显示锁
-          lockedLabel: members.some((item) => item.exists && !item.protected)
-            ? undefined
-            : protectionLabel(members[0].protection) || t("detail.protected"),
-          rowKey,
-          onSelect: (event) => selectFamily(displayName, event, members, rowKey),
-          onActivate: () => activateFamily(scopeKey, displayName, family, members, rowKey),
-          onToggleExpand: () => toggleFamily(scopeKey, family),
-          onToggleHidden: () => {
-            void toggleHidden(members);
-          },
-        }),
+        buildFamilyRow(
+          displayName,
+          members.length,
+          makeFamilyOptions(scopeKey, family, displayName, members, expanded, alternate, rowKey),
+        ),
       );
       meta.push({
         kind: "font",
@@ -1293,6 +1524,7 @@ function rebuild(): void {
         count: members.length,
         collapsed: !expanded,
       });
+      nextRowUnitKeys.push([rowKey]);
 
       alternate += 1; // 标题行本身也占一格
       if (!expanded) continue;
@@ -1324,6 +1556,7 @@ function rebuild(): void {
         count: group.entries.length,
         collapsed,
       });
+      nextRowUnitKeys.push([]);
       firstGroup = false;
 
       if (collapsed) continue;
@@ -1339,6 +1572,17 @@ function rebuild(): void {
   rowMeta = meta;
   rowKeys = rows.map((row) => row.key);
   rowHeights = rows.map((row) => row.height);
+  rowUnitKeys = nextRowUnitKeys;
+  const nextUnits: string[] = [];
+  const nextMap = new Map<string, number>();
+  for (let r = 0; r < nextRowUnitKeys.length; r += 1) {
+    for (const uKey of nextRowUnitKeys[r]) {
+      nextUnits.push(uKey);
+      nextMap.set(uKey, r);
+    }
+  }
+  unitKeys = nextUnits;
+  unitToRowIndex = nextMap;
   rowOffsets = [];
   let offset = 0;
   for (const row of rows) {
@@ -1347,7 +1591,11 @@ function rebuild(): void {
   }
 
   lastRowCount = rows.length;
-  list.setRows(rows, animateNextRebuild !== false, animateNextRebuild || "expand");
+  list.setRows(
+    rows,
+    listMode !== "grid" && animateNextRebuild !== false,
+    animateNextRebuild || "expand",
+  );
   animateNextRebuild = false;
   spinFamily = null;
   refreshOverlayScrollbar(dom.viewport);
@@ -1588,6 +1836,121 @@ function syncGroupButton(): void {
 }
 
 let groupMenu: HTMLDivElement | null = null;
+let previewPopover: HTMLElement | null = null;
+let previewPopoverCleanup: (() => void) | null = null;
+
+function syncPreviewButton(): void {
+  dom.previewBtn.classList.toggle("is-active", state.settings.previewText.length > 0);
+}
+
+function closePreviewPopover(immediate = false): void {
+  if (!previewPopover) return;
+  const panel = previewPopover;
+  previewPopover = null;
+  previewPopoverCleanup?.();
+  previewPopoverCleanup = null;
+  dom.previewBtn.classList.remove("is-open");
+  dom.previewBtn.setAttribute("aria-expanded", "false");
+  if (immediate) {
+    panel.remove();
+    return;
+  }
+  panel.classList.add("is-closing");
+  window.setTimeout(() => panel.remove(), 60);
+}
+
+function togglePreviewPopover(): void {
+  if (previewPopover) {
+    closePreviewPopover();
+    return;
+  }
+  const panel = el("div", "viewer-preview-popover");
+  const field = el("div", "viewer-preview-popover__field");
+  const input = el("input", "input viewer-preview-popover__input") as HTMLInputElement;
+  input.type = "text";
+  input.placeholder = t("toolbar.previewInput");
+  input.maxLength = 512;
+  input.spellcheck = false;
+  input.setAttribute("aria-label", t("toolbar.previewLabel"));
+  input.value = state.settings.previewText;
+
+  const clearBtn = el("button", "field__clear") as HTMLButtonElement;
+  clearBtn.type = "button";
+  clearBtn.hidden = state.settings.previewText.length === 0;
+  clearBtn.setAttribute("aria-label", t("toolbar.clearPreview"));
+  clearBtn.appendChild(icon("close"));
+
+  bindInputMenu(input);
+
+  const syncClear = (): void => {
+    clearBtn.hidden = input.value.length === 0;
+    syncPreviewButton();
+  };
+
+  // 预览文字只影响本次会话，不写入配置
+  input.addEventListener("input", () => {
+    state.settings.previewText = input.value;
+    syncClear();
+    renderAll();
+  });
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      closePreviewPopover();
+      dom.previewBtn.focus();
+    }
+  });
+
+  clearBtn.addEventListener("click", () => {
+    state.settings.previewText = "";
+    input.value = "";
+    syncClear();
+    input.focus();
+    renderAll();
+  });
+
+  field.append(input, clearBtn);
+  panel.appendChild(field);
+  document.body.appendChild(panel);
+
+  const rect = dom.previewBtn.getBoundingClientRect();
+  const width = 260;
+  panel.style.width = `${width}px`;
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+  panel.style.left = `${Math.round(left)}px`;
+  panel.style.top = `${Math.round(rect.bottom + 4)}px`;
+
+  dom.previewBtn.classList.add("is-open");
+  dom.previewBtn.setAttribute("aria-expanded", "true");
+
+  const onOutside = (event: PointerEvent): void => {
+    const target = event.target as Node | null;
+    if (panel.contains(target) || dom.previewBtn.contains(target)) return;
+    if (target instanceof Element && target.closest(".ctx")) return;
+    closePreviewPopover();
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePreviewPopover();
+    dom.previewBtn.focus();
+  };
+  const onResize = (): void => closePreviewPopover(true);
+  document.addEventListener("pointerdown", onOutside, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", onResize);
+  previewPopoverCleanup = () => {
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("resize", onResize);
+  };
+  previewPopover = panel;
+
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
 
 function onGroupMenuOutside(event: PointerEvent): void {
   if (!groupMenu) return;
@@ -1703,18 +2066,6 @@ function toggleMoreMenu(): void {
         });
       },
     },
-    {
-      label: t("more.viewer"),
-      icon: "document-info",
-      run: () => {
-        void api.launchViewer().catch((err) => {
-          const msg = errorText(err);
-          showErrorDialog(
-            msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
-          );
-        });
-      },
-    },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
   ];
@@ -1776,6 +2127,38 @@ function requestExtras(entries: FontEntry[]): void {
 }
 
 function renderDetailPane(): void {
+  const handlers = {
+    toggleDetails: () => {
+      // 展开 / 收起由详情面板自己用 DOM 动画处理，这里只记状态，避免重建后滚动跳回顶部
+      state.detailsOpen = !state.detailsOpen;
+    },
+    toggleHidden: (targets: FontEntry[]) => {
+      void toggleHidden(targets);
+    },
+    requestDelete: (targets: FontEntry[]) => {
+      openDeleteDialog(targets);
+    },
+    cleanMissing: (target: FontEntry) => {
+      void cleanMissing(target);
+    },
+    exportFonts: (targets: FontEntry[]) => {
+      void exportFonts(targets);
+    },
+    reveal: (target: FontEntry) => {
+      void api
+        .revealPath(target.path)
+        .catch((err) => showErrorDialog(errorText(err)));
+    },
+    invertSelection: () => invertSelection(),
+    clearSelection: () => clearSelection(),
+  };
+
+  if (hasBatchSelection()) {
+    const entries = selectedEntries();
+    renderBatchBar(dom.batchBar, entries, handlers, isTogglePending);
+    return;
+  }
+
   // 详情内容每次重建：先销毁旧的元信息滚动条，重建后再挂到新的 .detail__scroll 上
   detachOverlayScrollbar(dom.detail.querySelector<HTMLElement>(".detail__scroll"));
 
@@ -1797,28 +2180,7 @@ function renderDetailPane(): void {
           detailsOpen: false,
           isTogglePending,
         },
-        {
-          toggleDetails: () => undefined,
-          toggleHidden: (targets) => {
-            void toggleHidden(targets);
-          },
-          requestDelete: (targets) => {
-            openDeleteDialog(targets);
-          },
-          cleanMissing: (entry) => {
-            void cleanMissing(entry);
-          },
-          exportFonts: (targets) => {
-            void exportFonts(targets);
-          },
-          reveal: (target) => {
-            void api
-              .revealPath(target.path)
-              .catch((err) => showErrorDialog(errorText(err)));
-          },
-          invertSelection: () => invertSelection(),
-          clearSelection: () => clearSelection(),
-        },
+        handlers,
       );
       attachOverlayScrollbar(dom.detail.querySelector<HTMLElement>(".detail__scroll"));
       return;
@@ -1838,31 +2200,7 @@ function renderDetailPane(): void {
       detailsOpen: state.detailsOpen,
       isTogglePending,
     },
-    {
-      toggleDetails: () => {
-        // 展开 / 收起由详情面板自己用 DOM 动画处理，这里只记状态，避免重建后滚动跳回顶部
-        state.detailsOpen = !state.detailsOpen;
-      },
-      toggleHidden: (targets) => {
-        void toggleHidden(targets);
-      },
-      requestDelete: (targets) => {
-        openDeleteDialog(targets);
-      },
-      cleanMissing: (target) => {
-        void cleanMissing(target);
-      },
-      exportFonts: (targets) => {
-        void exportFonts(targets);
-      },
-      reveal: (target) => {
-        void api
-          .revealPath(target.path)
-          .catch((err) => showErrorDialog(errorText(err)));
-      },
-      invertSelection: () => invertSelection(),
-      clearSelection: () => clearSelection(),
-    },
+    handlers,
   );
   attachOverlayScrollbar(dom.detail.querySelector<HTMLElement>(".detail__scroll"));
 }
@@ -2283,9 +2621,50 @@ function moveSelection(delta: number): void {
   state.selectedIds = new Set(target.ids);
   state.anchorId = target.key;
   syncAutoDetail();
-  list.scrollToKey(target.key);
+  list.scrollToKey(rowKeyForUnit(target.key));
   syncRowSelection();
   renderDetailPane();
+}
+
+/** 宫格视图下的上下方向键移动：保持同列下标，跨过分组头。 */
+function moveGridVertical(dir: -1 | 1): void {
+  const units = selectionUnits();
+  if (units.length === 0) return;
+  let currentKey = state.anchorId;
+  if (!currentKey || !unitToRowIndex.has(currentKey)) {
+    const found = units.find(
+      (u) => u.ids.length > 0 && u.ids.every((id) => state.selectedIds.has(id)),
+    ) ?? units.find((u) => u.ids.some((id) => state.selectedIds.has(id)));
+    currentKey = found?.key ?? null;
+  }
+  if (!currentKey) {
+    moveSelection(dir);
+    return;
+  }
+  const rowIdx = unitToRowIndex.get(currentKey);
+  if (rowIdx === undefined) {
+    moveSelection(dir);
+    return;
+  }
+  const currentRowUnits = rowUnitKeys[rowIdx] ?? [];
+  const colIdx = Math.max(0, currentRowUnits.indexOf(currentKey));
+  let nextRow = rowIdx + dir;
+  while (nextRow >= 0 && nextRow < rowUnitKeys.length) {
+    const candidates = rowUnitKeys[nextRow];
+    if (candidates && candidates.length > 0) {
+      const targetKey = candidates[Math.min(colIdx, candidates.length - 1)];
+      const target = units.find((u) => u.key === targetKey);
+      if (!target) return;
+      state.selectedIds = new Set(target.ids);
+      state.anchorId = target.key;
+      syncAutoDetail();
+      list.scrollToKey(rowKeys[nextRow]);
+      syncRowSelection();
+      renderDetailPane();
+      return;
+    }
+    nextRow += dir;
+  }
 }
 
 /* ───────────────────────────── 弹窗外壳 ───────────────────────────── */
@@ -3005,11 +3384,18 @@ async function resolveLanguageId(
       normalized === "zh-sg" ||
       normalized === "zh-my" ||
       normalized === "zh-cn";
+    const hkMo =
+      normalized === "zh-hk" ||
+      normalized === "zh-mo" ||
+      normalized.endsWith("-hk") ||
+      normalized.endsWith("-mo");
     const preferred = simplified
       ? ["zh-cn"]
-      : normalized.includes("hant")
-        ? ["zh-tw", "zh-hk"]
-        : ["zh-hk"];
+      : hkMo
+        ? ["zh-hk", "zh-tw"]
+        : normalized.includes("hant")
+          ? ["zh-tw", "zh-hk"]
+          : ["zh-hk"];
     for (const code of preferred) {
       const match = list.find((item) => normalizeLocale(item.code) === code);
       if (match) return match.id;
@@ -3194,7 +3580,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     state.settings.autoDetail,
     (value) => {
       state.settings.autoDetail = value;
-      autoDetailSuppressed = false;
       scheduleSave();
       if (value) syncAutoDetail();
     },
@@ -3223,7 +3608,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
         state.settings.dblClickOpenViewer = value;
         syncAutoDetailControl();
         if (!value && state.settings.autoDetail) {
-          autoDetailSuppressed = false;
           syncAutoDetail();
         }
         scheduleSave();
@@ -3388,6 +3772,17 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
         scheduleSave();
       },
       t("settings.viewerFollowThemeHint"),
+    ),
+  );
+  viewerPane.appendChild(
+    switchRow(
+      t("settings.viewerKeepSidebarOpen"),
+      state.settings.viewerKeepSidebarOpen,
+      (value) => {
+        state.settings.viewerKeepSidebarOpen = value;
+        scheduleSave();
+      },
+      t("settings.viewerKeepSidebarOpenHint"),
     ),
   );
 
@@ -4271,7 +4666,7 @@ function pickAnchorKey(): string | null {
   else if (state.selectedIds.size === 1) candidate = [...state.selectedIds][0];
 
   if (candidate) {
-    const index = rowKeys.indexOf(candidate);
+    const index = unitToRowIndex.get(candidate) ?? rowKeys.indexOf(candidate);
     if (index >= 0) {
       const top = rowOffsets[index] ?? 0;
       const bottom = top + (rowHeights[index] ?? 0);
@@ -4280,7 +4675,7 @@ function pickAnchorKey(): string | null {
     }
   }
 
-  // 否则取视口中线所在的行
+  // 否则取视口中线所在行的首个项目
   const center = viewTop + viewport.clientHeight / 2;
   let low = 0;
   let high = rowKeys.length - 1;
@@ -4289,10 +4684,10 @@ function pickAnchorKey(): string | null {
     if ((rowOffsets[mid] ?? 0) <= center) low = mid;
     else high = mid - 1;
   }
-  return rowKeys[low] ?? null;
+  return rowUnitKeys[low]?.[0] ?? rowKeys[low] ?? null;
 }
 
-/** 切换紧凑 / 预览：按行高换算滚动位置，保持选中项（或屏幕中间那一行）居中。 */
+/** 切换紧凑 / 预览 / 宫格：按行高换算滚动位置，保持选中项（或屏幕中间那一行）居中。 */
 function switchViewMode(mode: Settings["viewMode"]): void {
   if (mode === state.settings.viewMode) return;
 
@@ -4303,6 +4698,7 @@ function switchViewMode(mode: Settings["viewMode"]): void {
   const anchor = pickAnchorKey();
   state.settings.viewMode = mode;
   syncToolbar();
+  syncAutoDetail();
   scheduleSave();
   rebuild();
   if (atTop) {
@@ -4310,7 +4706,7 @@ function switchViewMode(mode: Settings["viewMode"]): void {
   } else if (atBottom) {
     viewport.scrollTop = viewport.scrollHeight;
   } else if (anchor) {
-    list.centerKey(anchor);
+    list.centerKey(rowKeyForUnit(anchor));
   }
 }
 /** 展开 / 收起右侧详情面板（持久化到设置）。 */
@@ -4326,43 +4722,71 @@ async function syncMaximizeLabel(): Promise<void> {
   }
 }
 
-/** 当前多选会话中，用户手动收起详情面板后抑制再次自动展开。 */
-let autoDetailSuppressed = false;
-/** 本次多选开始前的详情面板状态，用于关闭自动展开时恢复。 */
+/** 底部多选操作栏高度（与 CSS `--batch-bar-h` 保持一致）。 */
+const BATCH_BAR_H = 64;
+/** 底部多选操作栏当前是否处于升起状态。 */
+let batchBarOpen = false;
+/** 当前多选会话中，用户手动收起底部操作栏后抑制再次自动升起。 */
+let batchBarSuppressed = false;
+/** 进入多选前的右侧侧栏显隐状态，用于退出多选时恢复。 */
 let batchDetailBefore: boolean | null = null;
-/** 自动显示详情面板刚把收起态展开的时刻，避免同一组双击顺带打开查看器。 */
+/** 自动显示侧栏刚把隐藏态展开的时刻，避免同一组双击顺带打开查看器。 */
 let autoDetailOpenedAt = 0;
 
-/** 自动显示详情面板是否当前生效（开启「双击列表字体直接打开」时禁用）。 */
+/** 紧凑列表模式自动显示侧栏是否当前生效（仅紧凑视图有效，开启「双击列表字体直接打开」时禁用）。 */
 function isAutoDetailActive(): boolean {
-  return state.settings.autoDetail && !state.settings.dblClickOpenViewer;
+  return (
+    state.settings.viewMode === "compact" &&
+    state.settings.autoDetail &&
+    !state.settings.dblClickOpenViewer
+  );
 }
 
-/** 批量多选始终自动展开；其余选择由自动显示详情面板开关决定。 */
+/** 控制底部多选操作栏的升起与收起，并同步列表底部留白与滚动条轨道内缩。 */
+function setBatchBarOpen(open: boolean): void {
+  batchBarOpen = open;
+  dom.batchBar.classList.toggle("is-open", open);
+  dom.batchBar.toggleAttribute("inert", !open);
+  list.setBottomPadding(open ? BATCH_BAR_H : 0);
+  setOverlayScrollbarBottomInset(dom.viewport, open ? BATCH_BAR_H : 0);
+  syncDetailToggleButton();
+}
+
+/** 多选时自动收起侧栏并升起底部操作栏；退出多选时收起底部栏并恢复侧栏状态。 */
 function syncAutoDetail(): void {
   const multi = hasBatchSelection();
-  syncDetailToggleIcon(multi);
-  if (multi && batchDetailBefore === null) batchDetailBefore = state.settings.detailOpen;
-  if (!multi && batchDetailBefore !== null) {
-    autoDetailSuppressed = false;
+  if (multi) {
+    if (batchDetailBefore === null) {
+      batchDetailBefore = state.settings.detailOpen;
+      if (state.settings.detailOpen) {
+        applyDetailOpen(false);
+      }
+    }
+    if (!batchBarSuppressed && !batchBarOpen) {
+      setBatchBarOpen(true);
+    } else {
+      syncDetailToggleButton(true);
+    }
+    return;
+  }
+
+  if (batchDetailBefore !== null) {
+    batchBarSuppressed = false;
+    if (batchBarOpen) setBatchBarOpen(false);
     if (!isAutoDetailActive()) {
       const restore = batchDetailBefore;
       batchDetailBefore = null;
       if (state.settings.detailOpen !== restore) {
         applyDetailOpen(restore);
-        scheduleSave();
+      } else {
+        syncDetailToggleButton(false);
       }
       return;
     }
     batchDetailBefore = null;
   }
-  if (multi) {
-    if (autoDetailSuppressed || state.settings.detailOpen) return;
-    autoDetailOpenedAt = Date.now();
-    applyDetailOpen(true);
-    scheduleSave();
-    return;
-  }
+
+  syncDetailToggleButton(false);
   if (!isAutoDetailActive()) return;
   const open = state.selectedIds.size > 0;
   if (state.settings.detailOpen === open) return;
@@ -4372,9 +4796,18 @@ function syncAutoDetail(): void {
 }
 let detailToggleWidthAnimation = 0;
 
-function syncDetailToggleIcon(multi = hasBatchSelection()): void {
+function syncDetailToggleButton(multi = hasBatchSelection()): void {
   const button = dom.detailToggle;
   const before = button.getBoundingClientRect().width;
+  const active = multi ? batchBarOpen : state.settings.detailOpen;
+  const label = multi
+    ? t(batchBarOpen ? "toolbar.hideBatchBar" : "toolbar.showBatchBar")
+    : t(state.settings.detailOpen ? "toolbar.hideDetail" : "toolbar.showDetail");
+  button.setAttribute("aria-pressed", String(active));
+  button.classList.toggle("is-active", active);
+  button.title = label;
+  button.setAttribute("aria-label", label);
+
   const name = multi
     ? "document-bulk"
     : state.settings.detailOpen
@@ -4407,12 +4840,7 @@ function syncDetailToggleIcon(multi = hasBatchSelection()): void {
 function applyDetailOpen(open: boolean): void {
   state.settings.detailOpen = open;
   document.documentElement.dataset.detail = open ? "open" : "closed";
-  dom.detailToggle.setAttribute("aria-pressed", String(open));
-  dom.detailToggle.classList.toggle("is-active", open);
-  const label = open ? t("toolbar.hideDetail") : t("toolbar.showDetail");
-  dom.detailToggle.title = label;
-  dom.detailToggle.setAttribute("aria-label", label);
-  syncDetailToggleIcon();
+  syncDetailToggleButton();
 }
 
 /** 切换视图并刷新列表。 */
@@ -4689,7 +5117,6 @@ function bindRowMenu(): void {
     if ((event.target as HTMLElement).closest(".switch, .row__gutter")) return;
     if (!state.settings.dblClickOpenViewer) {
       if (!state.settings.detailOpen) {
-        if (hasBatchSelection()) autoDetailSuppressed = false;
         applyDetailOpen(true);
         scheduleSave();
         return;
@@ -4773,7 +5200,11 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
     {
       label: t("ctx.view"),
       run: () => {
-        if (hasBatchSelection()) autoDetailSuppressed = false;
+        if (hasBatchSelection()) {
+          batchBarSuppressed = false;
+          setBatchBarOpen(true);
+          return;
+        }
         applyDetailOpen(true);
         scheduleSave();
       },
@@ -4813,10 +5244,13 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
 /** 侧栏：导航点击、字体单新建 / 切换 / 右键菜单。 */
 function bindSidebar(): void {
   dom.detailToggle.addEventListener("click", () => {
-    const open = !state.settings.detailOpen;
     if (hasBatchSelection()) {
-      autoDetailSuppressed = !open;
+      const open = !batchBarOpen;
+      batchBarSuppressed = !open;
+      setBatchBarOpen(open);
+      return;
     }
+    const open = !state.settings.detailOpen;
     applyDetailOpen(open);
     scheduleSave();
   });
@@ -5165,7 +5599,6 @@ function bindEvents(): void {
   });
 
   bindClearButton(dom.search, dom.searchClear);
-  bindClearButton(dom.previewText, dom.previewClear);
 
   for (const button of dom.viewButtons) {
     button.addEventListener("click", () => {
@@ -5173,11 +5606,7 @@ function bindEvents(): void {
     });
   }
 
-  // 预览文字只影响本次会话，不写入配置
-  dom.previewText.addEventListener("input", () => {
-    state.settings.previewText = dom.previewText.value;
-    renderAll();
-  });
+  dom.previewBtn.addEventListener("click", togglePreviewPopover);
 
   dom.theme.addEventListener("click", () => {
     const index = THEME_ORDER.indexOf(state.settings.theme);
@@ -5229,6 +5658,9 @@ function bindEvents(): void {
       event.payload === "light" || event.payload === "dark" ? event.payload : "system";
     state.settings.viewerTheme = next;
   });
+  void listen<boolean>("app-viewer-sidebar-open", (event) => {
+    state.settings.viewerSidebarOpen = Boolean(event.payload);
+  });
   // 独立安装模块完成安装并退出时，自动重新扫描字体库
   void listen<boolean>("installer-finished", () => {
     void refresh();
@@ -5261,9 +5693,53 @@ function bindEvents(): void {
   dom.viewport.addEventListener("scroll", onListScroll, { passive: true });
   window.addEventListener("resize", () => updateGroupPin());
 
+  // 宫格视图下监听视口宽度变化（窗口缩放 / 侧栏显隐），跨过列数断点时即时重排并播放补位动画
+  new ResizeObserver(() => {
+    if (state.settings.viewMode !== "grid") return;
+    if (computeGridCols() === currentGridCols && computeGridCols(32) === currentGridChildCols) return;
+    const atTop = dom.viewport.scrollTop <= 1;
+    const prevRects = captureGridRects();
+    const anchor = pickAnchorKey();
+    const vpTop = dom.viewport.getBoundingClientRect().top;
+    const anchorRect = anchor ? prevRects.get(unitFlipKey(anchor)) : undefined;
+    const anchorRelY = anchorRect ? anchorRect.top - vpTop : null;
+
+    rebuild();
+    if (atTop) {
+      dom.viewport.scrollTop = 0;
+    } else if (anchor) {
+      const rowIdx = unitToRowIndex.get(anchor);
+      if (rowIdx !== undefined && anchorRelY !== null) {
+        const newRowTop = rowOffsets[rowIdx] ?? 0;
+        const maxScroll = Math.max(0, dom.spacer.offsetHeight - dom.viewport.clientHeight);
+        dom.viewport.scrollTop = Math.max(0, Math.min(newRowTop - anchorRelY, maxScroll));
+      } else {
+        list.centerKey(rowKeyForUnit(anchor));
+      }
+    }
+    list.flush();
+    playGridFlip(prevRects);
+  }).observe(dom.viewport);
+
   // 列表获得焦点后的键盘操作
   dom.viewport.addEventListener("keydown", (event) => {
     if (document.querySelector(".modal")) return;
+    if (state.settings.viewMode === "grid") {
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        moveSelection(1);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        moveSelection(-1);
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        moveGridVertical(1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        moveGridVertical(-1);
+      }
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveSelection(1);
@@ -5417,7 +5893,6 @@ async function boot(): Promise<void> {
   bindRowMenu();
   bindShellBehavior();
   bindInputMenu(dom.search);
-  bindInputMenu(dom.previewText);
   bindTitlebarBlur();
   bindFileDropOverlay();
   syncMainDropEnabled();

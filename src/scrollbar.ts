@@ -14,6 +14,8 @@ export class OverlayScrollbar {
   private pinned = false;
   /** 滑块轨道距宿主上下边缘的内缩（菜单浮层用一点留白）。 */
   private inset = 0;
+  /** 滑块轨道距宿主底边的额外内缩（避免叠在底部浮层上方）。 */
+  private bottomInset = 0;
   private observer: ResizeObserver | null = null;
 
   constructor(private readonly target: HTMLElement) {
@@ -108,7 +110,8 @@ export class OverlayScrollbar {
     const viewH = this.target.clientHeight;
     const contentH = this.target.scrollHeight;
     if (contentH <= viewH + 1 || viewH === 0) return null;
-    const trackH = Math.max(0, viewH - this.inset * 2);
+    const bottomGap = Math.max(this.inset, this.bottomInset);
+    const trackH = Math.max(0, viewH - this.inset - bottomGap);
     const thumbH = Math.min(trackH, Math.max(THUMB_MIN, (viewH / contentH) * trackH));
     const maxScroll = contentH - viewH;
     const travel = trackH - thumbH;
@@ -135,6 +138,15 @@ export class OverlayScrollbar {
   /** 设置滑块轨道内缩；返回自身便于链式调用。 */
   setInset(inset: number): this {
     this.inset = inset;
+    this.update();
+    return this;
+  }
+
+  /** 设置滑块轨道底部额外内缩。 */
+  setBottomInset(inset: number): this {
+    const next = Math.max(0, Math.round(inset));
+    if (this.bottomInset === next) return this;
+    this.bottomInset = next;
     this.update();
     return this;
   }
@@ -206,6 +218,11 @@ export function attachOverlayScrollbar(target: HTMLElement | null): OverlayScrol
 export function refreshOverlayScrollbar(target: HTMLElement | null): void {
   if (!target) return;
   instances.get(target)?.refresh();
+}
+
+export function setOverlayScrollbarBottomInset(target: HTMLElement | null, inset: number): void {
+  if (!target) return;
+  instances.get(target)?.setBottomInset(inset);
 }
 
 /** 容器销毁前解除绑定（弹窗、筛选菜单关闭时调用）。 */

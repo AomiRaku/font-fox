@@ -52,6 +52,7 @@ import square from "@siemens/ix-icons/svg/square.svg?raw";
 import sun from "@siemens/ix-icons/svg/sun.svg?raw";
 import tableRows from "@siemens/ix-icons/svg/table-rows.svg?raw";
 import justified from "@siemens/ix-icons/svg/text-alginment-justified.svg?raw";
+import tiles from "@siemens/ix-icons/svg/tiles.svg?raw";
 import trashcan from "@siemens/ix-icons/svg/trashcan-filled.svg?raw";
 
 const SOURCES = {
@@ -90,6 +91,7 @@ const SOURCES = {
   import: importIcon,
   "table-rows": tableRows,
   "text-alignment-justified": justified,
+  tiles,
   "trashcan-filled": trashcan,
   close,
   lock,

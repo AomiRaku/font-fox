@@ -6,7 +6,7 @@
 use crate::config;
 use crate::model::Settings;
 
-const VIEW_MODES: [&str; 2] = ["compact", "preview"];
+const VIEW_MODES: [&str; 3] = ["compact", "preview", "grid"];
 const THEMES: [&str; 3] = ["system", "dark", "light"];
 const DISABLE_MODES: [&str; 2] = ["windows", "dynamic"];
 const UPDATE_SOURCES: [&str; 3] = ["github", "mirror1", "mirror2"];
@@ -25,6 +25,17 @@ fn pick_optional_mode(value: &str, current: &str) -> String {
 fn normalize_update_source(value: &str, fallback: &str) -> String {
     let value = if value == "mirror" { "mirror2" } else { value };
     pick(value, &UPDATE_SOURCES, fallback)
+}
+
+fn normalize_language(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else if trimmed.eq_ignore_ascii_case("zh-mo") {
+        "zh-hk".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn pick(value: &str, allowed: &[&str], fallback: &str) -> String {
@@ -56,9 +67,7 @@ pub fn load() -> Settings {
     if !crate::mica::is_supported() {
         settings.mica_mode = "off".to_string();
     }
-    if settings.language.trim().is_empty() {
-        settings.language = defaults.language;
-    }
+    settings.language = normalize_language(&settings.language, &defaults.language);
     settings
 }
 
@@ -82,9 +91,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     if !crate::mica::is_supported() {
         normalized.mica_mode = "off".to_string();
     }
-    if normalized.language.trim().is_empty() {
-        normalized.language = defaults.language;
-    }
+    normalized.language = normalize_language(&normalized.language, &defaults.language);
     config::save(&normalized)
 }
 
@@ -101,8 +108,9 @@ mod tests {
 
     #[test]
     fn rejects_unknown_view_mode() {
-        assert_eq!(pick("grid", &VIEW_MODES, "compact"), "compact");
+        assert_eq!(pick("masonry", &VIEW_MODES, "compact"), "compact");
         assert_eq!(pick("preview", &VIEW_MODES, "compact"), "preview");
+        assert_eq!(pick("grid", &VIEW_MODES, "compact"), "grid");
     }
 
     #[test]

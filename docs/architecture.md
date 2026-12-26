@@ -6,9 +6,9 @@
 ## 运行形态
 
 - 三个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
-  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），使用可控原生文件拖放目标（按设置项 `DropAction` 切换「无操作 / 安装字体 / 查看字体」，「无操作」或存在模态弹窗时返回 `DROPEFFECT_NONE` 显示系统禁用光标；侧栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；在详情面板已展开时双击字体行会以单文件模式唤起 `fontfox-viewer.exe`；缺少安装程序或查看器时仍可独立运行。
+  - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），使用可控原生文件拖放目标（按设置项 `DropAction` 切换「无操作 / 安装字体 / 查看字体」，「无操作」或存在模态弹窗时返回 `DROPEFFECT_NONE` 显示系统禁用光标；导航栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；在侧栏已显示时双击字体行会以单文件模式唤起 `fontfox-viewer.exe`；缺少安装程序或查看器时仍可独立运行。
   - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」、主窗口拖入文件/文件夹或字体查看器「安装」按钮唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。重复启动携带路径时通过临时交接文件与命名事件 `Local\FontFoxInstallerOpenPaths` 转发给已有实例并前置窗口。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
-  - `fontfox-viewer.exe`：独立字体查看器模块，单窗口（`viewer`，`viewer.html`），启用原生拖放且允许独立多窗口运行；可由主程序「更多 → 字体查看器」唤起，也可单独运行、由命令行传入字体文件/文件夹路径或拖入文件/文件夹直接预览。支持 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 以及 `.woff` / `.woff2` 网页字体，结合当前目录（单层）字体浏览与详情侧栏，桌面字体可直接点击「安装」转交 `fontfox-installer.exe`。
+  - `fontfox-viewer.exe`：独立字体查看器模块，单窗口（`viewer`，`viewer.html`），启用原生拖放且允许独立多窗口运行；可由主程序双击字体行或拖放（当「拖放文件功能」设为「查看字体」时）唤起，也可单独运行、通过系统文件关联或命令行传入字体文件/文件夹路径直接预览。支持 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 以及 `.woff` / `.woff2` 网页字体，结合当前目录（单层）字体浏览与详情侧栏，桌面字体可直接点击「安装」转交 `fontfox-installer.exe`。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
 - 删除系统作用域字体（`fontfox.exe`）或将字体安装为系统字体（`fontfox-installer.exe`）时，各自用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
 - 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`。
@@ -21,8 +21,8 @@
 | --- | --- |
 | `src/main.ts` | 应用入口：状态、渲染编排、事件绑定、启动流程 |
 | `src/list.ts` | 虚拟列表（行高、偏移、可见区间、滚动锚定） |
-| `src/rows.ts` | 行 DOM：字体行、字族行、分组带 |
-| `src/detail.ts` | 详情面板（单字体 / 字族 / 多选 / 空态，含可变字体全部轴滑块） |
+| `src/rows.ts` | 行 DOM：字体行、宫格卡片行、字族行、分组带 |
+| `src/detail.ts` | 右侧侧栏（单字体 / 字族 / 多选 / 空态，含可变字体全部轴滑块） |
 | `src/filtermenu.ts` | 筛选菜单（分类 tab + 选项面板 + 清除筛选） |
 | `src/contextmenu.ts` | 右键菜单与二级菜单（「添加到字体单」） |
 | `src/dropdown.ts` | 自定义下拉框 |
@@ -30,8 +30,8 @@
 | `src/installer-app.ts` | 独立安装程序入口（`installer.html`）：主题、Mica、语言包、窗控与原生拖放桥接 |
 | `src/install.ts` | 字体安装向导界面（拖放区 + 来源选择、确认清单、高级选项、安装进度、重复/异常/取消交互、完成与详情） |
 | `src/viewer-app.ts` | 独立字体查看器入口（`viewer.html`）：主题、Mica、语言包、窗控、右键复制/输入菜单与原生拖放桥接 |
-| `src/viewer.ts` | 字体查看器界面：多字号不换行瀑布预览、可变字体轴浮层、TTC/OTC 样式切换、同层目录浏览与可收起详情/目录侧栏 |
-| `src/preview.ts` | 预览样字缓存：请求 Rust 栅格化的 PNG（data URL），供行与详情面板贴图 |
+| `src/viewer.ts` | 字体查看器界面：多字号不换行瀑布预览、可变字体轴浮层、TTC/OTC 样式切换、同层目录浏览与可隐藏侧栏 |
+| `src/preview.ts` | 预览样字缓存：请求 Rust 栅格化的 PNG（data URL），供行与侧栏贴图 |
 | `src/i18n.ts` | 语言包载入、`t()` 插值、静态文案替换 |
 | `src/icons.ts` | SVG 图标注册、归一化（`currentColor`、去 id、展开 style） |
 | `src/api.ts` | IPC 封装与错误文本化 |
@@ -69,7 +69,7 @@
 | `src-tauri/src/settings.rs` | 设置校验（枚举值、默认值） |
 | `src-tauri/src/library.rs` | `library.json` 读写（收藏 / 字体单） |
 | `src-tauri/src/i18n.rs` | 外挂语言包解析（`section.key`） |
-| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 共享外观设置（`Theme`、`ViewerTheme`、`ViewerFollowTheme`、`RowHover`）变化，分别推送 `system-theme`、`app-theme`、`app-viewer-theme`、`app-viewer-follow-theme` 与 `app-row-hover` 事件实现多窗口同步 |
+| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 共享外观设置（`Theme`、`ViewerTheme`、`ViewerFollowTheme`、`ViewerSidebarOpen`、`RowHover`）变化，分别推送对应事件实现多窗口同步 |
 | `src-tauri/src/mica.rs` | Windows 11 Mica 支持检测与窗口效果控制 |
 | `src-tauri/src/restore_dialog.rs` | 卸载恢复失败时的原生重试对话框 |
 | `src-tauri/src/update.rs` | 版本检查、Release 日志、更新下载与取消 |
@@ -81,7 +81,7 @@
 | --- | --- | --- |
 | `list_fonts` | — | `{ fonts, lockedFiles }`（详情字段 `families/version/copyright` 置空，按需取） |
 | `font_extras` | `ids` | `[{ id, families, version, copyright }]` |
-| `render_preview` | `path, faceIndex?, text, size, color, dpr, maxWidth?, clipWidth?, weight?, axes?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS`，无矢量轮廓抛 `NO_VECTOR_OUTLINES`；单行模式传入 `clipWidth` 时仅栅格化可视宽度内字形 |
+| `render_preview` | `path, faceIndex?, text, size, color, dpr, maxWidth?, maxHeight?, clipWidth?, weight?, axes?, fresh?, fallback?` | PNG data URL；缺字且不允许回退时抛 `NO_GLYPHS`，无矢量轮廓抛 `NO_VECTOR_OUTLINES`；传入 `maxWidth` 时按词/字折行（传入 `maxHeight` 时按高度上限截断行数），单行模式传入 `clipWidth` 时仅栅格化可视宽度内字形 |
 | `set_fonts_hidden` | `ids, hidden` | `{ changed, errors, paths }`：动态模式下返回字体移动后的新路径 |
 | `delete_fonts` | `ids` | `{ items, elevationRequired, cancelled, removedCount, lockedCount, errors }` |
 | `clean_missing` | `ids` | 同上 |
@@ -96,6 +96,7 @@
 | `peek_viewer_font_name` | `path` | （查看器）轻量读取单个字体文件的展示名称（供目录项悬停提示使用） |
 | `peek_viewer_font_names` | `paths` | （查看器）批量轻量读取桌面字体文件的展示名称（供目录列表后台填充悬停提示） |
 | `set_theme` | `theme` | （查看器）更新主题模式（`system` / `light` / `dark`）并写回 `config.ini`：`ViewerFollowTheme` 为 `true` 时同时更新 `Theme` 与 `ViewerTheme`，否则仅更新 `ViewerTheme`，由 `theme` 监听线程同步至对应运行中窗口 |
+| `set_viewer_sidebar_open` | `open` | （查看器）持久化查看器侧栏上次显示 / 隐藏状态（`ViewerSidebarOpen`）至 `config.ini` |
 | `set_main_drop_enabled` | `enabled` | （主程序）动态切换主窗口原生文件拖放是否接受文件（关闭时拖放光标为系统禁用态） |
 | `viewer_association_status` | — | （主程序）查询字体查看器当前用户文件关联状态（是否已关联、是否存在残留项、受 `UserChoice` 覆盖的扩展名与受支持扩展名列表） |
 | `set_viewer_associations` | `appName` | （主程序）将受支持字体格式关联到同目录 `fontfox-viewer.exe`，保留系统图标与缩略图预览，返回最新状态 |
@@ -116,8 +117,9 @@
 | `about` | — | 版本、许可证名称与全文、NOTICE 全文、第三方许可证全文 |
 | `app_info` | — | 诊断用：版本、提权状态、待清理清单、受保护字体统计、字体目录 |
 | `reveal_path` | `path` | 在资源管理器中定位（系统字体目录走 `shell:Fonts`） |
-| `registry_location` | `scope` | 注册表路径（详情面板展示） |
+| `registry_location` | `scope` | 注册表路径（侧栏展示） |
 | `system_theme` | — | `light` / `dark`（读 `AppsUseLightTheme`） |
+| `reveal_window` | — | 显示并聚焦当前窗口，同时向 Win32 窗口补发 `WM_SIZE` 与重绘通知，确保隐藏初始化的 WebView2 首帧即时提交画面 |
 | `mica_supported` | — | 当前系统是否支持 Windows 11 Mica |
 | `set_window_mica` | `mode`, `dark` | 应用 Mica（`sidebar` / `full`）或清除 |
 | `load_language` | `id` | 解析后的语言包（含 `[meta] LanguageCode`） |
@@ -149,8 +151,8 @@
 
 1. `list_fonts` 并发枚举两个注册表源，解析字体元数据、文件大小与创建时间；动态模式再把
    `disabled.json` 里的隔离字体并进列表（`exists` 指向隔离文件）。
-2. 列表接口不返回 `families` / `version` / `copyright`，详情面板打开时用 `font_extras` 补齐。
-3. `applyFilter()` 依据搜索词、侧栏视图（全部 / 收藏 / 停用 / 缺失 / 字体单）、筛选条件与排序，
+2. 列表接口不返回 `families` / `version` / `copyright`，侧栏显示时用 `font_extras` 补齐。
+3. `applyFilter()` 依据搜索词、导航栏视图（全部 / 收藏 / 停用 / 缺失 / 字体单）、筛选条件与排序，
    产出 `state.filtered`。
 4. `rebuild()` 按当前分组依据把结果切成桶，再按字族聚合，生成虚拟列表的行模型（分组带 / 字族行 /
    字体行），同时记录 `rowKeys` / `rowHeights` / `rowOffsets` 供滚动与吸顶使用。
@@ -182,7 +184,7 @@
 - 文案中的字面 `\n` 由前端 `t()` 转成换行；只有对话框正文、设置项描述 / 提示等段落元素启用 `white-space: pre-line`，其余单行控件不换行。
 - 运行时由 Rust 解析成 `{ "section.key": "文本" }` 交给前端；**没有内置回退**，缺失键会直接
   显示键名，便于发现漏翻。
-- 设置默认「使用系统语言」；先精确匹配 `LanguageCode`，简体中文区域回退 `zh-CN`，繁体区域回退 `zh-TW`，其余 `zh-*` 回退 `zh-HK`，其他语言优先同主语言，再回退 `en-US`，最后 `zh-CN`。
+- 设置默认「使用系统语言」；先精确匹配 `LanguageCode`，简体中文区域回退 `zh-CN`，港澳区域回退 `zh-HK`，繁体区域回退 `zh-TW`，其余 `zh-*` 回退 `zh-HK`，其他语言优先同主语言，再回退 `en-US`，最后 `zh-CN`。
 
 ## 构建
 

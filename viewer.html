@@ -103,12 +103,25 @@
               disabled
             >
               <span class="icon-slot btn__icon" data-icon="import"></span>
-              <span data-i18n="viewer.install">安装</span>
+              <span id="viewer-install-label" data-i18n="viewer.install">安装</span>
             </button>
 
             <div id="viewer-face-slot" class="viewer-face-slot" hidden></div>
 
-            <div class="toolbar__spacer"></div>
+            <button
+              id="viewer-preview-btn"
+              class="icon-btn"
+              type="button"
+              disabled
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              data-i18n-title="toolbar.previewInput"
+              data-i18n-aria="toolbar.previewLabel"
+              title="输入预览文字"
+              aria-label="预览文字"
+            >
+              <span class="icon-slot" data-icon="control-textbox"></span>
+            </button>
 
             <button
               id="viewer-axes"
@@ -125,20 +138,7 @@
               <span class="icon-slot" data-icon="configuration"></span>
             </button>
 
-            <button
-              id="viewer-preview-btn"
-              class="icon-btn"
-              type="button"
-              disabled
-              aria-haspopup="dialog"
-              aria-expanded="false"
-              data-i18n-title="toolbar.previewInput"
-              data-i18n-aria="toolbar.previewLabel"
-              title="输入预览文字"
-              aria-label="预览文字"
-            >
-              <span class="icon-slot" data-icon="control-textbox"></span>
-            </button>
+            <div class="toolbar__spacer"></div>
 
             <button
               id="viewer-prev"
@@ -166,17 +166,23 @@
             </button>
             <button
               id="viewer-sidebar-open"
-              class="icon-btn"
+              class="icon-btn icon-btn--labeled"
               type="button"
               hidden
               aria-controls="viewer-sidebar"
               aria-expanded="false"
               data-i18n-title="viewer.showSidebar"
               data-i18n-aria="viewer.showSidebar"
-              title="展开侧栏"
-              aria-label="展开侧栏"
+              title="显示侧栏"
+              aria-label="显示侧栏"
             >
               <span class="icon-slot" data-icon="navigation-right"></span>
+              <span
+                id="viewer-sidebar-open-label"
+                class="viewer-sidebar-open__label"
+                data-i18n="viewer.sidebarOpenText"
+                >目录/详情</span
+              >
             </button>
           </div>
 
@@ -221,10 +227,10 @@
               aria-controls="viewer-sidebar"
               data-i18n-title="viewer.hideSidebar"
               data-i18n-aria="viewer.hideSidebar"
-              title="收起侧栏"
-              aria-label="收起侧栏"
+              title="隐藏侧栏"
+              aria-label="隐藏侧栏"
             >
-              <span class="icon-slot" data-icon="close"></span>
+              <span class="icon-slot" data-icon="navigation-right-hide"></span>
             </button>
           </div>
           <div id="viewer-sidebar-content" class="viewer-sidebar__content"></div>

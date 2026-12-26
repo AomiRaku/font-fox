@@ -172,6 +172,7 @@ pub fn render(
     color: &str,
     dpr: f32,
     max_width: f32,
+    max_height: f32,
     clip_width: f32,
     weight: f32,
     axes: &HashMap<String, f32>,
@@ -196,7 +197,7 @@ pub fn render(
         0
     };
     let key = format!(
-        "{path}|{face_index}|{}|{text}|{size}|{dpr}|{color}|{max_width}|{clip_bucket}|{weight}|{axis_key}|{fallback}",
+        "{path}|{face_index}|{}|{text}|{size}|{dpr}|{color}|{max_width}|{max_height}|{clip_bucket}|{weight}|{axis_key}|{fallback}",
         file_stamp(path)
     );
     if !fresh {
@@ -222,7 +223,17 @@ pub fn render(
             }
         }
     }
-    let data_url = rasterize(&font, &glyphs, &text, size, color, dpr, max_width, clip_bucket as f32)?;
+    let data_url = rasterize(
+        &font,
+        &glyphs,
+        &text,
+        size,
+        color,
+        dpr,
+        max_width,
+        max_height,
+        clip_bucket as f32,
+    )?;
     if !fresh {
         cache_store(key, data_url.clone());
     }
@@ -588,6 +599,7 @@ fn rasterize(
     color: &str,
     dpr: f32,
     max_width: f32,
+    max_height: f32,
     clip_width: f32,
 ) -> Result<String, String> {
     let raw_em = size * dpr;
@@ -617,8 +629,14 @@ fn rasterize(
     let ascent = raw_ascent.ceil().clamp(0.0, em_px * 4.0);
     let descent = raw_descent.floor().clamp(-em_px * 4.0, 0.0);
     let line_height = (ascent - descent).max(em_px).min(em_px * 4.0);
+    let max_lines = if max_height.is_finite() && max_height > 0.0 {
+        let usable = (max_height * dpr - (PAD * 2) as f32).max(0.0);
+        ((usable / line_height).floor() as usize).clamp(1, MAX_LINES)
+    } else {
+        MAX_LINES
+    };
 
-    let lines = layout(font, glyphs, px_scale, text, limit, clip_limit);
+    let lines = layout(font, glyphs, px_scale, text, limit, clip_limit, max_lines);
     let mut widest = 0.0f32;
     for line in &lines {
         let mut end = 0.0f32;
@@ -773,7 +791,8 @@ fn outline_glyph_safe(font: &FontRef<'_>, glyph: Glyph) -> Option<OutlinedGlyph>
     Some(OutlinedGlyph::new(glyph, outline, scale_factor))
 }
 
-/// 逐行排版：`limit <= 0` 表示不折行；`clip_limit > 0` 表示单行超出可视宽度后提前截断，避免渲染屏外字形。
+/// 逐行排版：`limit <= 0` 表示不折行；`clip_limit > 0` 表示单行超出可视宽度后提前截断，避免渲染屏外字形；
+/// `max_lines` 控制最大行数。
 fn layout(
     font: &FontRef<'_>,
     glyphs: &GlyphMap,
@@ -781,10 +800,12 @@ fn layout(
     text: &str,
     limit: f32,
     clip_limit: f32,
+    max_lines: usize,
 ) -> Vec<Vec<(GlyphId, f32)>> {
     let scaled = font.as_scaled(px_scale);
     let mut lines: Vec<Vec<(GlyphId, f32)>> = vec![Vec::new()];
     let mut pen = 0.0f32;
+    let max_lines = max_lines.max(1);
 
     for token in tokens(text) {
         let is_space = token.chars().all(char::is_whitespace);
@@ -800,11 +821,14 @@ fn layout(
             if is_space {
                 continue;
             }
-            if lines.len() >= MAX_LINES {
-                break;
+            if lines.len() >= max_lines {
+                if token_width <= limit {
+                    break;
+                }
+            } else {
+                lines.push(Vec::new());
+                pen = 0.0;
             }
-            lines.push(Vec::new());
-            pen = 0.0;
         }
 
         for ch in token.chars() {
@@ -834,7 +858,7 @@ fn layout(
             }
             let advance = scaled.h_advance(id);
             if limit > 0.0 && pen + advance > limit && pen > 0.0 {
-                if lines.len() >= MAX_LINES {
+                if lines.len() >= max_lines {
                     return lines;
                 }
                 lines.push(Vec::new());
@@ -1041,5 +1065,21 @@ mod tests {
             (factor - expected).abs() < 1e-5,
             "scale factor {factor} should match em_px/upem {expected}"
         );
+    }
+
+    #[test]
+    fn layout_caps_lines_to_max_lines() {
+        let path = crate::registry::system_font_dir().join("segoeui.ttf");
+        if !path.exists() {
+            return;
+        }
+        let raw = std::fs::read(&path).expect("read segoeui.ttf");
+        let font = FontRef::try_from_slice(&raw).expect("parse segoeui");
+        let glyphs = GlyphMap::from_pairs(Vec::new());
+        let px_scale = em_to_px_scale(&font, 18.0);
+        let text = "The quick brown fox jumps over the lazy dog 1234567890 again and again";
+        let lines = layout(&font, &glyphs, px_scale, text, 148.0, 0.0, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|line| !line.is_empty()));
     }
 }
