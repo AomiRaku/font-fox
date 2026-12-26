@@ -1262,7 +1262,7 @@ html[data-row-stripes="off"] .row--alt:not(.row--selected) {
 }
 
 .grid-row--family-child.grid-row--family-end::before {
-  bottom: var(--sp-3);
+  bottom: 6px;
 }
 
 .row.card {
@@ -1285,8 +1285,51 @@ html[data-mica="full"] .row.card {
   background: color-mix(in srgb, var(--bg-raised) 55%, transparent);
 }
 
+.card-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--grid-card-w);
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--muted);
+  cursor: default;
+  transition:
+    background 50ms ease-out,
+    color 50ms ease-out;
+}
+
+.card-placeholder:hover {
+  background: var(--control-bg);
+  color: var(--ink-soft);
+}
+
+.card-placeholder:active {
+  background: var(--control-bg-active);
+  color: var(--ink);
+}
+
+.card-placeholder__icon {
+  width: var(--sp-5);
+  height: var(--sp-5);
+}
+
 .row.card.row--selected,
 .row.card.row--selected:hover {
+  background-color: var(--row-selected);
+  box-shadow: none;
+}
+
+/* 宫格模式展开的字族标题：选中时不显示整行底色，仅保留左侧选中方块；按下行体时临时反馈底色 */
+html[data-view="grid"] .row--family-head:not(.card).row--selected,
+html[data-view="grid"] .row--family-head:not(.card).row--selected:hover {
+  background-color: transparent;
+}
+
+html[data-view="grid"] .row--family-head:not(.card):active:not(:has(.family__expand:active, .switch:active)) {
   background-color: var(--row-selected);
   box-shadow: none;
 }

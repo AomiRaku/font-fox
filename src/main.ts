@@ -37,6 +37,7 @@ import {
   buildFontVirtualRow,
   buildFontCard,
   buildFamilyCard,
+  buildFamilyPlaceholder,
   buildGridVirtualRow,
   formatBytes,
   previewSample,
@@ -220,10 +221,12 @@ function rowKeyForUnit(key: string): string {
   return idx !== undefined ? (rowKeys[idx] ?? key) : key;
 }
 
-const GRID_FLIP_SELECTOR = ".row.card, :scope > .row--family-head, :scope > .group-slot";
+const GRID_FLIP_SELECTOR =
+  ".row.card, .card-placeholder, :scope > .row--family-head, :scope > .group-slot";
 
 function gridFlipKey(node: HTMLElement): string {
   if (node.dataset.id) return `id:${node.dataset.id}`;
+  if (node.dataset.placeholderKey) return `fam-ph:${node.dataset.placeholderKey}`;
   if (node.dataset.familyKey) {
     return node.classList.contains("card")
       ? `fam:${node.dataset.familyKey}`
@@ -255,13 +258,41 @@ function captureGridRects(): Map<string, { left: number; top: number }> {
   return rects;
 }
 
-/** 将新挂载的宫格元素从旧位置平滑位移到新位置；新补入视口的卡片柔和淡入。 */
-function playGridFlip(prevRects: Map<string, { left: number; top: number }>): void {
+/** 将新挂载的宫格元素从旧位置平滑位移到新位置；新出现的元素按场景轻微位移或柔和淡入。 */
+function playGridFlip(
+  prevRects: Map<string, { left: number; top: number }>,
+  mode: "reflow" | "expand" | "collapse" = "reflow",
+): void {
   if (prevRects.size === 0) return;
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const vpRect = dom.viewport.getBoundingClientRect();
   const maxDy = Math.max(240, dom.viewport.clientHeight * 0.9);
+  const animatedChildRows = new Set<HTMLElement>();
+
+  // 新展开的字族子样式宫格行整体轻微向下位移淡入（连同左侧竖线与行内卡片同步到位）
+  for (const childRow of dom.rows.querySelectorAll<HTMLElement>(".grid-row--family-child")) {
+    const cards = Array.from(childRow.querySelectorAll<HTMLElement>(".row.card"));
+    if (cards.length === 0) continue;
+    const anyPrev = cards.some((card) => {
+      const k = gridFlipKey(card);
+      return k ? prevRects.has(k) : false;
+    });
+    if (anyPrev) continue;
+    const rect = childRow.getBoundingClientRect();
+    if (rect.bottom < vpRect.top - 160 || rect.top > vpRect.bottom + 160) continue;
+    animatedChildRows.add(childRow);
+    childRow.animate(
+      [
+        { opacity: 0, transform: "translateY(-8px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ],
+      { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    );
+  }
+
   for (const node of dom.rows.querySelectorAll<HTMLElement>(GRID_FLIP_SELECTOR)) {
+    const childRow = node.closest<HTMLElement>(".grid-row--family-child");
+    if (childRow && animatedChildRows.has(childRow)) continue;
     const key = gridFlipKey(node);
     if (!key) continue;
     const next = node.getBoundingClientRect();
@@ -279,20 +310,33 @@ function playGridFlip(prevRects: Map<string, { left: number; top: number }>): vo
         ],
         { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
-    } else if (node.classList.contains("card")) {
-      node.animate(
-        [
-          { opacity: 0, transform: "scale(0.96)" },
-          { opacity: 1, transform: "scale(1)" },
-        ],
-        { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
-      );
-    } else if (node.classList.contains("row--family-head")) {
+    } else if (childRow || (!node.classList.contains("card") && node.classList.contains("row--family-head"))) {
       node.animate(
         [
           { opacity: 0, transform: "translateY(-8px)" },
           { opacity: 1, transform: "translateY(0)" },
         ],
+        { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    } else if (node.classList.contains("card-placeholder")) {
+      node.animate(
+        [{ opacity: 0 }, { opacity: 1 }],
+        { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    } else if (node.classList.contains("card")) {
+      const rising =
+        mode === "collapse" ||
+        Boolean(node.dataset.familyKey && prevRects.has(`fam-head:${node.dataset.familyKey}`));
+      node.animate(
+        rising
+          ? [
+              { opacity: 0, transform: "translateY(8px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ]
+          : [
+              { opacity: 0, transform: "scale(0.96)" },
+              { opacity: 1, transform: "scale(1)" },
+            ],
         { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
     }
@@ -1277,23 +1321,35 @@ function familyKey(scopeKey: string, family: string): string {
   return `${scopeKey}:${family.trim().toLowerCase()}`;
 }
 
+/** 最近一次收起字族的记录，用于避免收起动效期间或占位块连点落到回归卡片上误触发重新展开。 */
+let lastCollapsedFamily: { key: string; at: number; fromPlaceholder: boolean } | null = null;
+
 /** 展开 / 收起一个字族。 */
-function toggleFamily(scopeKey: string, family: string): void {
+function toggleFamily(scopeKey: string, family: string, fromPlaceholder = false): void {
   const key = familyKey(scopeKey, family);
   const expanding = !state.expandedFamilies.has(key);
+  if (
+    expanding &&
+    lastCollapsedFamily &&
+    lastCollapsedFamily.key === key &&
+    performance.now() - lastCollapsedFamily.at < 260
+  ) {
+    return;
+  }
   const prevGridRects = state.settings.viewMode === "grid" ? captureGridRects() : null;
   if (expanding) {
     state.expandedFamilies.add(key);
     state.collapsed.delete(scopeKey);
   } else {
     state.expandedFamilies.delete(key);
+    lastCollapsedFamily = { key, at: performance.now(), fromPlaceholder };
   }
   animateNextRebuild = expanding ? "expand" : "collapse";
   spinFamily = { key, dir: expanding ? "expand" : "collapse" };
   rebuild();
   if (prevGridRects) {
     list.flush();
-    playGridFlip(prevGridRects);
+    playGridFlip(prevGridRects, expanding ? "expand" : "collapse");
   }
   syncFamilyExpandButton(dom.detail, isFamilyExpanded);
 }
@@ -1306,6 +1362,15 @@ function activateFamily(
   members: FontEntry[],
   rowKey: string,
 ): void {
+  const key = familyKey(scopeKey, family);
+  if (
+    lastCollapsedFamily &&
+    lastCollapsedFamily.key === key &&
+    lastCollapsedFamily.fromPlaceholder &&
+    performance.now() - lastCollapsedFamily.at < 550
+  ) {
+    return;
+  }
   if (state.settings.dblClickShowDetail && !state.settings.detailOpen) {
     selectFamily(displayName, undefined, members, rowKey);
     detailAutoOpened = false;
@@ -1422,7 +1487,7 @@ function rebuild(): void {
     currentGridChildCols = childCols;
     let gridRowSeq = 0;
     let isFirstRowInScope = true;
-    let pending: Array<{ key: string; render: () => HTMLElement }> = [];
+    let pending: Array<{ unitKey: string; render: () => HTMLElement }> = [];
 
     const flushPending = (isLastInScope: boolean): void => {
       if (pending.length === 0) return;
@@ -1447,7 +1512,7 @@ function rebuild(): void {
           count: chunk.length,
           collapsed: false,
         });
-        nextRowUnitKeys.push(chunk.map((item) => item.key));
+        nextRowUnitKeys.push(chunk.filter((item) => item.unitKey).map((item) => item.unitKey));
       }
       isFirstRowInScope = false;
       pending = [];
@@ -1465,7 +1530,7 @@ function rebuild(): void {
         const showStyle = (familyStyleCounts.get(family) ?? 1) > 1;
         ordered.push(entry);
         pending.push({
-          key: entry.id,
+          unitKey: entry.id,
           render: () => buildFontCard(entry, ctx, showStyle),
         });
         continue;
@@ -1479,14 +1544,19 @@ function rebuild(): void {
       if (!expanded) {
         const hasVariable = members.some((entry) => entry.variable);
         pending.push({
-          key: rowKey,
+          unitKey: rowKey,
           render: () =>
             buildFamilyCard(displayName, members.length, members[0], famOpts, ctx, hasVariable),
         });
         continue;
       }
 
-      // 展开的字族：先冲刷前面的普通卡片行，再渲染通栏字族标题与缩进的子样式宫格行
+      // 展开的字族：在原位保留可点击收起的占位块并冲刷当前卡片行，再渲染通栏字族标题与缩进的子样式宫格行
+      pending.push({
+        unitKey: "",
+        render: () =>
+          buildFamilyPlaceholder(displayName, rowKey, () => toggleFamily(scopeKey, family, true)),
+      });
       flushPending(false);
       rows.push(
         buildFamilyRow(displayName, members.length, {

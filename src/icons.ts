@@ -9,6 +9,7 @@ import add from "@siemens/ix-icons/svg/add.svg?raw";
 import chevronDown from "@siemens/ix-icons/svg/chevron-down.svg?raw";
 import chevronLeft from "@siemens/ix-icons/svg/chevron-left.svg?raw";
 import chevronRight from "@siemens/ix-icons/svg/chevron-right.svg?raw";
+import chevronUp from "@siemens/ix-icons/svg/chevron-up.svg?raw";
 import chevronExpand from "./assets/icons/chevron-expand.svg?raw";
 import chevronCollapse from "./assets/icons/chevron-collapse.svg?raw";
 import configuration from "@siemens/ix-icons/svg/configuration.svg?raw";
@@ -66,6 +67,7 @@ const SOURCES = {
   "chevron-down": chevronDown,
   "chevron-left": chevronLeft,
   "chevron-right": chevronRight,
+  "chevron-up": chevronUp,
   "chevron-expand": chevronExpand,
   "chevron-collapse": chevronCollapse,
   configuration,

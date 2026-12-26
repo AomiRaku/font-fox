@@ -760,6 +760,27 @@ export function buildFamilyCard(
   return card;
 }
 
+/** 宫格模式展开字族后在原卡片位置保留的占位块，点击即可收起该字族。 */
+export function buildFamilyPlaceholder(
+  family: string,
+  rowKey: string,
+  onCollapse: () => void,
+): HTMLElement {
+  const button = el("button", "card-placeholder") as HTMLButtonElement;
+  button.type = "button";
+  button.dataset.placeholderKey = rowKey;
+  const label = `${t("list.collapseGroup")} ${family}`;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.appendChild(icon("chevron-up", "card-placeholder__icon"));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (event.detail > 1) return;
+    onCollapse();
+  });
+  return button;
+}
+
 export interface GridRowOptions {
   first?: boolean;
   last?: boolean;
