@@ -27,6 +27,10 @@ import {
 } from "./scrollbar";
 import {
   defaultViewerPreviewText,
+  formatFontFeatures,
+  formatFontFormat,
+  formatFontOutline,
+  formatFontSignature,
   type FontAxis,
   type ThemeMode,
   type ViewerDirEntry,
@@ -68,50 +72,6 @@ export interface ViewerController {
 }
 
 type SidebarTab = "detail" | "directory";
-
-function fileExtensionTag(fileName: string): string {
-  const dot = fileName.lastIndexOf(".");
-  if (dot <= 0 || dot >= fileName.length - 1) return "";
-  return fileName.slice(dot).toUpperCase();
-}
-
-function viewerFormatLabel(format: string, fileName?: string): string {
-  let label: string;
-  switch (format) {
-    case "TrueType":
-      label = t("viewer.formatTrueType");
-      break;
-    case "OpenType":
-      label = t("viewer.formatOpenType");
-      break;
-    case "TrueType Collection":
-      label = t("viewer.formatCollection");
-      break;
-    case "WOFF":
-      label = t("viewer.formatWoff");
-      break;
-    case "WOFF2":
-      label = t("viewer.formatWoff2");
-      break;
-    case "Raster":
-      label = t("viewer.formatRaster");
-      break;
-    default:
-      label = format || t("language.unknown");
-      break;
-  }
-  const ext = fileName ? fileExtensionTag(fileName) : "";
-  return ext ? `${label} (${ext})` : label;
-}
-
-function featureList(font: ViewerFontInfo): string {
-  const labels: string[] = [];
-  if (font.monospace) labels.push(t("feature.monospace"));
-  if (font.ligatures) labels.push(t("feature.ligatures"));
-  if (font.hinting) labels.push(t("feature.hinting"));
-  if (font.variable) labels.push(t("feature.variable"));
-  return labels.length > 0 ? languageList(labels) : t("detail.none");
-}
 
 function axesOf(font: ViewerFontInfo): FontAxis[] {
   if (font.axes?.length) return font.axes;
@@ -553,7 +513,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const formatRow = el("div", "viewer-meta__row");
     formatRow.append(
       el("span", "viewer-meta__label", t("viewer.metaFormat")),
-      el("span", "viewer-meta__val", viewerFormatLabel(font.format, font.fileName)),
+      el("span", "viewer-meta__val", formatFontFormat(font.format, font.fileName)),
     );
     header.appendChild(formatRow);
     return header;
@@ -842,14 +802,17 @@ export function mountViewer(host: ViewerHost): ViewerController {
     }
     fontRows.push(
       kvRow(t("detail.fullName"), font.fullName || font.displayName),
+      kvRow(t("detail.format"), formatFontFormat(font.format, font.fileName)),
+      kvRow(t("detail.outlineType"), formatFontOutline(font.outline)),
       kvRow(
         t("detail.language"),
         font.languages.length > 0 ? languageList(font.languages) : t("language.unknown"),
       ),
-      kvRow(t("detail.features"), featureList(font)),
+      kvRow(t("detail.features"), formatFontFeatures([font])),
     );
     if (font.version) fontRows.push(kvRow(t("detail.version"), font.version));
     if (font.copyright) fontRows.push(kvRow(t("detail.copyright"), font.copyright));
+    fontRows.push(kvRow(t("detail.signature"), formatFontSignature(font.signed)));
     scroll.appendChild(detailSection(t("detail.sectionFont"), fontRows));
 
     scroll.appendChild(
@@ -857,7 +820,6 @@ export function mountViewer(host: ViewerHost): ViewerController {
         kvRow(t("detail.fileName"), font.fileName, true),
         kvRow(t("detail.path"), font.path, true),
         kvRow(t("detail.size"), formatBytes(font.size)),
-        kvRow(t("detail.format"), viewerFormatLabel(font.format, font.fileName)),
       ]),
     );
 

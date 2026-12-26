@@ -391,16 +391,8 @@ fn detect_layout_features(face: &Face) -> Vec<String> {
         .map(collect_otl_feature_tags)
         .unwrap_or_default();
 
-    let has_gsub = |wanted: &[&[u8; 4]]| {
-        gsub_tags
-            .iter()
-            .any(|tag| wanted.iter().any(|w| tag == *w))
-    };
-    let has_gpos = |wanted: &[&[u8; 4]]| {
-        gpos_tags
-            .iter()
-            .any(|tag| wanted.iter().any(|w| tag == *w))
-    };
+    let has_gsub = |wanted: &[&[u8; 4]]| gsub_tags.iter().any(|tag| wanted.contains(&tag));
+    let has_gpos = |wanted: &[&[u8; 4]]| gpos_tags.iter().any(|tag| wanted.contains(&tag));
 
     let mut out = Vec::new();
     let has_otl = has_table(b"GSUB")
@@ -464,7 +456,7 @@ fn has_gsub_feature(face: &Face, wanted: &[&[u8; 4]]) -> bool {
     };
     collect_otl_feature_tags(gsub)
         .iter()
-        .any(|tag| wanted.iter().any(|w| tag == *w))
+        .any(|tag| wanted.contains(&tag))
 }
 
 /// 从 SFNT 字节切片解析指定 face 的完整元信息。

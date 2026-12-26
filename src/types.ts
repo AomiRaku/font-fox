@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 羽梦千景 Raku Inkyetta
 
-import { t } from "./i18n";
+import { languageList, t } from "./i18n";
 
 export type Scope = "system" | "user";
 
@@ -62,6 +62,8 @@ export interface FontEntry {
   ligatures: boolean;
   /** 含 TrueType hinting 表。 */
   hinting: boolean;
+  /** OpenType 排版与高级特性键列表。 */
+  layoutFeatures?: string[];
   /** 可变字体的全部可调轴。 */
   axes: FontAxis[];
   /** TTC 文件中匹配到的 face 索引（非 TTC 为 0）。 */
@@ -74,6 +76,10 @@ export interface FontEntry {
   /** 文件创建时间（Unix 秒），读不到时为 0。 */
   addedAt: number;
   format: string;
+  /** 轮廓类型：`TrueType` / `PostScript` / `Bitmap` / `SVG` / `Raster` / 空串。 */
+  outline?: string;
+  /** 是否包含数字签名（`DSIG` 表或 TTC v2.0 签名）。 */
+  signed?: boolean;
   families: string[];
   protected: boolean;
   protection: Protection;
@@ -276,7 +282,10 @@ export interface ViewerFontInfo {
   monospace: boolean;
   ligatures: boolean;
   hinting: boolean;
+  layoutFeatures: string[];
   format: string;
+  outline: string;
+  signed: boolean;
   version: string;
   copyright: string;
   faceIndex: number;
@@ -353,4 +362,107 @@ const PROTECTION_KEYS: Record<Protection, string> = {
 export function protectionLabel(kind: Protection): string {
   const key = PROTECTION_KEYS[kind];
   return key ? t(key) : "";
+}
+
+function fileExtensionTag(fileName: string): string {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot >= fileName.length - 1) return "";
+  return fileName.slice(dot).toUpperCase();
+}
+
+/** 字体容器格式文案（附大写扩展名，如 `OpenType 轮廓 (.OTF)`）。 */
+export function formatFontFormat(format: string, fileName?: string): string {
+  let label: string;
+  switch (format) {
+    case "TrueType":
+      label = t("viewer.formatTrueType");
+      break;
+    case "OpenType":
+      label = t("viewer.formatOpenType");
+      break;
+    case "TrueType Collection":
+      label = t("viewer.formatCollection");
+      break;
+    case "WOFF":
+      label = t("viewer.formatWoff");
+      break;
+    case "WOFF2":
+      label = t("viewer.formatWoff2");
+      break;
+    case "Raster":
+      label = t("viewer.formatRaster");
+      break;
+    default:
+      label = format || t("language.unknown");
+      break;
+  }
+  const ext = fileName ? fileExtensionTag(fileName) : "";
+  return ext ? `${label} (${ext})` : label;
+}
+
+/** 字体轮廓类型文案。 */
+export function formatFontOutline(outline?: string): string {
+  switch (outline) {
+    case "TrueType":
+      return t("detail.outlineTrueType");
+    case "PostScript":
+      return t("detail.outlinePostScript");
+    case "Bitmap":
+      return t("detail.outlineBitmap");
+    case "SVG":
+      return t("detail.outlineSvg");
+    case "Raster":
+      return t("detail.outlineRaster");
+    default:
+      return t("language.unknown");
+  }
+}
+
+/** 数字签名状态文案。 */
+export function formatFontSignature(signed?: boolean): string {
+  return t(signed ? "detail.signed" : "detail.unsigned");
+}
+
+const FEATURE_ORDER: ReadonlyArray<{ key: string; i18n: string }> = [
+  { key: "openTypeLayout", i18n: "feature.openTypeLayout" },
+  { key: "kerning", i18n: "feature.kerning" },
+  { key: "ligatures", i18n: "feature.ligatures" },
+  { key: "markPositioning", i18n: "feature.markPositioning" },
+  { key: "vertical", i18n: "feature.vertical" },
+  { key: "smallCaps", i18n: "feature.smallCaps" },
+  { key: "stylisticAlternates", i18n: "feature.stylisticAlternates" },
+  { key: "figureStyles", i18n: "feature.figureStyles" },
+  { key: "fractions", i18n: "feature.fractions" },
+  { key: "localizedForms", i18n: "feature.localizedForms" },
+  { key: "math", i18n: "feature.math" },
+  { key: "color", i18n: "feature.color" },
+  { key: "monospace", i18n: "feature.monospace" },
+  { key: "hinting", i18n: "feature.hinting" },
+  { key: "variable", i18n: "feature.variable" },
+];
+
+/** 汇总一组字体的排版能力与特性文案，按固定顺序排列；无特性时返回「无」。 */
+export function formatFontFeatures(
+  fonts: ReadonlyArray<{
+    monospace: boolean;
+    ligatures: boolean;
+    hinting: boolean;
+    variable: boolean;
+    layoutFeatures?: string[];
+  }>,
+): string {
+  const present = new Set<string>();
+  for (const font of fonts) {
+    if (font.monospace) present.add("monospace");
+    if (font.ligatures) present.add("ligatures");
+    if (font.hinting) present.add("hinting");
+    if (font.variable) present.add("variable");
+    for (const key of font.layoutFeatures ?? []) {
+      present.add(key);
+    }
+  }
+  const labels = FEATURE_ORDER.filter((item) => present.has(item.key)).map((item) =>
+    t(item.i18n),
+  );
+  return labels.length > 0 ? languageList(labels) : t("detail.none");
 }

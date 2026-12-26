@@ -7,6 +7,10 @@ import { icon } from "./icons";
 import { languageList, t } from "./i18n";
 import {
   defaultPreviewText,
+  formatFontFeatures,
+  formatFontFormat,
+  formatFontOutline,
+  formatFontSignature,
   PREVIEW_FONT_SIZE,
   type FontEntry,
   type FontAxis,
@@ -84,17 +88,6 @@ function iconButton(
   return button;
 }
 
-/** 字体特性的本地化列表；没有特性时显示「无」。 */
-function featureList(entries: FontEntry[]): string {
-  const labels = new Set<string>();
-  for (const entry of entries) {
-    if (entry.monospace) labels.add(t("feature.monospace"));
-    if (entry.ligatures) labels.add(t("feature.ligatures"));
-    if (entry.hinting) labels.add(t("feature.hinting"));
-    if (entry.variable) labels.add(t("feature.variable"));
-  }
-  return labels.size > 0 ? languageList([...labels]) : t("detail.none");
-}
 function kv(label: string, value: string, mono = false): HTMLElement {
   const row = el("div", "kv__row");
   row.appendChild(el("div", "kv__k", label));
@@ -663,8 +656,11 @@ export function renderDetail(
   if (trailing.childElementCount > 0) actions.appendChild(trailing);
   container.appendChild(actions);
   // 字体信息在前，文件信息在后；单字体详情不重复列出所属字族
-  const fontRows: HTMLElement[] = [];
-  fontRows.push(kv(t("detail.fullName"), entry.fullName || entry.displayName));
+  const fontRows: HTMLElement[] = [
+    kv(t("detail.fullName"), entry.fullName || entry.displayName),
+    kv(t("detail.format"), formatFontFormat(entry.format, entry.fileName)),
+    kv(t("detail.outlineType"), entry.exists ? formatFontOutline(entry.outline) : "—"),
+  ];
   // 语言按字形覆盖判定，可能有很多种，全部列出
   // 符号 / 图标字体通常判不出语言，与列表一致显示「未知」
   fontRows.push(
@@ -672,10 +668,13 @@ export function renderDetail(
       t("detail.language"),
       entry.languages?.length ? languageList(entry.languages) : t("language.unknown"),
     ),
-    kv(t("detail.features"), featureList([entry])),
+    kv(t("detail.features"), formatFontFeatures([entry])),
   );
   if (entry.version) fontRows.push(kv(t("detail.version"), entry.version));
   if (entry.copyright) fontRows.push(kv(t("detail.copyright"), entry.copyright));
+  fontRows.push(
+    kv(t("detail.signature"), entry.exists ? formatFontSignature(entry.signed) : "—"),
+  );
   // 元信息独立滚动，标题 / 样字 / 操作区保持固定
   const scroll = el("div", "detail__scroll");
   scroll.appendChild(section(t("detail.sectionFont"), fontRows));
@@ -701,7 +700,6 @@ export function renderDetail(
       kv(t("detail.fileName"), entry.fileName, true),
       kv(t("detail.path"), entry.path, true),
       kv(t("detail.size"), formatBytes(entry.size)),
-      kv(t("detail.format"), entry.format),
     ]),
   );
   moreInner.appendChild(
@@ -786,12 +784,20 @@ export function renderFamilyDetail(
       t("detail.language"),
       languages.length ? languageList(languages) : t("language.unknown"),
     ),
-    kv(t("detail.features"), featureList(entries)),
+    kv(t("detail.features"), formatFontFeatures(entries)),
   );
   const version = entries.find((entry) => entry.version)?.version;
   if (version) info.push(kv(t("detail.version"), version));
   const copyright = entries.find((entry) => entry.copyright)?.copyright;
   if (copyright) info.push(kv(t("detail.copyright"), copyright));
+  if (entries.some((entry) => entry.exists)) {
+    info.push(
+      kv(
+        t("detail.signature"),
+        formatFontSignature(entries.some((entry) => entry.exists && entry.signed)),
+      ),
+    );
+  }
   // 元信息独立滚动，标题 / 样字 / 操作区保持固定
   const scroll = el("div", "detail__scroll");
   scroll.appendChild(section(t("detail.sectionFont"), info));
