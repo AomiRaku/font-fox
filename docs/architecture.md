@@ -27,6 +27,7 @@
 | `src/contextmenu.ts` | 右键菜单与二级菜单（「添加到字体单」） |
 | `src/dropdown.ts` | 自定义下拉框 |
 | `src/scrollbar.ts` | 悬浮滚动条（不占轨道、可拖动、可常驻） |
+| `src/marquee.ts` | 超长单行文本动态柔边裁切与往复滚动（UI 类自动循环、项目类仅选中循环、滚到头隐藏柔边） |
 | `src/installer-app.ts` | 独立安装程序入口（`installer.html`）：主题、Mica、语言包、窗控与原生拖放桥接 |
 | `src/install.ts` | 字体安装向导界面（拖放区 + 来源选择、确认清单、高级选项、安装进度、重复/异常/取消交互、完成与详情） |
 | `src/viewer-app.ts` | 独立字体查看器入口（`viewer.html`）：主题、Mica、语言包、窗控、右键复制/输入菜单与原生拖放桥接 |

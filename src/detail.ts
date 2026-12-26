@@ -5,7 +5,6 @@
 
 import { icon } from "./icons";
 import { languageList, t } from "./i18n";
-import { closeContextMenu, openContextMenu, type MenuItem } from "./contextmenu";
 import {
   defaultPreviewText,
   PREVIEW_FONT_SIZE,
@@ -33,8 +32,6 @@ export interface DetailHandlers {
   requestDelete(entries: FontEntry[]): void;
   cleanMissing(entry: FontEntry): void;
   exportFonts(entries: FontEntry[]): void;
-  /** 统一字体菜单项（与列表右键菜单共用）。 */
-  fontMenuItems(entries: FontEntry[]): MenuItem[];
   /** 多选视图：把当前列表里未选中的字体选上、已选中的取消。 */
   invertSelection(): void;
   clearSelection(): void;
@@ -84,33 +81,6 @@ function iconButton(
   button.title = label;
   button.setAttribute("aria-label", label);
   button.appendChild(icon(iconName, "btn__icon"));
-  return button;
-}
-
-/** 详情操作区的三点菜单；点击时即时生成菜单项，菜单右边缘与按钮对齐。 */
-function actionsMenu(getItems: () => MenuItem[]): HTMLButtonElement {
-  const button = iconButton("context-menu", t("detail.actionsMenu"), "btn btn--icon detail__menu");
-  button.setAttribute("aria-haspopup", "menu");
-  button.setAttribute("aria-expanded", "false");
-  button.addEventListener("click", () => {
-    if (button.classList.contains("is-open")) {
-      closeContextMenu();
-      return;
-    }
-    const items = getItems();
-    if (items.length === 0) return;
-    const rect = button.getBoundingClientRect();
-    button.classList.add("is-open");
-    button.setAttribute("aria-expanded", "true");
-    openContextMenu(items, rect.right, rect.bottom + 4, {
-      alignRight: true,
-      anchor: button,
-      onClose: () => {
-        button.classList.remove("is-open");
-        button.setAttribute("aria-expanded", "false");
-      },
-    });
-  });
   return button;
 }
 
@@ -575,7 +545,6 @@ export function renderBatchBar(
   handlers: DetailHandlers,
   isTogglePending: (entries: FontEntry[]) => boolean,
 ): void {
-  closeContextMenu(container);
   container.replaceChildren();
   if (entries.length === 0) return;
 
@@ -647,7 +616,6 @@ export function renderDetail(
   handlers: DetailHandlers,
 ): void {
   closeAxesPanel();
-  closeContextMenu(container);
   container.replaceChildren();
 
   if (entries.length !== 1) {
@@ -691,10 +659,6 @@ export function renderDetail(
 
   if (entry.exists && entry.protected) {
     trailing.appendChild(protectedLock(entry));
-  }
-  const initialMenuItems = handlers.fontMenuItems([entry]);
-  if (initialMenuItems.some((item) => !item.disabled)) {
-    trailing.appendChild(actionsMenu(() => handlers.fontMenuItems([entry])));
   }
   if (trailing.childElementCount > 0) actions.appendChild(trailing);
   container.appendChild(actions);
@@ -769,7 +733,6 @@ export function renderFamilyDetail(
   familyInfo: { key: string; expanded: boolean },
 ): void {
   closeAxesPanel();
-  closeContextMenu(container);
   container.replaceChildren();
   if (entries.length === 0) {
     container.appendChild(emptyState());
@@ -807,11 +770,6 @@ export function renderFamilyDetail(
   const userEntries = entries.filter((entry) => entry.exists && !entry.protected);
   if (userEntries.length === 0 && entries.some((entry) => entry.protected)) {
     trailing.appendChild(protectedLock(entries[0]));
-  }
-
-  const initialMenuItems = handlers.fontMenuItems(entries);
-  if (initialMenuItems.some((item) => !item.disabled)) {
-    trailing.appendChild(actionsMenu(() => handlers.fontMenuItems(entries)));
   }
   if (trailing.childElementCount > 0) actions.appendChild(trailing);
   container.appendChild(actions);

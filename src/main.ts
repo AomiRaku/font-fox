@@ -7,12 +7,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, errorText } from "./api";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { isContextMenuOpen, type MenuItem, openContextMenu } from "./contextmenu";
+import {
+  closeContextMenu,
+  isContextMenuOpen,
+  type MenuItem,
+  openContextMenu,
+} from "./contextmenu";
 import { createDropdown } from "./dropdown";
 import logoUrl from "../docs/img/Logo.svg?url";
 import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
+import { initMarquee } from "./marquee";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
 import {
   renderBatchBar,
@@ -111,6 +117,7 @@ const dom = {
   countHidden: byId<HTMLSpanElement>("count-hidden"),
   countMissing: byId<HTMLSpanElement>("count-missing"),
   detailToggle: byId<HTMLButtonElement>("detail-toggle"),
+  actionsBtn: byId<HTMLButtonElement>("actions-btn"),
   groupButton: byId<HTMLButtonElement>("group"),
   groupLabel: byId<HTMLSpanElement>("group-label"),
 
@@ -2042,7 +2049,7 @@ function togglePreviewPopover(): void {
   const rect = dom.previewBtn.getBoundingClientRect();
   const width = 260;
   panel.style.width = `${width}px`;
-  const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
   panel.style.left = `${Math.round(left)}px`;
   panel.style.top = `${Math.round(rect.bottom + 4)}px`;
 
@@ -2275,7 +2282,6 @@ function renderDetailPane(): void {
     exportFonts: (targets: FontEntry[]) => {
       void exportFonts(targets);
     },
-    fontMenuItems: (targets: FontEntry[]) => rowMenuItems(targets),
     invertSelection: () => invertSelection(),
     clearSelection: () => clearSelection(),
   };
@@ -5332,14 +5338,15 @@ function openEntryInViewer(entry: FontEntry): void {
     });
 }
 
-/** 统一字体菜单（列表右键与侧栏三点按钮共用）：上半区为快捷操作，分割线后为文件操作。 */
-function rowMenuItems(entries: FontEntry[]): MenuItem[] {
+/** 统一字体菜单（列表右键与工具栏「操作」按钮共用）：上半区为快捷操作，分割线后为文件操作。 */
+function rowMenuItems(entries: FontEntry[], includeEmptyFileSection = false): MenuItem[] {
+  const hasEntries = entries.length > 0;
   const togglable = entries.filter((entry) => entry.exists && !entry.protected);
   const allHidden =
     togglable.length > 0
       ? togglable.every((entry) => entry.hidden)
-      : entries.every((entry) => entry.hidden);
-  const allFavorite = entries.every((entry) => isFavorite(entry.id));
+      : hasEntries && entries.every((entry) => entry.hidden);
+  const allFavorite = hasEntries && entries.every((entry) => isFavorite(entry.id));
   const familyMatch = matchingFamily(entries);
   const singleOpenable = entries.length === 1 && entries[0].exists ? entries[0] : null;
   const exportable = entries.filter((entry) => entry.exists);
@@ -5347,10 +5354,10 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
   const addToCollection = (): MenuItem => ({
     label: t("ctx.addToCollection"),
     icon: "list-add",
-    disabled: state.library.collections.length === 0,
+    disabled: !hasEntries || state.library.collections.length === 0,
     children: state.library.collections.map((collection) => ({
       label: collection.name,
-      disabled: entries.every((entry) => collection.fonts.includes(entry.id)),
+      disabled: !hasEntries || entries.every((entry) => collection.fonts.includes(entry.id)),
       run: () => addEntriesToCollection(entries, collection),
     })),
   });
@@ -5386,7 +5393,8 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
       label: allFavorite ? t("ctx.unfavorite") : t("ctx.favorite"),
       icon: allFavorite ? "heart-filled" : "heart",
       iconAccent: allFavorite,
-      run: () => toggleFavorites(entries),
+      disabled: !hasEntries,
+      run: hasEntries ? () => toggleFavorites(entries) : undefined,
     });
     items.push(addToCollection());
   } else if (state.view.kind === "favorites") {
@@ -5394,7 +5402,8 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
       label: t("ctx.unfavorite"),
       icon: "heart-filled",
       iconAccent: true,
-      run: () => toggleFavorites(entries),
+      disabled: !hasEntries,
+      run: hasEntries ? () => toggleFavorites(entries) : undefined,
     });
     items.push(addToCollection());
   } else if (state.view.kind === "hidden") {
@@ -5404,46 +5413,101 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
     items.push({
       label: t("ctx.removeFromCollection"),
       icon: "list-remove",
-      run: () => removeEntriesFromCollection(entries),
+      disabled: !hasEntries,
+      run: hasEntries ? () => removeEntriesFromCollection(entries) : undefined,
     });
   }
 
-  if (entries.some((entry) => entry.exists)) {
-    const fileItems: MenuItem[] = [];
-    if (exportable.length > 0) {
-      fileItems.push({
+  if (includeEmptyFileSection || entries.some((entry) => entry.exists)) {
+    const fileItems: MenuItem[] = [
+      {
         label: t("detail.exportFont"),
         icon: "export",
-        run: () => {
-          void exportFonts(exportable);
-        },
-      });
-    }
-    fileItems.push({
-      label: t("detail.reveal"),
-      icon: "folder-open-filled",
-      disabled: singleOpenable === null,
-      run: singleOpenable
-        ? () => {
-            void api
-              .revealPath(singleOpenable.path)
-              .catch((err) => showErrorDialog(errorText(err)));
-          }
-        : undefined,
-    });
-    fileItems.push({
-      label: t("detail.delete"),
-      icon: "trashcan-filled",
-      danger: removable.length > 0,
-      disabled: removable.length === 0,
-      run: removable.length > 0 ? () => openDeleteDialog(removable) : undefined,
-    });
-    if (fileItems.length > 0) {
-      fileItems[0].dividerBefore = true;
-      items.push(...fileItems);
-    }
+        disabled: exportable.length === 0,
+        run:
+          exportable.length > 0
+            ? () => {
+                void exportFonts(exportable);
+              }
+            : undefined,
+      },
+      {
+        label: t("detail.reveal"),
+        icon: "folder-open-filled",
+        disabled: singleOpenable === null,
+        run: singleOpenable
+          ? () => {
+              void api
+                .revealPath(singleOpenable.path)
+                .catch((err) => showErrorDialog(errorText(err)));
+            }
+          : undefined,
+      },
+      {
+        label: t("detail.delete"),
+        icon: "trashcan-filled",
+        danger: removable.length > 0,
+        disabled: removable.length === 0,
+        run: removable.length > 0 ? () => openDeleteDialog(removable) : undefined,
+      },
+    ];
+    fileItems[0].dividerBefore = true;
+    items.push(...fileItems);
   }
   return items;
+}
+
+/** 工具栏「操作」菜单：上方与字体右键菜单一致，分割线下方追加全部选择 / 反向选择 / 取消选择。 */
+function toolbarActionsMenuItems(): MenuItem[] {
+  const entries = selectedEntries();
+  const items = rowMenuItems(entries, true);
+  const filteredCount = state.filtered.length;
+  const allSelected =
+    filteredCount > 0 && state.filtered.every((entry) => state.selectedIds.has(entry.id));
+  items.push(
+    {
+      label: t("ctx.selectAll"),
+      icon: "checkboxes",
+      dividerBefore: true,
+      disabled: filteredCount === 0 || allSelected,
+      run: () => selectAllVisible(),
+    },
+    {
+      label: t("detail.invertSelection"),
+      icon: "swap-left-right",
+      disabled: filteredCount === 0,
+      run: () => invertSelection(),
+    },
+    {
+      label: t("detail.clearSelection"),
+      icon: "checkboxes-empty",
+      disabled: state.selectedIds.size === 0,
+      run: () => clearSelection(),
+    },
+  );
+  return items;
+}
+
+function toggleActionsMenu(): void {
+  if (isContextMenuOpen(dom.actionsBtn)) {
+    closeContextMenu();
+    return;
+  }
+  const entries = selectedEntries();
+  const items = toolbarActionsMenuItems();
+  const note = entries.length > 1 ? t("ctx.selectedCount", { count: entries.length }) : undefined;
+  const rect = dom.actionsBtn.getBoundingClientRect();
+  dom.actionsBtn.classList.add("is-open");
+  dom.actionsBtn.setAttribute("aria-expanded", "true");
+  openContextMenu(items, rect.right, rect.bottom + 4, {
+    alignRight: true,
+    anchor: dom.actionsBtn,
+    note,
+    onClose: () => {
+      dom.actionsBtn.classList.remove("is-open");
+      dom.actionsBtn.setAttribute("aria-expanded", "false");
+    },
+  });
 }
 /** 侧栏：导航点击、字体单新建 / 切换 / 右键菜单。 */
 function bindSidebar(): void {
@@ -5811,6 +5875,10 @@ function bindEvents(): void {
     });
   }
 
+  dom.actionsBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleActionsMenu();
+  });
   dom.previewBtn.addEventListener("click", togglePreviewPopover);
 
   dom.theme.addEventListener("click", () => {
@@ -6059,6 +6127,7 @@ async function boot(): Promise<void> {
   }
   applyStaticTranslations();
   mountIcons();
+  initMarquee();
   document.title = t("app.name");
 
   applyTheme();

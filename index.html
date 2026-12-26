@@ -143,6 +143,20 @@
             <span id="filter-label" class="filter-label" hidden></span>
           </button>
 
+          <button
+            id="preview-btn"
+            class="icon-btn"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            data-i18n-title="toolbar.previewInput"
+            data-i18n-aria="toolbar.previewLabel"
+            title="输入预览文字"
+            aria-label="预览文本"
+          >
+            <span class="icon-slot" data-icon="control-textbox"></span>
+          </button>
+
           <span id="search-count" class="search-count" hidden></span>
 
           <div class="toolbar__spacer"></div>
@@ -172,17 +186,17 @@
           <span class="toolbar__sep" aria-hidden="true"></span>
 
           <button
-            id="preview-btn"
+            id="actions-btn"
             class="icon-btn"
             type="button"
-            aria-haspopup="dialog"
+            aria-haspopup="menu"
             aria-expanded="false"
-            data-i18n-title="toolbar.previewInput"
-            data-i18n-aria="toolbar.previewLabel"
-            title="输入预览文字"
-            aria-label="预览文本"
+            data-i18n-title="toolbar.actions"
+            data-i18n-aria="toolbar.actions"
+            title="操作"
+            aria-label="操作"
           >
-            <span class="icon-slot" data-icon="control-textbox"></span>
+            <span class="icon-slot" data-icon="more-menu"></span>
           </button>
 
           <button id="detail-toggle" class="icon-btn icon-btn--labeled" type="button" aria-pressed="true"

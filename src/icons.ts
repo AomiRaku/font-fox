@@ -23,6 +23,8 @@ import dataTypeString from "@siemens/ix-icons/svg/data-type-string.svg?raw";
 import filter from "@siemens/ix-icons/svg/filter.svg?raw";
 import filterFilled from "@siemens/ix-icons/svg/filter-filled.svg?raw";
 import checkboxCheck from "./assets/icons/checkbox-check.svg?raw";
+import checkboxes from "@siemens/ix-icons/svg/checkboxes.svg?raw";
+import checkboxesEmpty from "@siemens/ix-icons/svg/checkboxes-empty.svg?raw";
 import about from "@siemens/ix-icons/svg/about.svg?raw";
 import cogwheel from "@siemens/ix-icons/svg/cogwheel.svg?raw";
 import earthFilled from "@siemens/ix-icons/svg/earth-filled.svg?raw";
@@ -40,7 +42,8 @@ import listRemove from "@siemens/ix-icons/svg/list-remove.svg?raw";
 import openExternal from "@siemens/ix-icons/svg/open-external.svg?raw";
 import close from "@siemens/ix-icons/svg/close.svg?raw";
 import copy from "@siemens/ix-icons/svg/copy.svg?raw";
-import contextMenu from "@siemens/ix-icons/svg/context-menu.svg?raw";
+import moreMenu from "@siemens/ix-icons/svg/more-menu.svg?raw";
+import swapLeftRight from "@siemens/ix-icons/svg/swap-left-right.svg?raw";
 import eyeCancelled from "@siemens/ix-icons/svg/eye-cancelled-filled.svg?raw";
 import eyeFilled from "@siemens/ix-icons/svg/eye-filled.svg?raw";
 import folder from "@siemens/ix-icons/svg/folder.svg?raw";
@@ -81,8 +84,11 @@ const SOURCES = {
   filter,
   "filter-filled": filterFilled,
   "checkbox-check": checkboxCheck,
+  checkboxes,
+  "checkboxes-empty": checkboxesEmpty,
   about,
-  "context-menu": contextMenu,
+  "more-menu": moreMenu,
+  "swap-left-right": swapLeftRight,
   cogwheel,
   "earth-filled": earthFilled,
   "app-menu": appMenu,

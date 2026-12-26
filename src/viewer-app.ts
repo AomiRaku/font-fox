@@ -15,6 +15,7 @@ import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api } from "./api";
 import { openContextMenu, type MenuItem } from "./contextmenu";
 import { icon, mountIcons } from "./icons";
+import { initMarquee } from "./marquee";
 import { applyStaticTranslations, setLanguagePack, t } from "./i18n";
 import { el } from "./rows";
 import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
@@ -333,6 +334,7 @@ async function boot(): Promise<void> {
 
   applyStaticTranslations();
   mountIcons();
+  initMarquee();
 
   try {
     const label = await api.systemTheme();

@@ -13,6 +13,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api } from "./api";
 import { icon, mountIcons } from "./icons";
+import { initMarquee } from "./marquee";
 import { applyStaticTranslations, setLanguagePack, t } from "./i18n";
 import {
   mountInstallerApp,
@@ -285,6 +286,7 @@ async function boot(): Promise<void> {
 
   applyStaticTranslations();
   mountIcons();
+  initMarquee();
   const title = t("install.title");
   document.title = title;
   void appWindow.setTitle(title).catch(() => undefined);
