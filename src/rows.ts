@@ -20,8 +20,6 @@ export interface RowHandlers {
   /** event 携带 Ctrl / Shift，用于多选与范围选择。 */
   select(entry: FontEntry, event: MouseEvent): void;
   toggleHidden(entry: FontEntry): void;
-  cleanMissing(entry: FontEntry): void;
-  toggleGroup(key: string): void;
 }
 
 export interface RowContext {
@@ -509,7 +507,9 @@ export function buildFamilyRow(
       }
 
       const switchCell = el("div", options.preview ? "cell cell--switch row__switch" : "cell cell--switch");
-      if (options.lockedLabel) {
+      if (options.missing) {
+        switchCell.appendChild(el("span", "cell__dash", "—"));
+      } else if (options.lockedLabel) {
         const holder = el("span", "cell__lock");
         holder.appendChild(
           lockIcon(t("switch.protectedTitle", { protection: options.lockedLabel })),
@@ -530,8 +530,8 @@ export function buildFamilyRow(
           return;
         }
         // 连击用 click 的 detail 判断：快速两次双击时浏览器只会派发一个 dblclick，
-        // 但 detail 仍会累加到 4，因此偶数次点击都按双击处理。
-        if (event.detail > 1) {
+        // 但 detail 仍会累加到 4，因此偶数次点击都按双击处理；按住修饰键连点仍走多选。
+        if (event.detail > 1 && !(event.ctrlKey || event.metaKey || event.shiftKey)) {
           if (event.detail % 2 === 0) options.onActivate();
           return;
         }
@@ -731,7 +731,9 @@ export function buildFamilyCard(
   foot.appendChild(meta);
 
   const sw = el("div", "card__switch");
-  if (options.lockedLabel) {
+  if (options.missing) {
+    sw.appendChild(el("span", "cell__dash", "—"));
+  } else if (options.lockedLabel) {
     const holder = el("span", "cell__lock");
     holder.appendChild(
       lockIcon(t("switch.protectedTitle", { protection: options.lockedLabel })),
@@ -751,7 +753,7 @@ export function buildFamilyCard(
       options.onSelect({ ctrlKey: true, metaKey: false, shiftKey: false } as MouseEvent);
       return;
     }
-    if (event.detail > 1) {
+    if (event.detail > 1 && !(event.ctrlKey || event.metaKey || event.shiftKey)) {
       if (event.detail % 2 === 0) options.onActivate();
       return;
     }

@@ -352,16 +352,16 @@ fn glyph_map(path: &str, face_index: u32) -> Result<Arc<GlyphMap>, String> {
     let face = ttf_parser::Face::parse(mapped.as_slice(), face_index)
         .or_else(|_| ttf_parser::Face::parse(mapped.as_slice(), 0))
         .map_err(|error| format!("Failed to parse font: {error}"))?;
-    let mut pairs: Vec<(u32, u16)> = Vec::new();
+    let mut pair_map: HashMap<u32, u16> = HashMap::new();
     if let Some(cmap) = face.tables().cmap {
         let mut collect = |table: ttf_parser::cmap::Subtable<'_>| {
             table.codepoints(|code| {
-                if code > 0x10_FFFF || pairs.len() >= MAX_CMAP_ENTRIES {
+                if code > 0x10_FFFF || pair_map.len() >= MAX_CMAP_ENTRIES {
                     return;
                 }
                 if let Some(id) = table.glyph_index(code) {
                     if id.0 != 0 {
-                        pairs.push((code, id.0));
+                        pair_map.entry(code).or_insert(id.0);
                     }
                 }
             });
@@ -379,6 +379,7 @@ fn glyph_map(path: &str, face_index: u32) -> Result<Arc<GlyphMap>, String> {
             }
         }
     }
+    let pairs: Vec<(u32, u16)> = pair_map.into_iter().collect();
     let map = Arc::new(GlyphMap::from_pairs(pairs));
     let max_glyph_maps = cache_limits().max_glyph_maps;
     if let Ok(mut list) = cache.lock() {
@@ -393,7 +394,9 @@ fn glyph_map(path: &str, face_index: u32) -> Result<Arc<GlyphMap>, String> {
 /// `ttf-parser` 0.25 在解析 65535 字形（`u16::MAX`）的 TrueType 字体时，
 /// 会因 `loca` 的 65536 条偏移与 `gvar.glyphCount + 1` 触发 `u16` 溢出导致全字形空白；
 /// 在内存副本中仅收窄目录 `loca` 长度与 `gvar.glyphCount` 至 65535 / 65534 即可正常渲染与变体插值。
-fn collect_65535_patches(data: &[u8]) -> (Vec<(usize, u32)>, Vec<(usize, u16)>) {
+type LocaGvarPatches = (Vec<(usize, u32)>, Vec<(usize, u16)>);
+
+fn collect_65535_patches(data: &[u8]) -> LocaGvarPatches {
     let mut loca_patches = Vec::new();
     let mut gvar_patches = Vec::new();
     if data.len() < 12 {
@@ -602,6 +605,9 @@ fn rasterize(
     max_height: f32,
     clip_width: f32,
 ) -> Result<String, String> {
+    if !size.is_finite() || !dpr.is_finite() || size <= 0.0 || dpr <= 0.0 {
+        return Err("Invalid preview size".to_string());
+    }
     let raw_em = size * dpr;
     if !raw_em.is_finite() {
         return Err("Invalid preview size".to_string());
@@ -628,7 +634,7 @@ fn rasterize(
     }
     let ascent = raw_ascent.ceil().clamp(0.0, em_px * 4.0);
     let descent = raw_descent.floor().clamp(-em_px * 4.0, 0.0);
-    let line_height = (ascent - descent).max(em_px).min(em_px * 4.0);
+    let line_height = (ascent - descent).clamp(em_px, em_px * 4.0);
     let max_lines = if max_height.is_finite() && max_height > 0.0 {
         let usable = (max_height * dpr - (PAD * 2) as f32).max(0.0);
         ((usable / line_height).floor() as usize).clamp(1, MAX_LINES)
@@ -683,8 +689,13 @@ fn rasterize(
             let Some(outlined) = outline_glyph_safe(font, glyph) else {
                 continue;
             };
-            drawn_glyphs += 1;
             let bounds = outlined.px_bounds();
+            if bounds.width() > (MAX_BITMAP_WIDTH * 2) as f32
+                || bounds.height() > (MAX_BITMAP_HEIGHT * 2) as f32
+            {
+                continue;
+            }
+            drawn_glyphs += 1;
             outlined.draw(|gx, gy, coverage| {
                 let px = bounds.min.x as i32 + gx as i32;
                 let py = bounds.min.y as i32 + gy as i32;
@@ -950,9 +961,18 @@ fn cache_store(key: String, value: String) {
         return;
     };
     let size = value.len();
-    if cache.data.insert(key.clone(), (value, size)).is_none() {
-        cache.bytes += size;
-        cache.order.push_back(key);
+    match cache.data.insert(key.clone(), (value, size)) {
+        None => {
+            cache.bytes += size;
+            cache.order.push_back(key);
+        }
+        Some((_, old_size)) => {
+            cache.bytes = cache.bytes.saturating_sub(old_size) + size;
+            if let Some(index) = cache.order.iter().position(|item| item == &key) {
+                cache.order.remove(index);
+            }
+            cache.order.push_back(key);
+        }
     }
     let limits = cache_limits();
     while cache.order.len() > limits.max_png_entries || cache.bytes > limits.max_png_bytes {

@@ -112,7 +112,10 @@ pub struct ViewerFontInfo {
     pub monospace: bool,
     pub ligatures: bool,
     pub hinting: bool,
+    pub layout_features: Vec<String>,
     pub format: String,
+    pub outline: String,
+    pub signed: bool,
     pub version: String,
     pub copyright: String,
     pub face_index: u32,
@@ -218,9 +221,10 @@ fn main_hwnd_file() -> PathBuf {
     std::env::temp_dir().join("fontfox-main.hwnd")
 }
 
-/// 记录主程序窗口 HWND，供查看器前置已运行的主程序。
+/// 记录主程序进程 PID 与窗口 HWND，供查看器安全前置已运行的主程序。
 pub fn record_main_hwnd(hwnd: isize) {
-    let _ = fs::write(main_hwnd_file(), hwnd.to_string());
+    let pid = std::process::id();
+    let _ = fs::write(main_hwnd_file(), format!("{pid}:{hwnd}"));
 }
 
 /// 主程序退出时清理 HWND 记录。
@@ -228,15 +232,21 @@ pub fn clear_main_hwnd() {
     let _ = fs::remove_file(main_hwnd_file());
 }
 
-fn focus_hwnd(hwnd: *mut std::ffi::c_void) -> bool {
+fn focus_hwnd_if_pid(hwnd: *mut std::ffi::c_void, expected_pid: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        SW_SHOW,
     };
-    if hwnd.is_null() {
+    if hwnd.is_null() || expected_pid == 0 || expected_pid == std::process::id() {
         return false;
     }
     unsafe {
         if IsWindow(hwnd) == 0 {
+            return false;
+        }
+        let mut actual_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut actual_pid);
+        if actual_pid != expected_pid {
             return false;
         }
         if IsIconic(hwnd) != 0 {
@@ -250,18 +260,16 @@ fn focus_hwnd(hwnd: *mut std::ffi::c_void) -> bool {
 }
 
 fn focus_existing_main_app() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
-
-    if let Ok(text) = fs::read_to_string(main_hwnd_file()) {
-        if let Ok(raw) = text.trim().parse::<isize>() {
-            if focus_hwnd(raw as *mut std::ffi::c_void) {
-                return true;
-            }
-        }
-    }
-    let title: Vec<u16> = "FontFox\0".encode_utf16().collect();
-    let found = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-    focus_hwnd(found)
+    let Ok(text) = fs::read_to_string(main_hwnd_file()) else {
+        return false;
+    };
+    let Some((pid_str, hwnd_str)) = text.trim().split_once(':') else {
+        return false;
+    };
+    let (Ok(pid), Ok(raw)) = (pid_str.parse::<u32>(), hwnd_str.parse::<isize>()) else {
+        return false;
+    };
+    focus_hwnd_if_pid(raw as *mut std::ffi::c_void, pid)
 }
 
 /// 激活已运行的主程序窗口；若主程序未运行则启动同目录 `fontfox.exe`。
@@ -509,7 +517,10 @@ pub fn inspect_font(raw_path: &str, face_index: u32) -> Result<ViewerFontInfo, S
         monospace: meta.monospace,
         ligatures: meta.ligatures,
         hinting: meta.hinting,
+        layout_features: meta.layout_features,
         format: meta.format,
+        outline: meta.outline,
+        signed: meta.signed,
         version: meta.version,
         copyright: meta.copyright,
         face_index: meta.face_index,

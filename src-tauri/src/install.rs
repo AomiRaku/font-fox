@@ -485,9 +485,19 @@ fn is_raster_ext(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 校验目标文件名是单段文件名且扩展名受支持，防止路径穿越。
+/// 校验目标文件名是单段文件名、非 Windows 保留设备名且扩展名受支持，防止路径穿越。
 fn validate_font_file_name(name: &str) -> Result<(), String> {
-    if name.trim().is_empty() || name.contains('/') || name.contains('\\') || name.contains(':') {
+    if name.trim().is_empty()
+        || name.ends_with(' ')
+        || name.ends_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+    {
+        return Err("Invalid font file name.".to_string());
+    }
+    let stem = name.split('.').next().unwrap_or("").trim();
+    if is_reserved_windows_name(stem) {
         return Err("Invalid font file name.".to_string());
     }
     let path = Path::new(name);
@@ -500,6 +510,35 @@ fn validate_font_file_name(name: &str) -> Result<(), String> {
         return Err("Unsupported font file extension.".to_string());
     }
     Ok(())
+}
+
+fn is_reserved_windows_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// 构造 Windows 字体注册表值名（带 `(TrueType)` / `(OpenType)` / `(All res)` 后缀）。
@@ -940,10 +979,22 @@ fn apply_font_install(
     let existed_before = target_path.exists();
 
     if !same_file {
+        if existed_before && !overwrite {
+            return Err("Target font file already exists.".to_string());
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = target_dir.join(format!(
+            ".fontfox-install-{}-{stamp}.tmp",
+            std::process::id()
+        ));
+        if let Err(err) = fs::copy(source, &tmp) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Unable to copy font file: {}", friendly_io_error(&err)));
+        }
         if existed_before {
-            if !overwrite {
-                return Err("Target font file already exists.".to_string());
-            }
             remove_font_resource(&target_path);
             if let Ok(meta) = fs::metadata(&target_path) {
                 let mut perms = meta.permissions();
@@ -953,27 +1004,20 @@ fn apply_font_install(
                     let _ = fs::set_permissions(&target_path, perms);
                 }
             }
-            if let Err(err) = fs::copy(source, &target_path) {
-                add_font_resource(&target_path);
-                return Err(format!("Unable to overwrite font file: {}", friendly_io_error(&err)));
-            }
-        } else {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let tmp = target_dir.join(format!(
-                ".fontfox-install-{}-{stamp}.tmp",
-                std::process::id()
-            ));
-            if let Err(err) = fs::copy(source, &tmp) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("Unable to copy font file: {}", friendly_io_error(&err)));
-            }
             if let Err(err) = fs::rename(&tmp, &target_path) {
                 let _ = fs::remove_file(&tmp);
-                return Err(format!("Unable to place font file: {}", friendly_io_error(&err)));
+                add_font_resource(&target_path);
+                return Err(format!(
+                    "Unable to overwrite font file: {}",
+                    friendly_io_error(&err)
+                ));
             }
+        } else if let Err(err) = fs::rename(&tmp, &target_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "Unable to place font file: {}",
+                friendly_io_error(&err)
+            ));
         }
     }
 

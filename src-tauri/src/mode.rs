@@ -115,7 +115,7 @@ fn save(records: &[DisabledRecord]) -> Result<(), String> {
     Ok(())
 }
 
-fn is_manifest_name(path: &Path) -> bool {
+pub(crate) fn is_manifest_name(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return true;
     };
@@ -504,6 +504,10 @@ pub fn merged_entries(fonts: &mut Vec<FontEntry>) {
             monospace: meta.as_ref().map(|m| m.monospace).unwrap_or(false),
             ligatures: meta.as_ref().map(|m| m.ligatures).unwrap_or(false),
             hinting: meta.as_ref().map(|m| m.hinting).unwrap_or(false),
+            layout_features: meta
+                .as_ref()
+                .map(|m| m.layout_features.clone())
+                .unwrap_or_default(),
             axes: meta.as_ref().map(|m| m.axes.clone()).unwrap_or_default(),
             face_index: meta.as_ref().map(|m| m.face_index).unwrap_or(0),
             scope: Scope::User,
@@ -519,6 +523,8 @@ pub fn merged_entries(fonts: &mut Vec<FontEntry>) {
                 .as_ref()
                 .map(|m| m.format.clone())
                 .unwrap_or_else(|| "Unknown".to_string()),
+            outline: meta.as_ref().map(|m| m.outline.clone()).unwrap_or_default(),
+            signed: meta.as_ref().map(|m| m.signed).unwrap_or(false),
             families: meta
                 .as_ref()
                 .map(|m| m.families.clone())
@@ -574,12 +580,8 @@ pub fn reconcile() -> ReconcileReport {
             if !path.is_file() {
                 continue;
             }
-            // 清单文件自身不算字体
-            if path
-                .file_name()
-                .map(|name| name.to_string_lossy() == "disabled.json")
-                .unwrap_or(false)
-            {
+            // 清单与写入临时文件不算字体
+            if is_manifest_name(&path) {
                 continue;
             }
             let file_name = path

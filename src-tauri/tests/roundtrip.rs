@@ -44,6 +44,10 @@ fn make_entry(path: &std::path::Path) -> FontEntry {
         weight_max: 0,
         monospace: false,
         ligatures: false,
+        hinting: false,
+        layout_features: Vec::new(),
+        axes: Vec::new(),
+        face_index: 0,
         scope: Scope::User,
         file_name: path
             .file_name()
@@ -54,6 +58,8 @@ fn make_entry(path: &std::path::Path) -> FontEntry {
         size: 1,
         added_at: 0,
         format: "TrueType".to_string(),
+        outline: "TrueType".to_string(),
+        signed: false,
         families: vec![TEST_FAMILY.to_string()],
         protected: false,
         protection: Protection::None,

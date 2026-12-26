@@ -453,7 +453,8 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
   function askDuplicate(
     candidate: InstallCandidate,
     existing: { existingName: string; existingVersion: string; existingSize: number },
-  ): Promise<{ overwrite: boolean; applyAll: boolean }> {
+    onRegisterDismiss?: (dismiss: () => void) => void,
+  ): Promise<{ overwrite: boolean; applyAll: boolean; cancelled?: boolean }> {
     return new Promise((resolve) => {
       const shell = host.buildModal({ title: t("install.duplicateTitle"), closable: false });
       const { overlay, body, footer } = shell;
@@ -506,13 +507,14 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       footer.append(checkBtn, noBtn, yesBtn);
 
       let settled = false;
-      const finish = (overwrite: boolean): void => {
+      const finish = (overwrite: boolean, cancelled = false): void => {
         if (settled) return;
         settled = true;
         host.dismissModal(overlay);
-        resolve({ overwrite, applyAll });
+        resolve({ overwrite, applyAll: cancelled ? false : applyAll, cancelled });
       };
 
+      onRegisterDismiss?.(() => finish(false, true));
       noBtn.addEventListener("click", () => finish(false));
       yesBtn.addEventListener("click", () => finish(true));
       host.presentModal(overlay, () => finish(false));
@@ -523,7 +525,8 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
   function askError(
     candidate: InstallCandidate,
     message: string,
-  ): Promise<{ retry: boolean; applyAll: boolean }> {
+    onRegisterDismiss?: (dismiss: () => void) => void,
+  ): Promise<{ retry: boolean; applyAll: boolean; cancelled?: boolean }> {
     return new Promise((resolve) => {
       const shell = host.buildModal({ title: t("install.errorTitle"), closable: false });
       const { overlay, body, footer } = shell;
@@ -552,13 +555,14 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       footer.append(checkBtn, skipBtn, retryBtn);
 
       let settled = false;
-      const finish = (retry: boolean): void => {
+      const finish = (retry: boolean, cancelled = false): void => {
         if (settled) return;
         settled = true;
         host.dismissModal(overlay);
-        resolve({ retry, applyAll });
+        resolve({ retry, applyAll: cancelled ? false : applyAll, cancelled });
       };
 
+      onRegisterDismiss?.(() => finish(false, true));
       skipBtn.addEventListener("click", () => finish(false));
       retryBtn.addEventListener("click", () => finish(true));
       host.presentModal(overlay, () => finish(false));
@@ -740,13 +744,20 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     let cancelled = false;
     let cancelConfirmPromise: Promise<boolean> | null = null;
     let dismissCancelConfirm: (() => void) | null = null;
+    let dismissActivePrompt: (() => void) | null = null;
     let onCancelConfirmed: (() => void) | null = null;
     const closeCancelConfirm = (): void => {
       const fn = dismissCancelConfirm;
       dismissCancelConfirm = null;
       fn?.();
     };
+    const closeActivePrompt = (): void => {
+      const fn = dismissActivePrompt;
+      dismissActivePrompt = null;
+      fn?.();
+    };
     const notifyCancelConfirmed = (): void => {
+      closeActivePrompt();
       const fn = onCancelConfirmed;
       onCancelConfirmed = null;
       fn?.();
@@ -881,7 +892,19 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
               updateProgress();
               break;
             }
-            const choice = await askDuplicate(candidate, result);
+            const choice = await askDuplicate(candidate, result, (dismissFn) => {
+              dismissActivePrompt = dismissFn;
+            });
+            dismissActivePrompt = null;
+            if (choice.cancelled || (await waitCancelGate())) {
+              for (let j = i; j < selectedList.length; j += 1) {
+                failed.push({
+                  candidate: selectedList[j],
+                  reason: t("install.reasonCancelled"),
+                });
+              }
+              break;
+            }
             if (choice.applyAll) {
               duplicatePolicy = choice.overwrite ? "overwrite" : "skip";
             }
@@ -910,7 +933,19 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
             errorPolicy = null;
           }
 
-          const choice = await askError(candidate, result.message);
+          const choice = await askError(candidate, result.message, (dismissFn) => {
+            dismissActivePrompt = dismissFn;
+          });
+          dismissActivePrompt = null;
+          if (choice.cancelled || (await waitCancelGate())) {
+            for (let j = i; j < selectedList.length; j += 1) {
+              failed.push({
+                candidate: selectedList[j],
+                reason: t("install.reasonCancelled"),
+              });
+            }
+            break;
+          }
           if (choice.applyAll) {
             errorPolicy = choice.retry ? "retry" : "skip";
           }
@@ -929,6 +964,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     } finally {
       finished = true;
       host.setCloseIntercept(null);
+      closeActivePrompt();
       closeCancelConfirm();
       await api.endInstallSession(installed.length).catch(() => undefined);
     }

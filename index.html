@@ -122,27 +122,6 @@
         </header>
 
         <div class="toolbar">
-          <div class="search">
-            <span class="icon-slot search__icon" data-icon="search"></span>
-            <input
-              id="search"
-              class="input search__input"
-              type="search"
-              placeholder="搜索名称 / 文件名" data-i18n-placeholder="toolbar.search"
-              spellcheck="false"
-              autocomplete="off"
-              aria-label="搜索字体" data-i18n-aria="toolbar.searchLabel"
-            />
-            <button id="search-clear" class="field__clear" type="button" hidden aria-label="清空搜索" data-i18n-aria="toolbar.clearSearch">
-              <span class="icon-slot" data-icon="close"></span>
-            </button>
-          </div>
-
-          <button id="filter" class="icon-btn" type="button" title="筛选" aria-label="筛选" data-i18n-title="toolbar.filter" data-i18n-aria="toolbar.filter" aria-expanded="false">
-            <span class="icon-slot icon-slot--filter" data-icon="filter"></span>
-            <span id="filter-label" class="filter-label" hidden></span>
-          </button>
-
           <button
             id="preview-btn"
             class="icon-btn"
@@ -155,15 +134,6 @@
             aria-label="预览文本"
           >
             <span class="icon-slot" data-icon="control-textbox"></span>
-          </button>
-
-          <div class="toolbar__spacer"></div>
-
-          <button id="group" class="icon-btn" type="button" aria-pressed="false" aria-haspopup="menu"
-            title="分组依据" aria-label="分组依据"
-            data-i18n-title="toolbar.group" data-i18n-aria="toolbar.group">
-            <span class="icon-slot" data-icon="expand-all"></span>
-            <span id="group-label" class="filter-label" hidden></span>
           </button>
 
           <span class="toolbar__sep" aria-hidden="true"></span>
@@ -183,6 +153,19 @@
 
           <span class="toolbar__sep" aria-hidden="true"></span>
 
+          <button id="group" class="icon-btn" type="button" aria-pressed="false" aria-haspopup="menu"
+            title="分组依据" aria-label="分组依据"
+            data-i18n-title="toolbar.group" data-i18n-aria="toolbar.group">
+            <span class="icon-slot" data-icon="expand-all"></span>
+            <span id="group-label" class="filter-label" hidden></span>
+          </button>
+
+          <button id="filter" class="icon-btn" type="button" title="筛选" aria-label="筛选" data-i18n-title="toolbar.filter" data-i18n-aria="toolbar.filter" aria-expanded="false">
+            <span class="icon-slot icon-slot--filter" data-icon="filter"></span>
+          </button>
+
+          <span class="toolbar__sep" aria-hidden="true"></span>
+
           <button
             id="actions-btn"
             class="icon-btn"
@@ -196,6 +179,24 @@
           >
             <span class="icon-slot" data-icon="more-menu"></span>
           </button>
+
+          <div class="toolbar__spacer"></div>
+
+          <div class="search">
+            <span class="icon-slot search__icon" data-icon="search"></span>
+            <input
+              id="search"
+              class="input search__input"
+              type="search"
+              placeholder="搜索名称 / 文件名" data-i18n-placeholder="toolbar.search"
+              spellcheck="false"
+              autocomplete="off"
+              aria-label="搜索字体" data-i18n-aria="toolbar.searchLabel"
+            />
+            <button id="search-clear" class="field__clear" type="button" hidden aria-label="清空搜索" data-i18n-aria="toolbar.clearSearch">
+              <span class="icon-slot" data-icon="close"></span>
+            </button>
+          </div>
 
           <button id="detail-toggle" class="icon-btn icon-btn--labeled" type="button" aria-pressed="true"
             title="隐藏侧栏" aria-label="隐藏侧栏"

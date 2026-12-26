@@ -257,7 +257,7 @@ function bindInputMenu(input: HTMLInputElement): void {
         label: t("ctx.copy"),
         disabled: !hasSelection,
         run: () => {
-          if (selectedText) void writeText(selectedText);
+          if (selectedText) void writeText(selectedText).catch(() => undefined);
         },
       },
       {
@@ -265,7 +265,7 @@ function bindInputMenu(input: HTMLInputElement): void {
         disabled: !hasSelection,
         run: () => {
           if (!selectedText) return;
-          void writeText(selectedText);
+          void writeText(selectedText).catch(() => undefined);
           input.setRangeText("", start, end, "end");
           input.dispatchEvent(new Event("input", { bubbles: true }));
         },
@@ -273,11 +273,13 @@ function bindInputMenu(input: HTMLInputElement): void {
       {
         label: t("ctx.paste"),
         run: () => {
-          void readText().then((clip) => {
-            if (!clip) return;
-            input.setRangeText(clip, start, end, "end");
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-          });
+          void readText()
+            .then((clip) => {
+              if (!clip) return;
+              input.setRangeText(clip, start, end, "end");
+              input.dispatchEvent(new Event("input", { bubbles: true }));
+            })
+            .catch(() => undefined);
         },
       },
     ];

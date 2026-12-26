@@ -99,6 +99,9 @@ pub struct FontEntry {
     /// 含 TrueType hinting 表（fpgm / prep / cvt）。
     #[serde(default)]
     pub hinting: bool,
+    /// OpenType 排版与高级特性键列表。
+    #[serde(default)]
+    pub layout_features: Vec<String>,
     /// 可变字体的全部可调轴。
     #[serde(default)]
     pub axes: Vec<FontAxis>,
@@ -117,6 +120,12 @@ pub struct FontEntry {
     pub added_at: u64,
     /// `TrueType` / `OpenType` / `TrueType Collection` / `Raster` / `Unknown`。
     pub format: String,
+    /// 轮廓类型：`TrueType` / `PostScript` / `Bitmap` / `SVG` / `Raster` / 空串。
+    #[serde(default)]
+    pub outline: String,
+    /// 是否包含数字签名（`DSIG` 表或 TTC v2.0 签名）。
+    #[serde(default)]
+    pub signed: bool,
     /// 该文件内所有 face 的家族名（TTC 会有多个）。
     pub families: Vec<String>,
     pub protected: bool,

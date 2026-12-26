@@ -42,7 +42,7 @@ const OVERFLOW_EPSILON = 1.25;
 const RULES: MarqueeRule[] = [
   // 项目类：未选中仅柔边裁切，选中后往复滚动；超长时悬停显示全名提示
   {
-    selector: ".row--compact .name",
+    selector: ".row--compact .name, .row--preview .name",
     mode: "selected",
     activeSelector: ".row.row--selected",
     tooltip: true,
@@ -84,12 +84,6 @@ const RULES: MarqueeRule[] = [
     tooltip: true,
   },
   {
-    selector: ".settings-nav .sidebar__item > span:not(.icon-slot)",
-    mode: "selected",
-    activeSelector: ".sidebar__item.is-active",
-    tooltip: true,
-  },
-  {
     selector: ".viewer-dir-item__name",
     mode: "selected",
     activeSelector: ".viewer-dir-item.is-selected",
@@ -117,7 +111,7 @@ const entries = new Map<HTMLElement, MarqueeEntry>();
 const animating = new Set<MarqueeEntry>();
 
 let initialized = false;
-let mutating = false;
+let observer: MutationObserver | null = null;
 let syncRaf = 0;
 let animRaf = 0;
 let lastTick = 0;
@@ -160,34 +154,24 @@ function liveTrackOf(el: HTMLElement): HTMLSpanElement | null {
 function ensureTrack(el: HTMLElement): HTMLSpanElement {
   const existing = liveTrackOf(el);
   if (existing) return existing;
-  mutating = true;
-  try {
-    const track = document.createElement("span");
-    track.className = "mq__track";
-    while (el.firstChild) {
-      track.appendChild(el.firstChild);
-    }
-    el.appendChild(track);
-    return track;
-  } finally {
-    mutating = false;
+  const track = document.createElement("span");
+  track.className = "mq__track";
+  while (el.firstChild) {
+    track.appendChild(el.firstChild);
   }
+  el.appendChild(track);
+  return track;
 }
 
 function unwrapTrack(entry: MarqueeEntry): void {
   const track = liveTrackOf(entry.el);
   entry.track = null;
   if (!track) return;
-  mutating = true;
-  try {
-    const frag = document.createDocumentFragment();
-    while (track.firstChild) {
-      frag.appendChild(track.firstChild);
-    }
-    entry.el.replaceChild(frag, track);
-  } finally {
-    mutating = false;
+  const frag = document.createDocumentFragment();
+  while (track.firstChild) {
+    frag.appendChild(track.firstChild);
   }
+  entry.el.replaceChild(frag, track);
 }
 
 function fullTextOf(el: HTMLElement): string {
@@ -283,7 +267,7 @@ function stopAnimation(entry: MarqueeEntry, unwrap: boolean): void {
   entry.phaseElapsed = 0;
   entry.offset = 0;
   if (entry.track) {
-    entry.track.classList.remove("mq__track--moving");
+    entry.track.style.willChange = "";
     entry.track.style.transform = "";
   }
   if (unwrap) unwrapTrack(entry);
@@ -369,7 +353,7 @@ function stepAnimations(now: number): void {
       }
     }
 
-    entry.track.classList.toggle("mq__track--moving", moving);
+    entry.track.style.willChange = moving ? "transform" : "";
     entry.track.style.transform = `translate3d(${-entry.offset.toFixed(2)}px, 0, 0)`;
     applyMask(entry, entry.offset);
   }
@@ -517,6 +501,9 @@ function syncAll(): void {
     }
   }
 
+  // 清除本次同步自身包装 / 拆包 .mq__track 产生的变更记录，避免异步回调重复触发全量扫描
+  observer?.takeRecords();
+
   if (animating.size > 0) {
     startAnimLoop();
   } else {
@@ -541,11 +528,10 @@ export function initMarquee(): void {
     scheduleMarqueeSync();
   });
 
-  const mo = new MutationObserver(() => {
-    if (mutating) return;
+  observer = new MutationObserver(() => {
     scheduleMarqueeSync();
   });
-  mo.observe(document.body, {
+  observer.observe(document.body, {
     subtree: true,
     childList: true,
     characterData: true,

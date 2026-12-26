@@ -37,6 +37,8 @@ pub struct FontMeta {
     pub ligatures: bool,
     /// 含 TrueType hinting 表（fpgm / prep / cvt）。
     pub hinting: bool,
+    /// OpenType 排版与高级特性键列表（如 `openTypeLayout`、`kerning`、`vertical` 等）。
+    pub layout_features: Vec<String>,
     /// 可变字体的全部可调轴。
     pub axes: Vec<FontAxis>,
     /// 文件内所有 face 的家族名（TTC 时会有多个）。
@@ -44,11 +46,15 @@ pub struct FontMeta {
     /// 选中的 face 在 TTC 中的索引（单 face 字体为 0）。
     pub face_index: u32,
     pub format: String,
+    /// 轮廓类型：`TrueType` / `PostScript` / `Bitmap` / `SVG` / `Raster` / 空串。
+    pub outline: String,
+    /// 是否包含数字签名表（`DSIG` 或 TTC v2.0 签名）。
+    pub signed: bool,
 }
 
 fn system_ui_language() -> u16 {
     // 只影响“优先显示哪个语言的 name 记录”，失败时回退英文。FontFox 仅面向 Windows。
-    unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() as u16 }
+    unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() }
 }
 
 /// 可变字体的 `wght` 轴范围；非可变字体返回 `(0, 0)`。
@@ -260,7 +266,7 @@ fn has_hinting(face: &Face) -> bool {
     let raw = face.raw_face();
     let has_program = [b"fpgm", b"prep"]
         .iter()
-        .any(|tag| raw.table(ttf_parser::Tag::from_bytes(*tag)).is_some());
+        .any(|tag| raw.table(ttf_parser::Tag::from_bytes(tag)).is_some());
     if !has_program {
         return false;
     }
@@ -296,34 +302,173 @@ fn has_hinting(face: &Face) -> bool {
     false
 }
 
-/// GSUB 的 featureList 里是否包含指定标签。
-fn has_gsub_feature(face: &Face, wanted: &[&[u8; 4]]) -> bool {
-    let Some(gsub) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"GSUB")) else {
-        return false;
-    };
+/// 提取 GSUB / GPOS 表 featureList 中的全部 4 字节标签。
+fn collect_otl_feature_tags(table: &[u8]) -> Vec<[u8; 4]> {
     let read_u16 = |at: usize| -> Option<usize> {
-        let bytes = gsub.get(at..at + 2)?;
+        let bytes = table.get(at..at + 2)?;
         Some(u16::from_be_bytes([bytes[0], bytes[1]]) as usize)
     };
-    let feature_list = match read_u16(6) {
-        Some(offset) => offset,
-        None => return false,
+    let Some(feature_list) = read_u16(6) else {
+        return Vec::new();
     };
-    let count = read_u16(feature_list).unwrap_or(0);
+    let count = read_u16(feature_list).unwrap_or(0).min(1024);
+    let mut tags = Vec::with_capacity(count);
     for i in 0..count {
         let record = feature_list + 2 + i * 6;
-        let Some(tag) = gsub.get(record..record + 4) else {
-            return false;
+        let Some(tag) = table.get(record..record + 4) else {
+            break;
         };
-        if wanted.iter().any(|w| tag == *w) {
-            return true;
+        tags.push([tag[0], tag[1], tag[2], tag[3]]);
+    }
+    tags
+}
+
+/// 识别字形的实际轮廓类型。
+fn detect_outline(face: &Face) -> String {
+    let raw = face.raw_face();
+    if raw.table(ttf_parser::Tag::from_bytes(b"CFF ")).is_some()
+        || raw.table(ttf_parser::Tag::from_bytes(b"CFF2")).is_some()
+    {
+        "PostScript".to_string()
+    } else if raw.table(ttf_parser::Tag::from_bytes(b"glyf")).is_some() {
+        "TrueType".to_string()
+    } else if raw.table(ttf_parser::Tag::from_bytes(b"SVG ")).is_some() {
+        "SVG".to_string()
+    } else if raw.table(ttf_parser::Tag::from_bytes(b"CBDT")).is_some()
+        || raw.table(ttf_parser::Tag::from_bytes(b"sbix")).is_some()
+        || raw.table(ttf_parser::Tag::from_bytes(b"EBDT")).is_some()
+    {
+        "Bitmap".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// 检查字体是否包含数字签名（`DSIG` 表或 TTC v2.0 集合级数字签名）。
+fn has_digital_signature(face: &Face, sfnt: &[u8]) -> bool {
+    if face
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"DSIG"))
+        .is_some()
+    {
+        return true;
+    }
+    if sfnt.len() >= 12 && &sfnt[..4] == b"ttcf" {
+        let major = u16::from_be_bytes([sfnt[4], sfnt[5]]);
+        let num_fonts = u32::from_be_bytes([sfnt[8], sfnt[9], sfnt[10], sfnt[11]]) as usize;
+        if major >= 2 {
+            if let Some(dsig_pos) = num_fonts.checked_mul(4).and_then(|n| 12usize.checked_add(n)) {
+                if let Some(header) = sfnt.get(dsig_pos..dsig_pos + 12) {
+                    let tag = &header[0..4];
+                    let len = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+                    let off = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+                    if tag == b"DSIG" && len > 0 && off > 0 {
+                        return true;
+                    }
+                }
+            }
         }
     }
     false
 }
 
+fn is_stylistic_set_tag(tag: &[u8; 4]) -> bool {
+    (tag[0] == b's' && tag[1] == b's' && tag[2].is_ascii_digit() && tag[3].is_ascii_digit())
+        || (tag[0] == b'c' && tag[1] == b'v' && tag[2].is_ascii_digit() && tag[3].is_ascii_digit())
+}
+
+/// 检测 OpenType 排版及高级特性键列表，按稳定顺序返回。
+fn detect_layout_features(face: &Face) -> Vec<String> {
+    let raw = face.raw_face();
+    let has_table = |tag: &[u8; 4]| raw.table(ttf_parser::Tag::from_bytes(tag)).is_some();
+
+    let gsub_tags = raw
+        .table(ttf_parser::Tag::from_bytes(b"GSUB"))
+        .map(collect_otl_feature_tags)
+        .unwrap_or_default();
+    let gpos_tags = raw
+        .table(ttf_parser::Tag::from_bytes(b"GPOS"))
+        .map(collect_otl_feature_tags)
+        .unwrap_or_default();
+
+    let has_gsub = |wanted: &[&[u8; 4]]| {
+        gsub_tags
+            .iter()
+            .any(|tag| wanted.iter().any(|w| tag == *w))
+    };
+    let has_gpos = |wanted: &[&[u8; 4]]| {
+        gpos_tags
+            .iter()
+            .any(|tag| wanted.iter().any(|w| tag == *w))
+    };
+
+    let mut out = Vec::new();
+    let has_otl = has_table(b"GSUB")
+        || has_table(b"GPOS")
+        || has_table(b"GDEF")
+        || has_table(b"BASE")
+        || has_table(b"JSTF");
+    if has_otl {
+        out.push("openTypeLayout".to_string());
+    }
+    if has_table(b"kern") || has_gpos(&[b"kern", b"vkrn"]) {
+        out.push("kerning".to_string());
+    }
+    if has_gsub(&[b"liga", b"clig", b"dlig", b"hlig", b"rlig"]) {
+        out.push("ligatures".to_string());
+    }
+    if has_gpos(&[b"mark", b"mkmk", b"curs"]) {
+        out.push("markPositioning".to_string());
+    }
+    if (has_table(b"vhea") && has_table(b"vmtx"))
+        || has_gsub(&[b"vert", b"vrt2", b"vkna"])
+        || has_gpos(&[b"vpal", b"vhal", b"valt", b"vkrn"])
+    {
+        out.push("vertical".to_string());
+    }
+    if has_gsub(&[b"smcp", b"c2sc"]) {
+        out.push("smallCaps".to_string());
+    }
+    if has_gsub(&[b"salt", b"aalt", b"swsh", b"cswh", b"calt", b"titl"])
+        || gsub_tags.iter().any(is_stylistic_set_tag)
+    {
+        out.push("stylisticAlternates".to_string());
+    }
+    if has_gsub(&[b"lnum", b"onum", b"pnum", b"tnum", b"zero"]) {
+        out.push("figureStyles".to_string());
+    }
+    if has_gsub(&[b"frac", b"afrc", b"sups", b"subs", b"ordn", b"sinf"]) {
+        out.push("fractions".to_string());
+    }
+    if has_gsub(&[b"locl"]) {
+        out.push("localizedForms".to_string());
+    }
+    if has_table(b"MATH") {
+        out.push("math".to_string());
+    }
+    if has_table(b"COLR")
+        || has_table(b"CPAL")
+        || has_table(b"SVG ")
+        || has_table(b"CBDT")
+        || has_table(b"sbix")
+    {
+        out.push("color".to_string());
+    }
+    out
+}
+
+/// GSUB 的 featureList 里是否包含指定标签。
+fn has_gsub_feature(face: &Face, wanted: &[&[u8; 4]]) -> bool {
+    let Some(gsub) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"GSUB")) else {
+        return false;
+    };
+    collect_otl_feature_tags(gsub)
+        .iter()
+        .any(|tag| wanted.iter().any(|w| tag == *w))
+}
+
 /// 从 SFNT 字节切片解析指定 face 的完整元信息。
-fn parse_face_meta(face: &Face, index: u32, ui_lang: u16, format: &str) -> FontMeta {
+fn parse_face_meta(face: &Face, sfnt: &[u8], index: u32, ui_lang: u16, format: &str) -> FontMeta {
     let (family, style, full) = face_meta(face, ui_lang);
     let detected: Vec<String> = crate::langs::detect(face)
         .into_iter()
@@ -343,10 +488,13 @@ fn parse_face_meta(face: &Face, index: u32, ui_lang: u16, format: &str) -> FontM
         monospace: face.is_monospaced(),
         ligatures: has_gsub_feature(face, &[b"liga", b"clig"]),
         hinting: has_hinting(face),
+        layout_features: detect_layout_features(face),
         axes: axes_of(face),
         version: pick_name(face, name_id::VERSION, ui_lang).unwrap_or_default(),
         copyright: pick_name(face, name_id::COPYRIGHT_NOTICE, ui_lang).unwrap_or_default(),
         format: format.to_string(),
+        outline: detect_outline(face),
+        signed: has_digital_signature(face, sfnt),
         family,
         style,
         full_name: full,
@@ -383,6 +531,7 @@ pub fn read_viewer_meta(
                 family: stem.clone(),
                 full_name: stem,
                 format,
+                outline: "Raster".to_string(),
                 language: "未知".to_string(),
                 ..FontMeta::default()
             },
@@ -395,7 +544,7 @@ pub fn read_viewer_meta(
     let cached = crate::preview::font_map(&path_str)?;
     let sfnt = cached.as_slice();
 
-    let count = ttf_parser::fonts_in_collection(sfnt).unwrap_or(1).max(1).min(64);
+    let count = ttf_parser::fonts_in_collection(sfnt).unwrap_or(1).clamp(1, 64);
     let ui_lang = system_ui_language();
     let mut face_entries: Vec<(u32, String)> = Vec::with_capacity(count as usize);
     let mut families_all: Vec<String> = Vec::new();
@@ -433,7 +582,7 @@ pub fn read_viewer_meta(
     };
     let face = Face::parse(sfnt, chosen)
         .map_err(|err| format!("Failed to parse font face: {err}"))?;
-    let mut meta = parse_face_meta(&face, chosen, ui_lang, &format);
+    let mut meta = parse_face_meta(&face, sfnt, chosen, ui_lang, &format);
     if meta.family.is_empty() {
         meta.family = path
             .file_stem()
@@ -474,10 +623,7 @@ pub fn peek_display_name(path: &Path) -> Option<String> {
         &data
     };
     let ui_lang = system_ui_language();
-    let count = ttf_parser::fonts_in_collection(sfnt)
-        .unwrap_or(1)
-        .max(1)
-        .min(64);
+    let count = ttf_parser::fonts_in_collection(sfnt).unwrap_or(1).clamp(1, 64);
     for index in 0..count {
         let Ok(face) = Face::parse(sfnt, index) else {
             continue;
@@ -591,10 +737,13 @@ pub fn read_meta(path: &Path, hint: &str) -> Option<FontMeta> {
             monospace: face.is_monospaced(),
             ligatures: has_gsub_feature(&face, &[b"liga", b"clig"]),
             hinting: has_hinting(&face),
+            layout_features: detect_layout_features(&face),
             axes: axes_of(&face),
             version: pick_name(&face, name_id::VERSION, ui_lang).unwrap_or_default(),
             copyright: pick_name(&face, name_id::COPYRIGHT_NOTICE, ui_lang).unwrap_or_default(),
             format: format.clone(),
+            outline: detect_outline(&face),
+            signed: has_digital_signature(&face, &data),
             family,
             style,
             full_name: full,

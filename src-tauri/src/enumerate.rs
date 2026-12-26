@@ -161,6 +161,11 @@ pub fn scan() -> FontListPayload {
                     .map(|m| m.format.clone())
                     .unwrap_or_else(|| "Unknown".to_string())
             };
+            let outline = if raster {
+                "Raster".to_string()
+            } else {
+                meta.as_ref().map(|m| m.outline.clone()).unwrap_or_default()
+            };
 
             let mut entry = FontEntry {
                 id: format!("{}:{}", raw.scope.as_str(), raw.value_name.to_lowercase()),
@@ -180,6 +185,10 @@ pub fn scan() -> FontListPayload {
                 monospace: meta.as_ref().map(|m| m.monospace).unwrap_or(false),
                 ligatures: meta.as_ref().map(|m| m.ligatures).unwrap_or(false),
                 hinting: meta.as_ref().map(|m| m.hinting).unwrap_or(false),
+                layout_features: meta
+                    .as_ref()
+                    .map(|m| m.layout_features.clone())
+                    .unwrap_or_default(),
                 axes: meta.as_ref().map(|m| m.axes.clone()).unwrap_or_default(),
                 face_index: meta.as_ref().map(|m| m.face_index).unwrap_or(0),
                 scope: raw.scope,
@@ -189,6 +198,8 @@ pub fn scan() -> FontListPayload {
                 size,
                 added_at,
                 format,
+                outline,
+                signed: meta.as_ref().map(|m| m.signed).unwrap_or(false),
                 families,
                 protected: protection.is_protected(),
                 protection,

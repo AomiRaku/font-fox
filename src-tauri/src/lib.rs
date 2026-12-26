@@ -234,7 +234,6 @@ pub fn run_installer() {
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::set_theme,
-            commands::set_viewer_sidebar_open,
             commands::system_theme,
             commands::system_locale,
             commands::list_languages,
@@ -473,7 +472,7 @@ pub fn move_quarantined_to_desktop() -> Result<(String, usize), String> {
     if let Ok(entries) = std::fs::read_dir(crate::mode::quarantine_dir()) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            if !path.is_file() || crate::mode::is_manifest_name(&path) {
                 continue;
             }
             if path
@@ -502,7 +501,7 @@ fn copy_quarantined_to_desktop() -> (String, usize) {
     if let Ok(entries) = std::fs::read_dir(crate::mode::quarantine_dir()) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            if !path.is_file() || crate::mode::is_manifest_name(&path) {
                 continue;
             }
             if path
@@ -548,7 +547,7 @@ fn clamp_window_size(
         }
         let max_fit = (avail - WORK_AREA_MARGIN).max(avail.min(320.0));
         let eff_min = floor.min(max_fit);
-        let eff_goal = goal.min(max_fit).max(eff_min);
+        let eff_goal = goal.clamp(eff_min, max_fit);
         (eff_goal.round(), eff_min.round())
     };
     let (w, min_w) = clamp_axis(target.0, min.0, work_area.0);

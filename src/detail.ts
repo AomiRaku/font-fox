@@ -425,7 +425,7 @@ let axesPanel: HTMLElement | null = null;
 let axesPanelButton: HTMLButtonElement | null = null;
 let axesPanelCleanup: (() => void) | null = null;
 
-function closeAxesPanel(): void {
+export function closeAxesPanel(): void {
   if (!axesPanel) return;
   const panel = axesPanel;
   axesPanel = null;
@@ -768,8 +768,9 @@ export function renderFamilyDetail(
   actions.appendChild(expandBtn);
 
   const userEntries = entries.filter((entry) => entry.exists && !entry.protected);
-  if (userEntries.length === 0 && entries.some((entry) => entry.protected)) {
-    trailing.appendChild(protectedLock(entries[0]));
+  const protectedSample = entries.find((entry) => entry.protected);
+  if (userEntries.length === 0 && protectedSample) {
+    trailing.appendChild(protectedLock(protectedSample));
   }
   if (trailing.childElementCount > 0) actions.appendChild(trailing);
   container.appendChild(actions);

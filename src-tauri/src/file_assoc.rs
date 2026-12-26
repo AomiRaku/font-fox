@@ -272,11 +272,14 @@ pub fn status() -> FileAssociationStatus {
             .and_then(|k| k.get_raw_value(&progid).ok())
             .is_some();
 
-        if ext_default.as_deref() == Some(progid.as_str()) || prog_cmd.is_some() || has_open_with {
+        let ext_matches = ext_default
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case(&progid));
+        if ext_matches || prog_cmd.is_some() || has_open_with {
             has_any = true;
         }
 
-        let ext_linked = ext_default.as_deref() == Some(progid.as_str())
+        let ext_linked = ext_matches
             && match (&expected_cmd, &prog_cmd) {
                 (Some(expected), Some(actual)) => expected.eq_ignore_ascii_case(actual),
                 _ => false,

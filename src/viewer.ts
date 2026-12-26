@@ -69,23 +69,39 @@ export interface ViewerController {
 
 type SidebarTab = "detail" | "directory";
 
-function viewerFormatLabel(format: string): string {
+function fileExtensionTag(fileName: string): string {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot >= fileName.length - 1) return "";
+  return fileName.slice(dot).toUpperCase();
+}
+
+function viewerFormatLabel(format: string, fileName?: string): string {
+  let label: string;
   switch (format) {
     case "TrueType":
-      return t("viewer.formatTrueType");
+      label = t("viewer.formatTrueType");
+      break;
     case "OpenType":
-      return t("viewer.formatOpenType");
+      label = t("viewer.formatOpenType");
+      break;
     case "TrueType Collection":
-      return t("viewer.formatCollection");
+      label = t("viewer.formatCollection");
+      break;
     case "WOFF":
-      return t("viewer.formatWoff");
+      label = t("viewer.formatWoff");
+      break;
     case "WOFF2":
-      return t("viewer.formatWoff2");
+      label = t("viewer.formatWoff2");
+      break;
     case "Raster":
-      return t("viewer.formatRaster");
+      label = t("viewer.formatRaster");
+      break;
     default:
-      return format || t("language.unknown");
+      label = format || t("language.unknown");
+      break;
   }
+  const ext = fileName ? fileExtensionTag(fileName) : "";
+  return ext ? `${label} (${ext})` : label;
 }
 
 function featureList(font: ViewerFontInfo): string {
@@ -266,6 +282,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   let directoryName = "";
   let entries: ViewerDirEntry[] = [];
   let activeIndex = -1;
+  let committedIndex = -1;
   let currentFont: ViewerFontInfo | null = null;
   let singleMode = false;
   let axisValues: Record<string, number> = {};
@@ -536,7 +553,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const formatRow = el("div", "viewer-meta__row");
     formatRow.append(
       el("span", "viewer-meta__label", t("viewer.metaFormat")),
-      el("span", "viewer-meta__val", viewerFormatLabel(font.format)),
+      el("span", "viewer-meta__val", viewerFormatLabel(font.format, font.fileName)),
     );
     header.appendChild(formatRow);
     return header;
@@ -840,7 +857,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
         kvRow(t("detail.fileName"), font.fileName, true),
         kvRow(t("detail.path"), font.path, true),
         kvRow(t("detail.size"), formatBytes(font.size)),
-        kvRow(t("detail.format"), viewerFormatLabel(font.format)),
+        kvRow(t("detail.format"), viewerFormatLabel(font.format, font.fileName)),
       ]),
     );
 
@@ -1041,6 +1058,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     directoryName = result.directoryName;
     entries = result.entries;
     activeIndex = result.activeIndex;
+    committedIndex = result.activeIndex;
     currentFont = result.font;
     fontNameCache.set(result.font.path, result.font.displayName);
     axisValues = defaultAxes(result.font);
@@ -1062,7 +1080,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const selectDirIndex = async (idx: number): Promise<void> => {
     if (idx < 0 || idx >= entries.length) return;
     const seq = ++loadSeq;
-    const prevIndex = activeIndex;
+    renderSeq += 1;
     const target = entries[idx];
     activeIndex = idx;
     closeAxesPopover();
@@ -1072,6 +1090,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     try {
       const info = await api.inspectViewerFont(target.path, 0);
       if (seq !== loadSeq) return;
+      committedIndex = idx;
       currentFont = info;
       fontNameCache.set(info.path, info.displayName);
       axisValues = defaultAxes(info);
@@ -1087,7 +1106,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     } catch (err) {
       if (seq !== loadSeq) return;
       hideLoadingIndicator();
-      activeIndex = prevIndex;
+      activeIndex = committedIndex;
       syncToolbar();
       if (!hasRenderedFont && !currentFont) {
         renderEmptyCanvas();
@@ -1099,6 +1118,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
   const switchFace = async (path: string, faceIndex: number): Promise<void> => {
     const seq = ++loadSeq;
+    renderSeq += 1;
     closeAxesPopover();
     beginLoadingIndicator(false);
     try {
@@ -1128,6 +1148,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     options?: { single?: boolean; faceIndex?: number },
   ): Promise<void> => {
     const seq = ++loadSeq;
+    renderSeq += 1;
     closeAxesPopover();
     beginLoadingIndicator(false);
     try {

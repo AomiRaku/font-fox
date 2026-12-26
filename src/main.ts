@@ -21,6 +21,7 @@ import { icon, mountIcons, type IconName } from "./icons";
 import { initMarquee } from "./marquee";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
 import {
+  closeAxesPanel,
   renderBatchBar,
   renderDetail,
   renderFamilyDetail,
@@ -86,7 +87,6 @@ const dom = {
   searchClear: byId<HTMLButtonElement>("search-clear"),
   previewBtn: byId<HTMLButtonElement>("preview-btn"),
   filter: byId<HTMLButtonElement>("filter"),
-  filterLabel: byId<HTMLSpanElement>("filter-label"),
   theme: byId<HTMLButtonElement>("theme"),
   viewport: byId<HTMLDivElement>("viewport"),
   spacer: byId<HTMLDivElement>("spacer"),
@@ -353,10 +353,11 @@ function playGridFlip(
 /* ───────────────────────────── 通用 UI ───────────────────────────── */
 
 /** 通用错误模态弹窗：标题「错误」，正文为后端返回内容，仅一个高亮「好」按钮。 */
-function showErrorDialog(message: string): void {
-  const shell = buildModal({ title: t("dialog.errorTitle"), closable: false });
+function showInfoDialog(title: string, message: string, extra?: HTMLElement): void {
+  const shell = buildModal({ title, closable: false });
   const { overlay, body, footer } = shell;
   body.appendChild(el("p", "modal__lead", message));
+  if (extra) body.appendChild(extra);
 
   const ok = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
   ok.type = "button";
@@ -366,6 +367,10 @@ function showErrorDialog(message: string): void {
 
   presentModal(overlay, dismiss);
   ok.focus();
+}
+
+function showErrorDialog(message: string): void {
+  showInfoDialog(t("dialog.errorTitle"), message);
 }
 
 /** 右上角提示条：新提示置顶，计时结束后淡出。 */
@@ -786,23 +791,33 @@ function updateFilterButton(): void {
     const next = dom.filter.querySelector("svg");
     if (next) next.dataset.iconName = iconName;
   }
-  dom.filter.classList.toggle("is-filtered", active);
-  dom.filter.classList.toggle("icon-btn--labeled", active);
-  dom.filterLabel.hidden = !active;
-  if (active) {
-    dom.filterLabel.textContent = t("filters.label", { count: state.filtered.length });
-  }
+  dom.filter.classList.toggle("is-active", active);
+  const tip = active
+    ? `${t("toolbar.filter")}（${t("filters.label", { count: state.filtered.length })}）`
+    : t("toolbar.filter");
+  dom.filter.title = tip;
+  dom.filter.setAttribute("aria-label", tip);
 }
 
 /** 列表底部的统计提示行高度（非空列表末尾展示总数或搜索结果数）。 */
 const LIST_FOOTER_H = 48;
 
-function toggleFilterMenu(): void {  if (isFilterMenuOpen()) {
+function closeAllPopovers(): void {
+  if (isFilterMenuOpen()) closeFilterMenu();
+  closePreviewPopover(true);
+  closeGroupMenu();
+  closeMoreMenu();
+  closeContextMenu(undefined, true);
+}
+
+function toggleFilterMenu(): void {
+  if (isFilterMenuOpen()) {
     closeFilterMenu();
     dom.filter.classList.remove("is-open");
     dom.filter.setAttribute("aria-expanded", "false");
     return;
   }
+  closeAllPopovers();
   dom.filter.classList.add("is-open");
   dom.filter.setAttribute("aria-expanded", "true");
   openFilterMenu(dom.filter, {
@@ -1188,17 +1203,6 @@ function makeRowContext(): RowContext {
       toggleHidden: (entry) => {
         void toggleHidden([entry]);
       },
-      cleanMissing: (entry) => {
-        void cleanMissing(entry);
-      },
-      toggleGroup: (key) => {
-        if (state.collapsed.has(key)) {
-          state.collapsed.delete(key);
-        } else {
-          state.collapsed.add(key);
-        }
-        rebuild();
-      },
     },
   };
 }
@@ -1368,12 +1372,15 @@ function activateFamily(
   ) {
     return;
   }
-  if (state.settings.dblClickShowDetail && !state.settings.detailOpen) {
-    selectFamily(displayName, undefined, members, rowKey);
-    detailAutoOpened = false;
-    applyDetailOpen(true);
-    scheduleSave();
-    return;
+  if (state.settings.dblClickShowDetail) {
+    if (!state.settings.detailOpen) {
+      selectFamily(displayName, undefined, members, rowKey);
+      detailAutoOpened = false;
+      applyDetailOpen(true);
+      scheduleSave();
+      return;
+    }
+    if (Date.now() - autoDetailOpenedAt < 500) return;
   }
   toggleFamily(scopeKey, family);
 }
@@ -1463,10 +1470,12 @@ function rebuild(): void {
       isPending: () => members.some((item) => pendingToggleIds.has(item.id)),
       hidden: members.every((item) => item.hidden),
       missing: members.every((item) => !item.exists),
-      // 整族都不可操作（受保护或文件缺失）时显示锁
-      lockedLabel: members.some((item) => item.exists && !item.protected)
-        ? undefined
-        : protectionLabel(members[0].protection) || t("detail.protected"),
+      // 整族都不可操作（受保护）时显示锁；全缺失的非受保护字族在行渲染中显示「—」
+      lockedLabel: (() => {
+        if (members.some((item) => item.exists && !item.protected)) return undefined;
+        const sample = members.find((item) => item.protected);
+        return sample ? protectionLabel(sample.protection) || t("detail.protected") : undefined;
+      })(),
       rowKey,
       onSelect: (event: MouseEvent) => selectFamily(displayName, event, members, rowKey),
       onActivate: () => activateFamily(scopeKey, displayName, family, members, rowKey),
@@ -2006,6 +2015,7 @@ function togglePreviewPopover(): void {
     closePreviewPopover();
     return;
   }
+  closeAllPopovers();
   const panel = el("div", "viewer-preview-popover");
   const field = el("div", "viewer-preview-popover__field");
   const input = el("input", "input viewer-preview-popover__input") as HTMLInputElement;
@@ -2112,6 +2122,7 @@ function closeGroupMenu(): void {
   document.removeEventListener("pointerdown", onGroupMenuOutside, true);
   document.removeEventListener("keydown", onGroupMenuKey, true);
   dom.groupButton.classList.remove("is-open");
+  menu.classList.add("is-closing");
   window.setTimeout(() => menu.remove(), 60);
 }
 
@@ -2120,6 +2131,7 @@ function toggleGroupMenu(): void {
     closeGroupMenu();
     return;
   }
+  closeAllPopovers();
 
   const menu = el("div", "group-menu");
   menu.setAttribute("role", "menu");
@@ -2192,6 +2204,7 @@ function toggleMoreMenu(): void {
     closeMoreMenu();
     return;
   }
+  closeAllPopovers();
   const menu = el("div", "more-menu");
   menu.setAttribute("role", "menu");
 
@@ -2260,7 +2273,9 @@ function requestExtras(entries: FontEntry[]): void {
         entry.version = extra.version;
         entry.copyright = extra.copyright;
       }
-      renderDetailPane();
+      if (!hasBatchSelection() && ids.some((id) => state.selectedIds.has(id))) {
+        renderDetailPane();
+      }
     })
     .catch(() => {
       // 拉取失败时移除标记，下次打开详情可以重试
@@ -2297,6 +2312,7 @@ function renderDetailPane(): void {
   };
 
   if (hasBatchSelection()) {
+    closeAxesPanel();
     const entries = selectedEntries();
     renderBatchBar(dom.batchBar, entries, handlers, isTogglePending);
     return;
@@ -2377,7 +2393,7 @@ async function exportFonts(entries: FontEntry[]): Promise<void> {
       allFiles: t("export.allFiles"),
       overwriteMessage: t("export.overwriteMessage"),
     });
-    if (count > 0) toast(t("toast.exported", { count }));
+    if (count > 0) showInfoDialog(t("dialog.exportDoneTitle"), t("toast.exported", { count }));
   } catch (err) {
     showErrorDialog(errorText(err));
   }
@@ -2424,17 +2440,17 @@ async function refresh(): Promise<boolean> {
   }
 }
 
-/** 手动重新扫描字体，完成后提示数量变化。 */
+/** 手动重新扫描字体，完成后弹窗提示数量变化。 */
 async function rescanWithToast(): Promise<void> {
   const before = state.fonts.length;
   if (!(await refresh())) return;
   const delta = state.fonts.length - before;
   if (delta === 0) {
-    toast(t("toast.noFontChanges"));
+    showInfoDialog(t("dialog.reloadDoneTitle"), t("toast.noFontChanges"));
   } else if (delta > 0) {
-    toast(t("toast.fontsAdded", { count: delta }));
+    showInfoDialog(t("dialog.reloadDoneTitle"), t("toast.fontsAdded", { count: delta }));
   } else {
-    toast(t("toast.fontsRemoved", { count: -delta }));
+    showInfoDialog(t("dialog.reloadDoneTitle"), t("toast.fontsRemoved", { count: -delta }));
   }
 }
 
@@ -2692,7 +2708,7 @@ function showFontsLockedNotice(): void {
 
 function describeDelete(report: DeleteReport, count: number): void {
   if (report.cancelled) {
-    toast(report.errors[report.errors.length - 1] ?? t("toast.deleteCancelled"), false);
+    showErrorDialog(t("toast.deleteCancelled"));
     return;
   }
   if (report.errors.length > 0) {
@@ -2710,7 +2726,7 @@ function describeDelete(report: DeleteReport, count: number): void {
         : t("toast.deletedMany", { count: report.removedCount }),
     );
   } else {
-    toast(t("toast.deleteNothing"), true);
+    showErrorDialog(t("toast.deleteNothing"));
   }
 }
 
@@ -3844,6 +3860,27 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     .then(applyAssocStatus)
     .catch(() => undefined);
 
+  const buildAssocOverriddenNote = (formats: string[]): HTMLElement => {
+    const note = el("p", "modal__sub");
+    const link = el(
+      "button",
+      "link settings-assoc__link",
+      t("settings.assocOpenSystem"),
+    ) as HTMLButtonElement;
+    link.type = "button";
+    link.addEventListener("click", () => {
+      void api.openDefaultAppsSettings().catch((err) => {
+        showErrorDialog(errorText(err));
+      });
+    });
+    note.append(
+      document.createTextNode(t("settings.assocOverriddenHint", { formats: formats.join(" ") })),
+      document.createTextNode(" "),
+      link,
+    );
+    return note;
+  };
+
   assocSetBtn.addEventListener("click", () => {
     if (assocBusy) return;
     setAssocBusy(true);
@@ -3852,10 +3889,13 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       .then((status) => {
         setAssocBusy(false);
         applyAssocStatus(status);
-        toast(t("settings.assocDone"));
-        if (status.overriddenExts.length > 0) {
-          void api.openDefaultAppsSettings().catch(() => undefined);
-        }
+        showInfoDialog(
+          t("settings.tabFileAssociation"),
+          t("settings.assocDone"),
+          status.overriddenExts.length > 0
+            ? buildAssocOverriddenNote(status.overriddenExts)
+            : undefined,
+        );
       })
       .catch((err) => {
         setAssocBusy(false);
@@ -3874,7 +3914,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       .then((status) => {
         setAssocBusy(false);
         applyAssocStatus(status);
-        toast(t("settings.assocCleared"));
+        showInfoDialog(t("settings.tabFileAssociation"), t("settings.assocCleared"));
       })
       .catch((err) => {
         setAssocBusy(false);
@@ -4971,6 +5011,7 @@ function syncDetailToggleButton(multi = hasBatchSelection()): void {
 }
 
 function applyDetailOpen(open: boolean): void {
+  if (!open) closeAxesPanel();
   state.settings.detailOpen = open;
   document.documentElement.dataset.detail = open ? "open" : "closed";
   syncDetailToggleButton();
@@ -5117,7 +5158,7 @@ function openCollectionEditor(collection: Collection): void {
 }
 function createCollection(): void {
   if (state.library.collections.length >= MAX_COLLECTIONS) {
-    toast(t("sidebar.maxCollections", { max: MAX_COLLECTIONS }), true);
+    showErrorDialog(t("sidebar.maxCollections", { max: MAX_COLLECTIONS }));
     return;
   }
   const index = state.library.collections.length + 1;
@@ -5249,7 +5290,9 @@ function bindRowMenu(): void {
         isContextMenuOpen() ||
         isFilterMenuOpen() ||
         previewPopover !== null ||
-        document.querySelector(".axes-panel") !== null;
+        groupMenu !== null ||
+        moreMenu !== null ||
+        document.querySelector(".axes-popover") !== null;
     },
     true,
   );
@@ -5269,6 +5312,7 @@ function bindRowMenu(): void {
 
   // 双击：默认直接唤起查看器；开启「双击字体显示详情面板」且侧栏隐藏时先显示侧栏
   dom.rows.addEventListener("dblclick", (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
     const row = (event.target as HTMLElement).closest<HTMLElement>(".row");
     if (!row) return;
     // 字族标题行有自己的双击逻辑（见 activateFamily）；字体行同样带 data-family，按 id 区分
@@ -5502,14 +5546,14 @@ function toggleActionsMenu(): void {
     closeContextMenu();
     return;
   }
+  closeAllPopovers();
   const entries = selectedEntries();
   const items = toolbarActionsMenuItems();
   const note = entries.length > 1 ? t("ctx.selectedCount", { count: entries.length }) : undefined;
   const rect = dom.actionsBtn.getBoundingClientRect();
   dom.actionsBtn.classList.add("is-open");
   dom.actionsBtn.setAttribute("aria-expanded", "true");
-  openContextMenu(items, rect.right, rect.bottom + 4, {
-    alignRight: true,
+  openContextMenu(items, rect.left, rect.bottom + 4, {
     anchor: dom.actionsBtn,
     note,
     onClose: () => {
@@ -5862,11 +5906,6 @@ function bindWindowControls(): void {
 
 /** 工具栏、菜单、滚动与快捷键。 */
 function bindEvents(): void {
-  // 桌面应用：屏蔽浏览器右键菜单
-  document.addEventListener("contextmenu", (event) => {
-    event.preventDefault();
-  });
-
   dom.search.addEventListener("input", () => {
     const changed = state.query !== dom.search.value;
     state.query = dom.search.value;
@@ -6036,7 +6075,7 @@ function bindEvents(): void {
   // 只有抢在它们之前才能看到仍然打开的浮层，避免同一次 Esc 顺带清空选择。
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (document.querySelector(".modal, .ctx, .more-menu, .group-menu, .fmenu, .axes-popover, .sidebar__rename")) {
+    if (document.querySelector(".modal, .ctx, .more-menu, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover, .sidebar__rename")) {
       return;
     }
     if (state.selectedIds.size > 0) {
@@ -6069,7 +6108,7 @@ function bindEvents(): void {
       selectAllVisible();
       return;
     }
-    if (document.querySelector(".modal, .ctx, .more-menu, .group-menu, .fmenu, .axes-popover")) {
+    if (document.querySelector(".modal, .ctx, .more-menu, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")) {
       return;
     }
     if (editable) return;
@@ -6220,10 +6259,15 @@ async function boot(): Promise<void> {
   if (state.settings.autoCheckUpdates) {
     void checkStartupUpdate();
   }
-  // 兜底：万一首屏渲染出错也别一直白屏
-  window.setTimeout(hideSplash, 8000);
 }
 
-window.setTimeout(() => { void appWindow.show(); }, 2500);
+window.setTimeout(() => {
+  void appWindow.show().catch(() => undefined);
+}, 2500);
+// 兜底：启动异常时确保遮罩关闭、不长期阻塞窗口
+window.setTimeout(hideSplash, 8000);
 
-void boot();
+void boot().catch(() => {
+  void appWindow.show().catch(() => undefined);
+  hideSplash();
+});

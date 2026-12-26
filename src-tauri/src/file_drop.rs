@@ -8,7 +8,7 @@
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -107,6 +107,7 @@ struct MainDropTarget {
     refs: AtomicU32,
     enabled: Arc<AtomicBool>,
     valid: AtomicBool,
+    active_enters: Arc<AtomicUsize>,
     app: tauri::AppHandle,
 }
 
@@ -148,19 +149,27 @@ unsafe fn extract_hdrop_paths(data_obj: *mut c_void) -> Vec<String> {
     }
 
     let mut out = Vec::new();
-    let hdrop = medium.u.hGlobal as HDROP;
-    if !hdrop.is_null() {
-        let count = DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0);
-        for index in 0..count {
-            let len = DragQueryFileW(hdrop, index, ptr::null_mut(), 0) as usize;
-            if len == 0 {
-                continue;
-            }
-            let mut buf = vec![0u16; len + 1];
-            DragQueryFileW(hdrop, index, buf.as_mut_ptr(), buf.len() as u32);
-            let path = OsString::from_wide(&buf[..len]).to_string_lossy().to_string();
-            if !path.is_empty() {
-                out.push(path);
+    if medium.tymed == TYMED_HGLOBAL as u32 {
+        let hdrop = medium.u.hGlobal as HDROP;
+        if !hdrop.is_null() {
+            let count = DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0);
+            for index in 0..count {
+                let len = DragQueryFileW(hdrop, index, ptr::null_mut(), 0) as usize;
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let written =
+                    DragQueryFileW(hdrop, index, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                if written == 0 {
+                    continue;
+                }
+                let path = OsString::from_wide(&buf[..written.min(len)])
+                    .to_string_lossy()
+                    .to_string();
+                if !path.is_empty() {
+                    out.push(path);
+                }
             }
         }
     }
@@ -212,7 +221,17 @@ unsafe extern "system" fn drag_enter(
 ) -> HRESULT {
     let target = &*(this as *const MainDropTarget);
     if !target.enabled.load(Ordering::Relaxed) {
-        target.valid.store(false, Ordering::Relaxed);
+        if target.valid.swap(false, Ordering::Relaxed)
+            && target.active_enters.fetch_sub(1, Ordering::AcqRel) == 1
+        {
+            let _ = target.app.emit(
+                MAIN_FILE_DROP_EVENT,
+                MainDropPayload {
+                    kind: "leave",
+                    paths: Vec::new(),
+                },
+            );
+        }
         if !effect.is_null() {
             *effect = DROPEFFECT_NONE;
         }
@@ -221,7 +240,7 @@ unsafe extern "system" fn drag_enter(
 
     let paths = extract_hdrop_paths(data_obj);
     let valid = !paths.is_empty();
-    target.valid.store(valid, Ordering::Relaxed);
+    let prev_valid = target.valid.swap(valid, Ordering::Relaxed);
     if !effect.is_null() {
         *effect = if valid {
             DROPEFFECT_COPY
@@ -229,10 +248,20 @@ unsafe extern "system" fn drag_enter(
             DROPEFFECT_NONE
         };
     }
-    if valid {
-        let _ = target
-            .app
-            .emit(MAIN_FILE_DROP_EVENT, MainDropPayload { kind: "enter", paths });
+    if valid && !prev_valid {
+        if target.active_enters.fetch_add(1, Ordering::AcqRel) == 0 {
+            let _ = target
+                .app
+                .emit(MAIN_FILE_DROP_EVENT, MainDropPayload { kind: "enter", paths });
+        }
+    } else if !valid && prev_valid && target.active_enters.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let _ = target.app.emit(
+            MAIN_FILE_DROP_EVENT,
+            MainDropPayload {
+                kind: "leave",
+                paths: Vec::new(),
+            },
+        );
     }
     S_OK
 }
@@ -257,7 +286,9 @@ unsafe extern "system" fn drag_over(
 
 unsafe extern "system" fn drag_leave(this: *mut c_void) -> HRESULT {
     let target = &*(this as *const MainDropTarget);
-    if target.valid.swap(false, Ordering::Relaxed) {
+    if target.valid.swap(false, Ordering::Relaxed)
+        && target.active_enters.fetch_sub(1, Ordering::AcqRel) == 1
+    {
         let _ = target.app.emit(
             MAIN_FILE_DROP_EVENT,
             MainDropPayload {
@@ -278,7 +309,21 @@ unsafe extern "system" fn drop_files(
 ) -> HRESULT {
     let target = &*(this as *const MainDropTarget);
     let was_valid = target.valid.swap(false, Ordering::Relaxed);
+    let active_before = if was_valid {
+        target.active_enters.fetch_sub(1, Ordering::AcqRel)
+    } else {
+        0
+    };
     if !target.enabled.load(Ordering::Relaxed) || !was_valid {
+        if active_before == 1 {
+            let _ = target.app.emit(
+                MAIN_FILE_DROP_EVENT,
+                MainDropPayload {
+                    kind: "leave",
+                    paths: Vec::new(),
+                },
+            );
+        }
         if !effect.is_null() {
             *effect = DROPEFFECT_NONE;
         }
@@ -297,11 +342,24 @@ unsafe extern "system" fn drop_files(
         let _ = target
             .app
             .emit(MAIN_FILE_DROP_EVENT, MainDropPayload { kind: "drop", paths });
+    } else if active_before == 1 {
+        let _ = target.app.emit(
+            MAIN_FILE_DROP_EVENT,
+            MainDropPayload {
+                kind: "leave",
+                paths: Vec::new(),
+            },
+        );
     }
     S_OK
 }
 
-fn inject_hwnd(hwnd: HWND, app: &tauri::AppHandle, enabled: &Arc<AtomicBool>) {
+fn inject_hwnd(
+    hwnd: HWND,
+    app: &tauri::AppHandle,
+    enabled: &Arc<AtomicBool>,
+    active_enters: &Arc<AtomicUsize>,
+) {
     unsafe {
         if RevokeDragDrop(hwnd) == DRAGDROP_E_INVALIDHWND {
             return;
@@ -311,6 +369,7 @@ fn inject_hwnd(hwnd: HWND, app: &tauri::AppHandle, enabled: &Arc<AtomicBool>) {
             refs: AtomicU32::new(1),
             enabled: Arc::clone(enabled),
             valid: AtomicBool::new(false),
+            active_enters: Arc::clone(active_enters),
             app: app.clone(),
         })) as *mut c_void;
         let _ = RegisterDragDrop(hwnd, raw);
@@ -319,20 +378,25 @@ fn inject_hwnd(hwnd: HWND, app: &tauri::AppHandle, enabled: &Arc<AtomicBool>) {
 }
 
 /// 在主窗口及其 WebView2 子窗口上安装可控文件拖放目标（需在 UI 线程调用）。
-pub fn install(hwnd: HWND, app: tauri::AppHandle, enabled: Arc<AtomicBool>) {
+pub(crate) fn install(hwnd: HWND, app: tauri::AppHandle, enabled: Arc<AtomicBool>) {
     struct Ctx {
         app: tauri::AppHandle,
         enabled: Arc<AtomicBool>,
+        active_enters: Arc<AtomicUsize>,
     }
 
     unsafe extern "system" fn enum_cb(child: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &*(lparam as *const Ctx);
-        inject_hwnd(child, &ctx.app, &ctx.enabled);
+        inject_hwnd(child, &ctx.app, &ctx.enabled, &ctx.active_enters);
         1
     }
 
-    let ctx = Ctx { app, enabled };
-    inject_hwnd(hwnd, &ctx.app, &ctx.enabled);
+    let ctx = Ctx {
+        app,
+        enabled,
+        active_enters: Arc::new(AtomicUsize::new(0)),
+    };
+    inject_hwnd(hwnd, &ctx.app, &ctx.enabled, &ctx.active_enters);
     unsafe {
         EnumChildWindows(hwnd, Some(enum_cb), &ctx as *const Ctx as LPARAM);
     }

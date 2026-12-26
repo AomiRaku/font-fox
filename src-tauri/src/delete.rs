@@ -3,13 +3,19 @@
 
 //! 删除字体：先清除注册表值，再删除文件；被锁定的文件进入待清理清单。
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::inactive;
 use crate::model::{DeleteItem, DeleteReport, FontEntry, PendingDelete, Protection, Scope};
 use crate::registry;
+
+static PENDING_LOCK: Mutex<()> = Mutex::new(());
+static PENDING_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileDeleteOutcome {
@@ -32,7 +38,7 @@ fn load_pending() -> Vec<PendingDelete> {
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-fn save_pending(items: &[PendingDelete]) {
+fn save_pending_locked(items: &[PendingDelete]) {
     let path = pending_file();
     if items.is_empty() {
         let _ = std::fs::remove_file(&path);
@@ -41,12 +47,22 @@ fn save_pending(items: &[PendingDelete]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(text) = serde_json::to_string_pretty(items) {
-        let _ = std::fs::write(&path, text);
+    let Ok(text) = serde_json::to_string_pretty(items) else {
+        return;
+    };
+    let seq = PENDING_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        "pending-delete.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
 fn register_pending(path: &Path, label: &str) {
+    let _guard = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut items = load_pending();
     let key = path.to_string_lossy().to_lowercase();
     if items.iter().any(|i| i.path.to_lowercase() == key) {
@@ -56,11 +72,12 @@ fn register_pending(path: &Path, label: &str) {
         path: path.to_string_lossy().to_string(),
         label: label.to_string(),
     });
-    save_pending(&items);
+    save_pending_locked(&items);
 }
 
 /// 待清理清单（供 UI 展示）。
 pub fn pending_items() -> Vec<PendingDelete> {
+    let _guard = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_pending()
 }
 
@@ -227,21 +244,36 @@ pub fn clean_missing(entries: &[FontEntry]) -> DeleteReport {
 
 /// 启动时Retry待清理清单，返回成功删除的数量。
 pub fn retry_pending() -> usize {
-    let items = load_pending();
+    let items = {
+        let _guard = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load_pending()
+    };
     if items.is_empty() {
         return 0;
     }
-    let mut remaining = Vec::new();
+    let mut resolved = HashSet::new();
     let mut removed = 0usize;
     for item in items {
         let path = Path::new(&item.path);
         match try_remove_file(path) {
-            FileDeleteOutcome::Removed => removed += 1,
-            FileDeleteOutcome::Missing => {}
-            _ => remaining.push(item),
+            FileDeleteOutcome::Removed => {
+                removed += 1;
+                resolved.insert(item.path.to_lowercase());
+            }
+            FileDeleteOutcome::Missing => {
+                resolved.insert(item.path.to_lowercase());
+            }
+            _ => {}
         }
     }
-    save_pending(&remaining);
+    if !resolved.is_empty() {
+        let _guard = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let remaining: Vec<PendingDelete> = load_pending()
+            .into_iter()
+            .filter(|item| !resolved.contains(&item.path.to_lowercase()))
+            .collect();
+        save_pending_locked(&remaining);
+    }
     if removed > 0 {
         std::thread::spawn(crate::fontchange::broadcast);
     }

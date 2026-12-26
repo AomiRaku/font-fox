@@ -130,7 +130,7 @@ fn assemble_sfnt(flavor: u32, mut tables: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec
     for (_, content) in &tables {
         out.extend_from_slice(content);
         let pad = (4 - (content.len() & 3)) & 3;
-        out.extend(std::iter::repeat_n(0u8, pad));
+        out.extend(std::iter::repeat(0u8).take(pad));
     }
 
     if let Some(off) = head_offset {
@@ -228,10 +228,6 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
-    }
-
-    fn remaining(&self) -> usize {
-        self.data.len().saturating_sub(self.pos)
     }
 
     fn read_u8(&mut self) -> Result<u8, String> {
@@ -424,6 +420,7 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut decoded_tables: Vec<Option<Vec<u8>>> = vec![None; num_tables];
     let mut x_mins_by_glyf: Vec<Option<Vec<i16>>> = vec![None; num_tables];
+    let mut index_format_by_glyf: Vec<Option<u16>> = vec![None; num_tables];
 
     // 第一轮：复制未变换的表，并还原所有变换后的 glyf / loca 对。
     for i in 0..num_tables {
@@ -443,18 +440,24 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
         let loca_idx = group.iter().copied().find(|&i| &dir[i].tag == b"loca");
 
         if let (Some(gi), Some(li)) = (glyf_idx, loca_idx) {
-            if dir[gi].transformed && decoded_tables[gi].is_none() {
-                let (glyf_bytes, loca_bytes, x_mins, actual_index_format) =
-                    reconstruct_glyf_loca(slices[gi])?;
-                decoded_tables[gi] = Some(glyf_bytes);
-                decoded_tables[li] = Some(loca_bytes);
-                x_mins_by_glyf[gi] = Some(x_mins);
-                // 同步 head.indexToLocFormat，确保与实际生成的 loca 格式一致
-                if let Some(head_idx) = group.iter().copied().find(|&i| &dir[i].tag == b"head") {
-                    if let Some(Some(head_bytes)) = decoded_tables.get_mut(head_idx) {
-                        if head_bytes.len() >= 52 {
-                            head_bytes[50..52]
-                                .copy_from_slice(&actual_index_format.to_be_bytes());
+            if dir[gi].transformed {
+                if decoded_tables[gi].is_none() {
+                    let (glyf_bytes, loca_bytes, x_mins, actual_index_format) =
+                        reconstruct_glyf_loca(slices[gi])?;
+                    decoded_tables[gi] = Some(glyf_bytes);
+                    decoded_tables[li] = Some(loca_bytes);
+                    x_mins_by_glyf[gi] = Some(x_mins);
+                    index_format_by_glyf[gi] = Some(actual_index_format);
+                }
+                // 为所有共享该 glyf/loca 的 face 同步各自的 head.indexToLocFormat
+                if let Some(actual_index_format) = index_format_by_glyf[gi] {
+                    if let Some(head_idx) = group.iter().copied().find(|&i| &dir[i].tag == b"head")
+                    {
+                        if let Some(Some(head_bytes)) = decoded_tables.get_mut(head_idx) {
+                            if head_bytes.len() >= 52 {
+                                head_bytes[50..52]
+                                    .copy_from_slice(&actual_index_format.to_be_bytes());
+                            }
                         }
                     }
                 }
@@ -584,14 +587,16 @@ fn assemble_ttc(
         let bytes = bytes_opt.as_deref().unwrap_or(&[]);
         out.extend_from_slice(bytes);
         let pad = (4 - (bytes.len() & 3)) & 3;
-        out.extend(std::iter::repeat_n(0u8, pad));
+        out.extend(std::iter::repeat(0u8).take(pad));
     }
 
     Ok(out)
 }
 
+type ReconstructedGlyfLoca = (Vec<u8>, Vec<u8>, Vec<i16>, u16);
+
 /// 还原 WOFF 2.0 变换后的 `glyf` 与 `loca` 表，返回 `(glyf, loca, x_mins, actual_index_format)`。
-fn reconstruct_glyf_loca(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>, u16), String> {
+fn reconstruct_glyf_loca(data: &[u8]) -> Result<ReconstructedGlyfLoca, String> {
     let mut header = Reader::new(data);
     let _reserved = header.read_u16()?;
     let option_flags = header.read_u16()?;
@@ -718,8 +723,8 @@ fn reconstruct_glyf_loca(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>, u16
 
             for _ in 0..total_points {
                 let (dx, dy, on_curve) = decode_triplet(&mut flag_r, &mut glyph_r)?;
-                cur_x += dx;
-                cur_y += dy;
+                cur_x = cur_x.saturating_add(dx);
+                cur_y = cur_y.saturating_add(dy);
                 min_x = min_x.min(cur_x);
                 min_y = min_y.min(cur_y);
                 max_x = max_x.max(cur_x);
@@ -731,6 +736,7 @@ fn reconstruct_glyf_loca(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>, u16
                 ));
             }
 
+            let clamp_i16 = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             let (x_min, y_min, x_max, y_max) = if has_bbox {
                 (
                     bbox_r.read_i16()?,
@@ -739,7 +745,12 @@ fn reconstruct_glyf_loca(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>, u16
                     bbox_r.read_i16()?,
                 )
             } else if total_points > 0 {
-                (min_x as i16, min_y as i16, max_x as i16, max_y as i16)
+                (
+                    clamp_i16(min_x),
+                    clamp_i16(min_y),
+                    clamp_i16(max_x),
+                    clamp_i16(max_y),
+                )
             } else {
                 (0, 0, 0, 0)
             };
@@ -805,7 +816,7 @@ fn reconstruct_glyf_loca(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>, u16
 
         // 每个字形按 4 字节对齐，保证短格式 loca 偏移精确整除 2。
         let pad = (4 - (glyf_out.len() & 3)) & 3;
-        glyf_out.extend(std::iter::repeat_n(0u8, pad));
+        glyf_out.extend(std::iter::repeat(0u8).take(pad));
         if glyf_out.len() > MAX_DECOMPRESSED_BYTES {
             return Err("Reconstructed glyf table exceeds size limit".to_string());
         }
@@ -939,15 +950,14 @@ fn reconstruct_hmtx(
         out.extend_from_slice(&adv.to_be_bytes());
         out.extend_from_slice(&lsb.to_be_bytes());
     }
-    for i in num_h_metrics..num_glyphs {
+    for &x_min in &x_mins[num_h_metrics..num_glyphs] {
         let lsb = if has_monospace_lsbs {
             reader.read_i16()?
         } else {
-            x_mins[i]
+            x_min
         };
         out.extend_from_slice(&lsb.to_be_bytes());
     }
-    let _ = reader.remaining();
     Ok(out)
 }
 
