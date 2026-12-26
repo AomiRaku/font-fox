@@ -40,7 +40,7 @@
   --batch-bar-h: 64px;
   --sidebar-w: 220px;
   --indicator-w: 6px;
-  --indicator-h: 20px;
+  --indicator-h: 16px;
   --favorite: #ffd36b;
   --logo-mark: #b84845;
   --logo-paper: #ffffff;
@@ -481,7 +481,7 @@ html[data-mica="full"] .batch-bar {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: 0 var(--sp-4);
+  padding: 0 var(--sp-2);
   border-bottom: 1px solid var(--line);
   background: var(--bg);
   user-select: none;
@@ -490,6 +490,13 @@ html[data-mica="full"] .batch-bar {
 .toolbar__spacer {
   flex: 1 1 auto;
   min-width: var(--sp-2);
+}
+
+.toolbar__sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  background: var(--line);
 }
 
 /* 搜索 */
@@ -1000,9 +1007,9 @@ html[data-row-stripes="off"] .row--alt:not(.row--selected) {
   background: var(--brand-deep);
 }
 
-/* 展开的字族标题：选中竖块淡化，避免和族内子行的竖块抢视觉 */
+/* 展开的字族标题：选中标记保持不透明，缩短为 6×6 正方形 */
 .row--family-head.row--expanded.row--selected::after {
-  opacity: 0.25;
+  height: var(--indicator-w);
 }
 
 /* 行左侧的选中槽：点击按多选切换；悬停时预览 10% 透明度的选中标记 */
@@ -1031,24 +1038,24 @@ html[data-row-stripes="off"] .row--alt:not(.row--selected) {
   opacity: 0.1;
 }
 
-/* 已收藏字体：在选中标记中心位置叠一个小方块 */
+.row--family-head.row--expanded .row__gutter::after {
+  height: var(--indicator-w);
+}
+
+/* 已收藏字体：行左上角直角三角角标 */
 .row__favorite {
   position: absolute;
   z-index: 1;
-  left: calc(var(--indicator-center) - var(--indicator-w) / 2);
-  top: 50%;
-  width: var(--indicator-w);
-  height: var(--indicator-w);
+  left: 0;
+  top: 0;
+  width: var(--sp-3);
+  height: var(--sp-3);
   background: var(--favorite);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
   pointer-events: none;
-  transform: translateY(-50%);
 }
 
-.row--selected .row__favorite {
-  transform: translateY(calc(var(--indicator-h) / 2 - var(--indicator-w) + 1px));
-}
-
-/* 展开的字族标题：收藏方块和选中竖块一样降到 25% */
+/* 展开的字族标题：收藏角标降到 25% */
 .row--family-head.row--expanded .row__favorite {
   opacity: 0.25;
 }
@@ -1255,7 +1262,7 @@ html[data-row-stripes="off"] .row--alt:not(.row--selected) {
 }
 
 .grid-row--family-child.grid-row--family-end::before {
-  bottom: 6px;
+  bottom: var(--sp-3);
 }
 
 .row.card {
@@ -1284,46 +1291,41 @@ html[data-mica="full"] .row.card {
   box-shadow: none;
 }
 
-/* 选中标记：圆心位于 (-6px, -6px)、半径 28px 的偏心圆扇形，由卡片 overflow: hidden 裁切 */
+/* 选中标记：卡片左上角 12×12 直角三角角标，叠在收藏角标上层 */
 .row.card.row--selected::after {
-  left: -34px;
-  top: -34px;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
+  left: 0;
+  top: 0;
+  width: var(--sp-3);
+  height: var(--sp-3);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
   transform: none;
-  z-index: 2;
+  z-index: 3;
 }
 
 .row.card .row__gutter {
   left: 0;
   top: 0;
   bottom: auto;
-  width: 24px;
-  height: 24px;
+  width: var(--sp-5);
+  height: var(--sp-5);
   overflow: hidden;
   z-index: 4;
 }
 
 .row.card .row__gutter::after {
-  left: -34px;
-  top: -34px;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
+  left: 0;
+  top: 0;
+  width: var(--sp-3);
+  height: var(--sp-3);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
   transform: none;
 }
 
-/* 收藏标记：同圆心 (-6px, -6px)、半径 19px 的更小圆扇形，叠在选中扇形上层 */
-.row.card .row__favorite,
-.row.card.row--selected .row__favorite {
-  left: -25px;
-  top: -25px;
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  transform: none;
-  z-index: 3;
+/* 收藏标记：卡片左上角 20×20 直角三角角标，位于选中角标下层 */
+.row.card .row__favorite {
+  width: calc(var(--sp-3) + var(--sp-2));
+  height: calc(var(--sp-3) + var(--sp-2));
+  z-index: 2;
 }
 
 /* 右上角悬浮标记容器（字族样式数 / 可变字体 V），不挤压卡片布局 */
@@ -2328,17 +2330,13 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
-  /* 即使这一行没有按钮（受保护字体），也保持与有按钮时相同的高度 */
+  /* 固定最小高度，避免下方信息区上下跳动 */
   min-height: var(--control-h);
   margin-bottom: var(--sp-4);
 }
 
 
 /* 整族 / 单个受保护字体：锁图标与上下内边距取齐 */
-.detail__lock {
-  padding-left: var(--sp-2);
-}
-
 .detail__lock .lock {
   width: 14px;
   height: 14px;
@@ -2347,6 +2345,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
 .detail__actions-end {
   margin-left: auto;
   display: flex;
+  align-items: center;
   gap: var(--sp-2);
 }
 
@@ -3394,6 +3393,14 @@ html[data-detail="closed"] .pane--detail {
   color: var(--muted);
 }
 
+.ctx__icon--accent {
+  color: var(--brand);
+}
+
+.ctx__item:disabled .ctx__icon--accent {
+  color: var(--muted);
+}
+
 .ctx__item--danger .ctx__icon {
   color: var(--danger);
 }
@@ -3822,6 +3829,11 @@ html[data-detail="closed"] .pane--detail {
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+  white-space: nowrap;
+}
+
+.detail__label {
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 

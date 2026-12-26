@@ -115,8 +115,8 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "AutoDetail") {
         settings.auto_detail = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "DblClickOpenViewer") {
-        settings.dbl_click_open_viewer = v.eq_ignore_ascii_case("true");
+    if let Some(v) = entry(&entries, "DblClickShowDetail") {
+        settings.dbl_click_show_detail = v.eq_ignore_ascii_case("true");
     }
     if let Some(v) = entry(&entries, "DropAction") {
         settings.drop_action = v.to_string();
@@ -171,7 +171,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          Language={}\r\n\
          DetailOpen={}\r\n\
          AutoDetail={}\r\n\
-         DblClickOpenViewer={}\r\n\
+         DblClickShowDetail={}\r\n\
          DropAction={}\r\n\
          DevTools={}\r\n\
          RowHover={}\r\n\
@@ -191,7 +191,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         one_line(&settings.language),
         settings.detail_open,
         settings.auto_detail,
-        settings.dbl_click_open_viewer,
+        settings.dbl_click_show_detail,
         one_line(&settings.drop_action),
         settings.dev_tools,
         settings.row_hover,

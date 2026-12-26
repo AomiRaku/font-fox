@@ -9,6 +9,8 @@ import add from "@siemens/ix-icons/svg/add.svg?raw";
 import chevronDown from "@siemens/ix-icons/svg/chevron-down.svg?raw";
 import chevronLeft from "@siemens/ix-icons/svg/chevron-left.svg?raw";
 import chevronRight from "@siemens/ix-icons/svg/chevron-right.svg?raw";
+import chevronExpand from "./assets/icons/chevron-expand.svg?raw";
+import chevronCollapse from "./assets/icons/chevron-collapse.svg?raw";
 import configuration from "@siemens/ix-icons/svg/configuration.svg?raw";
 import controlTextbox from "@siemens/ix-icons/svg/control-textbox.svg?raw";
 import documentIcon from "@siemens/ix-icons/svg/document.svg?raw";
@@ -30,7 +32,11 @@ import exportIcon from "@siemens/ix-icons/svg/export.svg?raw";
 import expandAll from "@siemens/ix-icons/svg/expand-all.svg?raw";
 import navigationRight from "@siemens/ix-icons/svg/navigation-right.svg?raw";
 import navigationRightHide from "@siemens/ix-icons/svg/navigation-right-hide.svg?raw";
+import heart from "@siemens/ix-icons/svg/heart.svg?raw";
 import heartFilled from "@siemens/ix-icons/svg/heart-filled.svg?raw";
+import listAdd from "@siemens/ix-icons/svg/list-add.svg?raw";
+import listRemove from "@siemens/ix-icons/svg/list-remove.svg?raw";
+import openExternal from "@siemens/ix-icons/svg/open-external.svg?raw";
 import close from "@siemens/ix-icons/svg/close.svg?raw";
 import copy from "@siemens/ix-icons/svg/copy.svg?raw";
 import contextMenu from "@siemens/ix-icons/svg/context-menu.svg?raw";
@@ -60,6 +66,8 @@ const SOURCES = {
   "chevron-down": chevronDown,
   "chevron-left": chevronLeft,
   "chevron-right": chevronRight,
+  "chevron-expand": chevronExpand,
+  "chevron-collapse": chevronCollapse,
   configuration,
   "control-textbox": controlTextbox,
   document: documentIcon,
@@ -82,7 +90,11 @@ const SOURCES = {
   "expand-all": expandAll,
   "navigation-right": navigationRight,
   "navigation-right-hide": navigationRightHide,
+  heart,
   "heart-filled": heartFilled,
+  "list-add": listAdd,
+  "list-remove": listRemove,
+  "open-external": openExternal,
   "eye-cancelled-filled": eyeCancelled,
   "eye-filled": eyeFilled,
   folder,

@@ -171,7 +171,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`detailOpen`、`autoDetail`、`dblClickOpenViewer`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
+- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
   （预览文字只在会话内，不写入配置）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。

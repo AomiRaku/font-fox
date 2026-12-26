@@ -154,6 +154,8 @@
             <span id="group-label" class="filter-label" hidden></span>
           </button>
 
+          <span class="toolbar__sep" aria-hidden="true"></span>
+
           <div id="view-cluster" class="cluster cluster--view" role="group" data-active="compact" aria-label="视图模式" data-i18n-aria="toolbar.viewGroup">
             <span id="seg-thumb" class="seg-thumb" aria-hidden="true"></span>
             <button class="seg" data-view="compact" type="button" data-i18n-title="toolbar.compact" data-i18n-aria="toolbar.compact" title="紧凑" aria-label="紧凑">
@@ -166,6 +168,8 @@
               <span class="icon-slot" data-icon="tiles"></span>
             </button>
           </div>
+
+          <span class="toolbar__sep" aria-hidden="true"></span>
 
           <button
             id="preview-btn"
@@ -181,10 +185,11 @@
             <span class="icon-slot" data-icon="control-textbox"></span>
           </button>
 
-          <button id="detail-toggle" class="icon-btn" type="button" aria-pressed="true"
+          <button id="detail-toggle" class="icon-btn icon-btn--labeled" type="button" aria-pressed="true"
             title="隐藏侧栏" aria-label="隐藏侧栏"
             data-i18n-title="toolbar.hideDetail" data-i18n-aria="toolbar.hideDetail">
             <span class="icon-slot" data-icon="navigation-right-hide"></span>
+            <span class="detail__label" data-i18n="toolbar.detailPreview">详情预览</span>
           </button>
 
 

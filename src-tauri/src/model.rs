@@ -225,9 +225,9 @@ pub struct Settings {
     /// 紧凑列表模式下选中 / 取消选择时是否自动显示 / 隐藏侧栏。
     #[serde(default)]
     pub auto_detail: bool,
-    /// 双击列表字体时是否直接用字体查看器打开（开启时禁用紧凑列表模式自动显示侧栏）。
+    /// 双击列表内字体时是否先显示详情面板（已显示时再双击打开字体）。
     #[serde(default)]
-    pub dbl_click_open_viewer: bool,
+    pub dbl_click_show_detail: bool,
     /// 主窗口拖放文件执行的操作：`none`、`install` 或 `view`。
     #[serde(default = "default_drop_action")]
     pub drop_action: String,
@@ -293,7 +293,7 @@ impl Default for Settings {
             ignored_update_version: String::new(),
             detail_open: true,
             auto_detail: false,
-            dbl_click_open_viewer: false,
+            dbl_click_show_detail: false,
             drop_action: default_drop_action(),
             dev_tools: false,
             row_hover: false,

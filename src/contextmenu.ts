@@ -10,6 +10,8 @@ export interface MenuItem {
   label: string;
   /** 可选的菜单项图标。 */
   icon?: IconName;
+  /** 图标使用品牌强调色（--brand），文字保持常规色。 */
+  iconAccent?: boolean;
   /** 选中态：同层任一项传入布尔值时统一预留左侧圆点位，为 `true` 时显示品牌色圆点并加粗。 */
   checked?: boolean;
   /** 在此项上方插入一条分割线。 */
@@ -61,7 +63,9 @@ function appendMenuPrefix(button: HTMLButtonElement, item: MenuItem, hasChecks: 
     }
     button.appendChild(mark);
   } else if (item.icon) {
-    button.appendChild(icon(item.icon, "ctx__icon"));
+    button.appendChild(
+      icon(item.icon, item.iconAccent ? "ctx__icon ctx__icon--accent" : "ctx__icon"),
+    );
   }
 }
 

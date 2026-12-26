@@ -148,8 +148,8 @@ export interface Settings {
   detailOpen: boolean;
   /** 紧凑列表模式下选中 / 取消选择时是否自动显示 / 隐藏侧栏。 */
   autoDetail: boolean;
-  /** 双击列表字体时是否直接用字体查看器打开（开启时禁用紧凑列表模式自动显示侧栏）。 */
-  dblClickOpenViewer: boolean;
+  /** 双击列表内字体时是否先显示详情面板（已显示时再双击打开字体）。 */
+  dblClickShowDetail: boolean;
   /** 是否持久启用开发者工具快捷键。 */
   devTools: boolean;
   /** 字体列表行是否显示悬停底色。 */
@@ -331,7 +331,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ignoredUpdateVersion: "",
   detailOpen: true,
   autoDetail: false,
-  dblClickOpenViewer: false,
+  dblClickShowDetail: false,
   devTools: false,
   rowHover: false,
   rowStripes: true,

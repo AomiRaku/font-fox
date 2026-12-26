@@ -25,11 +25,16 @@ const DETAIL_SAMPLE_SIZE = 28;
 export interface DetailHandlers {
   toggleDetails(): void;
   toggleHidden(entries: FontEntry[]): void;
+  /** 用字体查看器以单文件模式打开字体。 */
+  openInViewer(entry: FontEntry): void;
+  /** 展开或收起指定字族行。 */
+  toggleFamily(familyRowKey: string): void;
   /** 请求删除（单选或多选），由上层弹确认框。 */
   requestDelete(entries: FontEntry[]): void;
   cleanMissing(entry: FontEntry): void;
   exportFonts(entries: FontEntry[]): void;
-  reveal(entry: FontEntry): void;
+  /** 统一字体菜单项（与列表右键菜单共用）。 */
+  fontMenuItems(entries: FontEntry[]): MenuItem[];
   /** 多选视图：把当前列表里未选中的字体选上、已选中的取消。 */
   invertSelection(): void;
   clearSelection(): void;
@@ -40,7 +45,6 @@ export interface DetailContext {
   pool: PreviewPool;
   registryKey: string;
   detailsOpen: boolean;
-  isTogglePending: (entries: FontEntry[]) => boolean;
 }
 
 /** 详情面板的操作按钮：图标 + 文案。 */
@@ -83,8 +87,8 @@ function iconButton(
   return button;
 }
 
-/** 详情操作区的三点菜单；菜单右边缘与按钮对齐。 */
-function actionsMenu(items: MenuItem[]): HTMLButtonElement {
+/** 详情操作区的三点菜单；点击时即时生成菜单项，菜单右边缘与按钮对齐。 */
+function actionsMenu(getItems: () => MenuItem[]): HTMLButtonElement {
   const button = iconButton("context-menu", t("detail.actionsMenu"), "btn btn--icon detail__menu");
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
@@ -93,6 +97,8 @@ function actionsMenu(items: MenuItem[]): HTMLButtonElement {
       closeContextMenu();
       return;
     }
+    const items = getItems();
+    if (items.length === 0) return;
     const rect = button.getBoundingClientRect();
     button.classList.add("is-open");
     button.setAttribute("aria-expanded", "true");
@@ -677,48 +683,19 @@ export function renderDetail(
     clean.type = "button";
     clean.addEventListener("click", () => handlers.cleanMissing(entry));
     actions.appendChild(clean);
-  } else if (!entry.protected) {
-    const toggle = actionButton(
-      entry.hidden ? "eye-filled" : "eye-cancelled-filled",
-      entry.hidden ? t("detail.showFont") : t("detail.hideFont"),
-      "btn btn--solid",
-    );
-    toggle.title = entry.hidden
-      ? t("detail.hideHintRevert")
-      : entry.scope === "system"
-    ? t("detail.hideHintUser")
-    : t("detail.hideHintSystem");
-    toggle.disabled = ctx.isTogglePending([entry]);
-    toggle.addEventListener("click", () => handlers.toggleHidden([entry]));
-    actions.appendChild(toggle);
   } else {
-    // 受保护字体：与字族详情一致，在停用按钮位置显示锁。
-    actions.appendChild(protectedLock(entry));
+    const open = actionButton("open-external", t("ctx.open"), "btn btn--solid");
+    open.addEventListener("click", () => handlers.openInViewer(entry));
+    actions.appendChild(open);
   }
 
-  const menuItems: MenuItem[] = [];
-  if (entry.exists) {
-    menuItems.push({
-      label: t("detail.exportFont"),
-      icon: "export",
-      run: () => handlers.exportFonts([entry]),
-    });
-    menuItems.push({
-      label: t("detail.reveal"),
-      icon: "folder-open-filled",
-      run: () => handlers.reveal(entry),
-    });
+  if (entry.exists && entry.protected) {
+    trailing.appendChild(protectedLock(entry));
   }
-  if (entry.exists) {
-    menuItems.push({
-      label: t("detail.delete"),
-      icon: "trashcan-filled",
-      danger: !entry.protected,
-      disabled: entry.protected,
-      run: entry.protected ? undefined : () => handlers.requestDelete([entry]),
-    });
+  const initialMenuItems = handlers.fontMenuItems([entry]);
+  if (initialMenuItems.some((item) => !item.disabled)) {
+    trailing.appendChild(actionsMenu(() => handlers.fontMenuItems([entry])));
   }
-  if (menuItems.length > 0) trailing.appendChild(actionsMenu(menuItems));
   if (trailing.childElementCount > 0) actions.appendChild(trailing);
   container.appendChild(actions);
   // 字体信息在前，文件信息在后；单字体详情不重复列出所属字族
@@ -789,6 +766,7 @@ export function renderFamilyDetail(
   entries: FontEntry[],
   ctx: DetailContext,
   handlers: DetailHandlers,
+  familyInfo: { key: string; expanded: boolean },
 ): void {
   closeAxesPanel();
   closeContextMenu(container);
@@ -817,48 +795,25 @@ export function renderFamilyDetail(
 
   const actions = el("div", "detail__actions");
   const trailing = el("div", "detail__actions-end");
+  const expandBtn = actionButton(
+    familyInfo.expanded ? "chevron-collapse" : "chevron-expand",
+    familyInfo.expanded ? t("list.collapseGroup") : t("list.expandGroup"),
+    "btn btn--solid detail__family-toggle",
+  );
+  expandBtn.dataset.familyKey = familyInfo.key;
+  expandBtn.addEventListener("click", () => handlers.toggleFamily(familyInfo.key));
+  actions.appendChild(expandBtn);
+
   const userEntries = entries.filter((entry) => entry.exists && !entry.protected);
-  if (userEntries.length > 0) {
-    const allHidden = userEntries.every((entry) => entry.hidden);
-    const toggle = actionButton(
-      allHidden ? "eye-filled" : "eye-cancelled-filled",
-      allHidden ? t("detail.showFont") : t("detail.hideFont"),
-      "btn btn--solid",
-    );
-    toggle.disabled = ctx.isTogglePending(userEntries);
-    toggle.addEventListener("click", () => handlers.toggleHidden(userEntries));
-    actions.appendChild(toggle);
-  } else if (entries.some((entry) => entry.protected)) {
-    // 整族都受保护：锁
-    actions.appendChild(protectedLock(entries[0]));
+  if (userEntries.length === 0 && entries.some((entry) => entry.protected)) {
+    trailing.appendChild(protectedLock(entries[0]));
   }
 
-  const removable = entries.filter((entry) => entry.exists && !entry.protected);
-  const exportable = entries.filter((entry) => entry.exists);
-  const menuItems: MenuItem[] = [];
-  if (exportable.length > 0) {
-    menuItems.push({
-      label: t("detail.exportFont"),
-      icon: "export",
-      run: () => handlers.exportFonts(exportable),
-    });
+  const initialMenuItems = handlers.fontMenuItems(entries);
+  if (initialMenuItems.some((item) => !item.disabled)) {
+    trailing.appendChild(actionsMenu(() => handlers.fontMenuItems(entries)));
   }
-  menuItems.push({
-    label: t("detail.reveal"),
-    icon: "folder-open-filled",
-    disabled: true,
-  });
-  if (entries.some((entry) => entry.exists)) {
-    menuItems.push({
-      label: t("detail.delete"),
-      icon: "trashcan-filled",
-      danger: removable.length > 0,
-      disabled: removable.length === 0,
-      run: removable.length > 0 ? () => handlers.requestDelete(removable) : undefined,
-    });
-  }
-  if (menuItems.some((item) => !item.disabled)) trailing.appendChild(actionsMenu(menuItems));
-  actions.appendChild(trailing);
+  if (trailing.childElementCount > 0) actions.appendChild(trailing);
   container.appendChild(actions);
 
   const info: HTMLElement[] = [kv(t("detail.family"), family)];
@@ -882,4 +837,19 @@ export function renderFamilyDetail(
   const scroll = el("div", "detail__scroll");
   scroll.appendChild(section(t("detail.sectionFont"), info));
   container.appendChild(scroll);
+}
+
+/** 原地同步字族详情操作区的展开 / 收起按钮状态，避免重建样字预览。 */
+export function syncFamilyExpandButton(
+  container: HTMLElement,
+  isExpanded: (familyRowKey: string) => boolean,
+): void {
+  const btn = container.querySelector<HTMLButtonElement>(".detail__family-toggle");
+  const key = btn?.dataset.familyKey;
+  if (!btn || !key) return;
+  const expanded = isExpanded(key);
+  btn.replaceChildren(
+    icon(expanded ? "chevron-collapse" : "chevron-expand", "btn__icon"),
+    el("span", "", expanded ? t("list.collapseGroup") : t("list.expandGroup")),
+  );
 }

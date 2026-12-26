@@ -7,14 +7,19 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { api, errorText } from "./api";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { type MenuItem, openContextMenu } from "./contextmenu";
+import { isContextMenuOpen, type MenuItem, openContextMenu } from "./contextmenu";
 import { createDropdown } from "./dropdown";
 import logoUrl from "../docs/img/Logo.svg?url";
 import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
-import { renderBatchBar, renderDetail, renderFamilyDetail } from "./detail";
+import {
+  renderBatchBar,
+  renderDetail,
+  renderFamilyDetail,
+  syncFamilyExpandButton,
+} from "./detail";
 import { protectionLabel } from "./types";
 import {
   closeFilterMenu,
@@ -152,6 +157,8 @@ interface State {
   expandedFamilies: Set<string>;
   /** 本次列表里每个字族包含的字体（折叠时不在 visible 里）。 */
   familyMembers: Map<string, FontEntry[]>;
+  /** 每个字族行键对应的 `(scopeKey, family)`，用于精确切换展开状态。 */
+  familyScopes: Map<string, { scopeKey: string; family: string }>;
 
   /** 筛选条件。 */
   filters: ReturnType<typeof createFilters>;
@@ -178,6 +185,7 @@ const state: State = {
   view: { kind: "all" },
   expandedFamilies: new Set<string>(),
   familyMembers: new Map<string, FontEntry[]>(),
+  familyScopes: new Map<string, { scopeKey: string; family: string }>(),
 
   filters: createFilters(),
   groupBy: "none",
@@ -216,13 +224,23 @@ const GRID_FLIP_SELECTOR = ".row.card, :scope > .row--family-head, :scope > .gro
 
 function gridFlipKey(node: HTMLElement): string {
   if (node.dataset.id) return `id:${node.dataset.id}`;
-  if (node.dataset.familyKey) return `fam:${node.dataset.familyKey}`;
+  if (node.dataset.familyKey) {
+    return node.classList.contains("card")
+      ? `fam:${node.dataset.familyKey}`
+      : `fam-head:${node.dataset.familyKey}`;
+  }
   if (node.dataset.key) return `row:${node.dataset.key}`;
   return "";
 }
 
-function unitFlipKey(unitKey: string): string {
-  return unitKey.startsWith("family:") ? `fam:${unitKey}` : `id:${unitKey}`;
+function findUnitGridRect(
+  rects: Map<string, { left: number; top: number }>,
+  unitKey: string,
+): { left: number; top: number } | undefined {
+  if (unitKey.startsWith("family:")) {
+    return rects.get(`fam:${unitKey}`) ?? rects.get(`fam-head:${unitKey}`);
+  }
+  return rects.get(`id:${unitKey}`);
 }
 
 /** 采集当前可视宫格元素的位置，用于列数变化或展开/收起后的 FLIP 位移补位动画。 */
@@ -266,6 +284,14 @@ function playGridFlip(prevRects: Map<string, { left: number; top: number }>): vo
         [
           { opacity: 0, transform: "scale(0.96)" },
           { opacity: 1, transform: "scale(1)" },
+        ],
+        { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    } else if (node.classList.contains("row--family-head")) {
+      node.animate(
+        [
+          { opacity: 0, transform: "translateY(-8px)" },
+          { opacity: 1, transform: "translateY(0)" },
         ],
         { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
@@ -862,6 +888,18 @@ function hasBatchSelection(): boolean {
   return state.selectedIds.size > 1 && soleSelectedFamily() === null;
 }
 
+function matchingFamily(entries: FontEntry[]): SelectedFamily | null {
+  if (entries.length < 2) return null;
+  const ids = new Set(entries.map((entry) => entry.id));
+  for (const [key, members] of state.familyMembers) {
+    if (members.length < 2 || members.length !== ids.size) continue;
+    if (members.every((entry) => ids.has(entry.id))) {
+      return { family: members[0].family, members, key };
+    }
+  }
+  return null;
+}
+
 function soleSelectedFamily(): SelectedFamily | null {
   if (state.selectedIds.size === 0) return null;
   for (const [key, members] of state.familyMembers) {
@@ -871,6 +909,16 @@ function soleSelectedFamily(): SelectedFamily | null {
     }
   }
   return null;
+}
+
+function isFamilyExpanded(rowKey: string): boolean {
+  const target = state.familyScopes.get(rowKey);
+  return target ? state.expandedFamilies.has(familyKey(target.scopeKey, target.family)) : false;
+}
+
+function toggleFamilyByRowKey(rowKey: string): void {
+  const target = state.familyScopes.get(rowKey);
+  if (target) toggleFamily(target.scopeKey, target.family);
 }
 
 /** 列表当前的可选中单元：字体行，或一个可整体选中的字族行。 */
@@ -1062,10 +1110,12 @@ function selectAllVisible(): void {
 }
 
 function clearSelection(): void {
+  if (state.selectedIds.size === 0 && state.anchorId === null) return;
   state.selectedIds.clear();
   state.anchorId = null;
   syncAutoDetail();
-  renderAll();
+  syncRowSelection();
+  renderDetailPane();
 }
 
 /** 反向选择：当前列表里未选中的选上、已选中的取消。 */
@@ -1245,9 +1295,10 @@ function toggleFamily(scopeKey: string, family: string): void {
     list.flush();
     playGridFlip(prevGridRects);
   }
+  syncFamilyExpandButton(dom.detail, isFamilyExpanded);
 }
 
-/** 双击字族标题行：开启直接打开时直接切换字族展开状态；否则详情收起时先打开详情，已展开时再切换。 */
+/** 双击字族标题行：默认直接切换展开状态；开启「双击字体显示详情面板」且侧栏隐藏时先显示侧栏。 */
 function activateFamily(
   scopeKey: string,
   displayName: string,
@@ -1255,8 +1306,9 @@ function activateFamily(
   members: FontEntry[],
   rowKey: string,
 ): void {
-  if (!state.settings.dblClickOpenViewer && !state.settings.detailOpen) {
+  if (state.settings.dblClickShowDetail && !state.settings.detailOpen) {
     selectFamily(displayName, undefined, members, rowKey);
+    detailAutoOpened = false;
     applyDetailOpen(true);
     scheduleSave();
     return;
@@ -1279,6 +1331,7 @@ function rebuild(): void {
   const meta: RowMeta[] = [];
   const nextRowUnitKeys: string[][] = [];
   const familyMap = new Map<string, FontEntry[]>();
+  const familyScopeMap = new Map<string, { scopeKey: string; family: string }>();
   // 判断字体所属字族是否本来就有多个样式；即使当前视图只剩一个样式，也要显示样式名。
   const familyStyleCounts = new Map<string, number>();
   for (const font of state.fonts) {
@@ -1420,6 +1473,7 @@ function rebuild(): void {
 
       const rowKey = `family:${key}`;
       familyMap.set(rowKey, [...members]);
+      familyScopeMap.set(rowKey, { scopeKey, family });
       const famOpts = makeFamilyOptions(scopeKey, family, displayName, members, expanded, 0, rowKey);
 
       if (!expanded) {
@@ -1452,7 +1506,6 @@ function rebuild(): void {
       isFirstRowInScope = false;
 
       const totalChildChunks = Math.ceil(members.length / childCols);
-      const isLastFamilyInScope = fIdx === groupedFamilies.length - 1;
       for (let c = 0; c < totalChildChunks; c += 1) {
         const chunk = members.slice(c * childCols, (c + 1) * childCols);
         for (const entry of chunk) ordered.push(entry);
@@ -1464,7 +1517,7 @@ function rebuild(): void {
             () => chunk.map((entry) => buildFontCard(entry, ctx, true)),
             {
               first: c === 0,
-              last: isLastFamilyInScope && c === totalChildChunks - 1,
+              last: c === totalChildChunks - 1,
               familyChild: true,
               familyStart: c === 0,
               familyEnd: c === totalChildChunks - 1,
@@ -1509,6 +1562,7 @@ function rebuild(): void {
 
       const rowKey = `family:${key}`;
       familyMap.set(rowKey, [...members]);
+      familyScopeMap.set(rowKey, { scopeKey, family });
 
       rows.push(
         buildFamilyRow(
@@ -1568,6 +1622,7 @@ function rebuild(): void {
 
   spinChevron = null;
   state.familyMembers = familyMap;
+  state.familyScopes = familyScopeMap;
   state.visible = ordered;
   rowMeta = meta;
   rowKeys = rows.map((row) => row.key);
@@ -2135,6 +2190,12 @@ function renderDetailPane(): void {
     toggleHidden: (targets: FontEntry[]) => {
       void toggleHidden(targets);
     },
+    openInViewer: (target: FontEntry) => {
+      openEntryInViewer(target);
+    },
+    toggleFamily: (familyRowKey: string) => {
+      toggleFamilyByRowKey(familyRowKey);
+    },
     requestDelete: (targets: FontEntry[]) => {
       openDeleteDialog(targets);
     },
@@ -2144,11 +2205,7 @@ function renderDetailPane(): void {
     exportFonts: (targets: FontEntry[]) => {
       void exportFonts(targets);
     },
-    reveal: (target: FontEntry) => {
-      void api
-        .revealPath(target.path)
-        .catch((err) => showErrorDialog(errorText(err)));
-    },
+    fontMenuItems: (targets: FontEntry[]) => rowMenuItems(targets),
     invertSelection: () => invertSelection(),
     clearSelection: () => clearSelection(),
   };
@@ -2178,9 +2235,12 @@ function renderDetailPane(): void {
           pool,
           registryKey: "—",
           detailsOpen: false,
-          isTogglePending,
         },
         handlers,
+        {
+          key: selectedFamily.key,
+          expanded: isFamilyExpanded(selectedFamily.key),
+        },
       );
       attachOverlayScrollbar(dom.detail.querySelector<HTMLElement>(".detail__scroll"));
       return;
@@ -2198,7 +2258,6 @@ function renderDetailPane(): void {
       pool,
       registryKey,
       detailsOpen: state.detailsOpen,
-      isTogglePending,
     },
     handlers,
   );
@@ -3575,44 +3634,29 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   // ── 操作 ──
   const behaviorPane = el("div", "settings-list");
-  const autoDetailRow = switchRow(
-    t("settings.autoDetail"),
-    state.settings.autoDetail,
-    (value) => {
-      state.settings.autoDetail = value;
-      scheduleSave();
-      if (value) syncAutoDetail();
-    },
-    t("settings.autoDetailHint"),
+  behaviorPane.appendChild(
+    switchRow(
+      t("settings.autoDetail"),
+      state.settings.autoDetail,
+      (value) => {
+        state.settings.autoDetail = value;
+        if (!value) detailAutoOpened = false;
+        scheduleSave();
+        if (value) syncAutoDetail();
+      },
+      t("settings.autoDetailHint"),
+    ),
   );
-  const autoDetailSwitch = autoDetailRow.querySelector<HTMLButtonElement>(".switch");
-  const syncAutoDetailControl = (): void => {
-    const locked = state.settings.dblClickOpenViewer;
-    autoDetailRow.classList.toggle("is-disabled", locked);
-    if (autoDetailSwitch) {
-      autoDetailSwitch.disabled = locked;
-      autoDetailSwitch.setAttribute(
-        "aria-checked",
-        String(locked ? false : state.settings.autoDetail),
-      );
-    }
-  };
-  syncAutoDetailControl();
-  behaviorPane.appendChild(autoDetailRow);
 
   behaviorPane.appendChild(
     switchRow(
-      t("settings.dblClickOpenViewer"),
-      state.settings.dblClickOpenViewer,
+      t("settings.dblClickShowDetail"),
+      state.settings.dblClickShowDetail,
       (value) => {
-        state.settings.dblClickOpenViewer = value;
-        syncAutoDetailControl();
-        if (!value && state.settings.autoDetail) {
-          syncAutoDetail();
-        }
+        state.settings.dblClickShowDetail = value;
         scheduleSave();
       },
-      t("settings.dblClickOpenViewerHint"),
+      t("settings.dblClickShowDetailHint"),
     ),
   );
 
@@ -4697,6 +4741,11 @@ function switchViewMode(mode: Settings["viewMode"]): void {
     viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
   const anchor = pickAnchorKey();
   state.settings.viewMode = mode;
+  if (mode !== "compact" && detailAutoOpened) {
+    detailAutoOpened = false;
+    if (batchDetailBefore === true) batchDetailBefore = false;
+    if (state.settings.detailOpen) applyDetailOpen(false);
+  }
   syncToolbar();
   syncAutoDetail();
   scheduleSave();
@@ -4732,14 +4781,12 @@ let batchBarSuppressed = false;
 let batchDetailBefore: boolean | null = null;
 /** 自动显示侧栏刚把隐藏态展开的时刻，避免同一组双击顺带打开查看器。 */
 let autoDetailOpenedAt = 0;
+/** 当前显示的右侧侧栏是否由紧凑列表模式自动展开（切换至其他视图时需自动收起）。 */
+let detailAutoOpened = false;
 
-/** 紧凑列表模式自动显示侧栏是否当前生效（仅紧凑视图有效，开启「双击列表字体直接打开」时禁用）。 */
+/** 紧凑列表模式自动显示侧栏是否当前生效（仅紧凑视图有效）。 */
 function isAutoDetailActive(): boolean {
-  return (
-    state.settings.viewMode === "compact" &&
-    state.settings.autoDetail &&
-    !state.settings.dblClickOpenViewer
-  );
+  return state.settings.viewMode === "compact" && state.settings.autoDetail;
 }
 
 /** 控制底部多选操作栏的升起与收起，并同步列表底部留白与滚动条轨道内缩。 */
@@ -4791,6 +4838,7 @@ function syncAutoDetail(): void {
   const open = state.selectedIds.size > 0;
   if (state.settings.detailOpen === open) return;
   if (open) autoDetailOpenedAt = Date.now();
+  detailAutoOpened = open;
   applyDetailOpen(open);
   scheduleSave();
 }
@@ -4813,13 +4861,13 @@ function syncDetailToggleButton(multi = hasBatchSelection()): void {
     : state.settings.detailOpen
       ? "navigation-right-hide"
       : "navigation-right";
-  button.classList.toggle("icon-btn--labeled", multi);
-  const children: Node[] = [icon(name)];
-  if (multi) {
-    children.push(
-      el("span", "detail__count", String(selectedEntries().length)),
-    );
-  }
+  button.classList.add("icon-btn--labeled");
+  const children: Node[] = [
+    icon(name),
+    multi
+      ? el("span", "detail__count", String(selectedEntries().length))
+      : el("span", "detail__label", t("toolbar.detailPreview")),
+  ];
   button.replaceChildren(...children);
 
   // 先量出内容宽度，再从当前宽度过渡到目标宽度，推动左侧控件平移。
@@ -5105,18 +5153,45 @@ function bindClearButton(input: HTMLInputElement, button: HTMLButtonElement): vo
 
 /** 列表行右键菜单：随当前视图变化。 */
 function bindRowMenu(): void {
-
   dom.filter.addEventListener("click", () => toggleFilterMenu());
 
-  // 双击：开启直接打开时始终唤起查看器；否则详情收起时先展开、已展开时唤起查看器
+  // 弹出层打开时，点击空白先关闭弹出层，不连带取消列表选择
+  let suppressBlankClear = false;
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      suppressBlankClear =
+        isContextMenuOpen() ||
+        isFilterMenuOpen() ||
+        previewPopover !== null ||
+        document.querySelector(".axes-panel") !== null;
+    },
+    true,
+  );
+
+  // 点击列表视口内项目之外的空白处取消选择
+  dom.viewport.addEventListener("click", (event) => {
+    if (suppressBlankClear) {
+      suppressBlankClear = false;
+      return;
+    }
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (state.selectedIds.size === 0) return;
+    const target = event.target as HTMLElement | null;
+    if (!target || target.closest(".row, .group, .ovl-scroll")) return;
+    clearSelection();
+  });
+
+  // 双击：默认直接唤起查看器；开启「双击字体显示详情面板」且侧栏隐藏时先显示侧栏
   dom.rows.addEventListener("dblclick", (event) => {
     const row = (event.target as HTMLElement).closest<HTMLElement>(".row");
     if (!row) return;
     // 字族标题行有自己的双击逻辑（见 activateFamily）；字体行同样带 data-family，按 id 区分
     if (!row.dataset.id) return;
     if ((event.target as HTMLElement).closest(".switch, .row__gutter")) return;
-    if (!state.settings.dblClickOpenViewer) {
+    if (state.settings.dblClickShowDetail) {
       if (!state.settings.detailOpen) {
+        detailAutoOpened = false;
         applyDetailOpen(true);
         scheduleSave();
         return;
@@ -5124,15 +5199,7 @@ function bindRowMenu(): void {
       if (Date.now() - autoDetailOpenedAt < 500) return;
     }
     const entry = state.fonts.find((f) => f.id === row.dataset.id);
-    if (!entry || !entry.exists) return;
-    void api
-      .launchViewer(entry.path, { single: true, faceIndex: entry.faceIndex ?? 0 })
-      .catch((err) => {
-        const msg = errorText(err);
-        showErrorDialog(
-          msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
-        );
-      });
+    if (entry) openEntryInViewer(entry);
   });
 
   dom.rows.addEventListener("contextmenu", (event) => {
@@ -5182,13 +5249,34 @@ function entriesOfRow(row: HTMLElement): FontEntry[] {
   return familyMembers(family);
 }
 
-/** 行右键菜单：单个字体与整个字族共用一套，动作作用于传入的全部条目。 */
+/** 以单文件模式在字体查看器中打开指定字体。 */
+function openEntryInViewer(entry: FontEntry): void {
+  if (!entry.exists) return;
+  void api
+    .launchViewer(entry.path, { single: true, faceIndex: entry.faceIndex ?? 0 })
+    .catch((err) => {
+      const msg = errorText(err);
+      showErrorDialog(
+        msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
+      );
+    });
+}
+
+/** 统一字体菜单（列表右键与侧栏三点按钮共用）：上半区为快捷操作，分割线后为文件操作。 */
 function rowMenuItems(entries: FontEntry[]): MenuItem[] {
-  const allHidden = entries.every((entry) => entry.hidden);
   const togglable = entries.filter((entry) => entry.exists && !entry.protected);
+  const allHidden =
+    togglable.length > 0
+      ? togglable.every((entry) => entry.hidden)
+      : entries.every((entry) => entry.hidden);
   const allFavorite = entries.every((entry) => isFavorite(entry.id));
+  const familyMatch = matchingFamily(entries);
+  const singleOpenable = entries.length === 1 && entries[0].exists ? entries[0] : null;
+  const exportable = entries.filter((entry) => entry.exists);
+  const removable = entries.filter((entry) => entry.exists && !entry.protected);
   const addToCollection = (): MenuItem => ({
     label: t("ctx.addToCollection"),
+    icon: "list-add",
     disabled: state.library.collections.length === 0,
     children: state.library.collections.map((collection) => ({
       label: collection.name,
@@ -5196,21 +5284,26 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
       run: () => addEntriesToCollection(entries, collection),
     })),
   });
+  const primaryItem: MenuItem = familyMatch
+    ? (() => {
+        const expanded = isFamilyExpanded(familyMatch.key);
+        return {
+          label: expanded ? t("list.collapseGroup") : t("list.expandGroup"),
+          icon: expanded ? "chevron-collapse" : "chevron-expand",
+          run: () => toggleFamilyByRowKey(familyMatch.key),
+        };
+      })()
+    : {
+        label: t("ctx.open"),
+        icon: "open-external",
+        disabled: singleOpenable === null,
+        run: singleOpenable ? () => openEntryInViewer(singleOpenable) : undefined,
+      };
   const items: MenuItem[] = [
-    {
-      label: t("ctx.view"),
-      run: () => {
-        if (hasBatchSelection()) {
-          batchBarSuppressed = false;
-          setBatchBarOpen(true);
-          return;
-        }
-        applyDetailOpen(true);
-        scheduleSave();
-      },
-    },
+    primaryItem,
     {
       label: allHidden ? t("ctx.enable") : t("ctx.disable"),
+      icon: allHidden ? "eye-filled" : "eye-cancelled-filled",
       disabled: togglable.length === 0 || isTogglePending(entries),
       run: () => {
         void toggleHidden(entries);
@@ -5221,12 +5314,16 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
   if (state.view.kind === "all") {
     items.push({
       label: allFavorite ? t("ctx.unfavorite") : t("ctx.favorite"),
+      icon: allFavorite ? "heart-filled" : "heart",
+      iconAccent: allFavorite,
       run: () => toggleFavorites(entries),
     });
     items.push(addToCollection());
   } else if (state.view.kind === "favorites") {
     items.push({
       label: t("ctx.unfavorite"),
+      icon: "heart-filled",
+      iconAccent: true,
       run: () => toggleFavorites(entries),
     });
     items.push(addToCollection());
@@ -5236,8 +5333,45 @@ function rowMenuItems(entries: FontEntry[]): MenuItem[] {
     items.push(addToCollection());
     items.push({
       label: t("ctx.removeFromCollection"),
+      icon: "list-remove",
       run: () => removeEntriesFromCollection(entries),
     });
+  }
+
+  if (entries.some((entry) => entry.exists)) {
+    const fileItems: MenuItem[] = [];
+    if (exportable.length > 0) {
+      fileItems.push({
+        label: t("detail.exportFont"),
+        icon: "export",
+        run: () => {
+          void exportFonts(exportable);
+        },
+      });
+    }
+    fileItems.push({
+      label: t("detail.reveal"),
+      icon: "folder-open-filled",
+      disabled: singleOpenable === null,
+      run: singleOpenable
+        ? () => {
+            void api
+              .revealPath(singleOpenable.path)
+              .catch((err) => showErrorDialog(errorText(err)));
+          }
+        : undefined,
+    });
+    fileItems.push({
+      label: t("detail.delete"),
+      icon: "trashcan-filled",
+      danger: removable.length > 0,
+      disabled: removable.length === 0,
+      run: removable.length > 0 ? () => openDeleteDialog(removable) : undefined,
+    });
+    if (fileItems.length > 0) {
+      fileItems[0].dividerBefore = true;
+      items.push(...fileItems);
+    }
   }
   return items;
 }
@@ -5250,6 +5384,7 @@ function bindSidebar(): void {
       setBatchBarOpen(open);
       return;
     }
+    detailAutoOpened = false;
     const open = !state.settings.detailOpen;
     applyDetailOpen(open);
     scheduleSave();
@@ -5701,7 +5836,7 @@ function bindEvents(): void {
     const prevRects = captureGridRects();
     const anchor = pickAnchorKey();
     const vpTop = dom.viewport.getBoundingClientRect().top;
-    const anchorRect = anchor ? prevRects.get(unitFlipKey(anchor)) : undefined;
+    const anchorRect = anchor ? findUnitGridRect(prevRects, anchor) : undefined;
     const anchorRelY = anchorRect ? anchorRect.top - vpTop : null;
 
     rebuild();
