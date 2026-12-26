@@ -3880,12 +3880,18 @@ html[data-detail="closed"] .pane--detail {
   white-space: nowrap;
 }
 
-.search-count {
-  flex: 0 0 auto;
+.list-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--muted);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
+  font-size: var(--fs-xs);
+  user-select: none;
 }
+
 /* ── 关于窗口 ─────────────────────────────────────────────────────── */
 .modal__panel--about {
   width: min(560px, calc(100vw - 32px));

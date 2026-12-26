@@ -87,7 +87,6 @@ const dom = {
   previewBtn: byId<HTMLButtonElement>("preview-btn"),
   filter: byId<HTMLButtonElement>("filter"),
   filterLabel: byId<HTMLSpanElement>("filter-label"),
-  searchCount: byId<HTMLSpanElement>("search-count"),
   theme: byId<HTMLButtonElement>("theme"),
   viewport: byId<HTMLDivElement>("viewport"),
   spacer: byId<HTMLDivElement>("spacer"),
@@ -795,16 +794,8 @@ function updateFilterButton(): void {
   }
 }
 
-/** 搜索时在筛选按钮右侧显示结果数量。 */
-function updateSearchCount(): void {
-  const query = state.query.trim();
-  dom.searchCount.hidden = query.length === 0;
-  if (query.length > 0) {
-    dom.searchCount.textContent = t("toolbar.resultCount", {
-      count: state.filtered.length,
-    });
-  }
-}
+/** 列表底部的统计提示行高度（非空列表末尾展示总数或搜索结果数）。 */
+const LIST_FOOTER_H = 48;
 
 function toggleFilterMenu(): void {  if (isFilterMenuOpen()) {
     closeFilterMenu();
@@ -881,7 +872,6 @@ function applyFilter(): void {
   // 计数随筛选结果变化，统一在过滤后刷新
   updateStats();
   updateFilterButton();
-  updateSearchCount();
   syncSelectAllState();
 }
 
@@ -1697,6 +1687,26 @@ function rebuild(): void {
     pushFamilies(state.filtered, "view");
   }
 
+  if (rows.length > 0) {
+    const footerText = state.query.trim()
+      ? t("toolbar.resultCount", { count: state.filtered.length })
+      : t("list.fontCount", { count: state.filtered.length });
+    const lastGroupKey = meta[meta.length - 1]?.groupKey ?? "view";
+    rows.push({
+      key: "list:footer",
+      height: LIST_FOOTER_H,
+      render: () => el("div", "list-footer", footerText),
+    });
+    meta.push({
+      kind: "font",
+      groupKey: lastGroupKey,
+      label: "",
+      count: 0,
+      collapsed: false,
+    });
+    nextRowUnitKeys.push([]);
+  }
+
   spinChevron = null;
   state.familyMembers = familyMap;
   state.familyScopes = familyScopeMap;
@@ -2343,7 +2353,6 @@ function renderDetailPane(): void {
 function renderAll(): void {
   rebuild();
   renderDetailPane();
-  updateSearchCount();
   syncSelectAllState();
 }
 
