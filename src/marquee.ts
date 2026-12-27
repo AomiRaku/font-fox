@@ -93,15 +93,15 @@ const RULES: MarqueeRule[] = [
   { selector: ".dropdown__label", mode: "auto" },
   { selector: ".dropdown__item-text", mode: "auto" },
   { selector: ".ctx__label", mode: "auto" },
-  { selector: ".batch-bar__title", mode: "auto" },
-  { selector: ".batch-bar__sub", mode: "auto" },
   { selector: ".viewer-titlebar__title", mode: "auto" },
   { selector: ".viewer-dir-head__name", mode: "auto" },
   { selector: ".install-progress__current", mode: "auto" },
   { selector: ".btn > span", mode: "auto" },
   { selector: ".icon-btn--labeled > span", mode: "auto" },
 
-  // 静态列表（无选中态）：仅柔边裁切，超长时悬停显示全名提示
+  // 静态文本（不滚动）：仅柔边裁切
+  { selector: ".search__placeholder", mode: "static" },
+  { selector: ".detail__multi-name", mode: "static", tooltip: true },
   { selector: ".modal__item-name", mode: "static", tooltip: true },
 ];
 

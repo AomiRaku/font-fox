@@ -18,11 +18,10 @@ import logoUrl from "../docs/img/Logo.svg?url";
 import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
-import { initMarquee } from "./marquee";
+import { initMarquee, scheduleMarqueeSync } from "./marquee";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
 import {
   closeAxesPanel,
-  renderBatchBar,
   renderDetail,
   renderFamilyDetail,
   syncFamilyExpandButton,
@@ -76,7 +75,6 @@ import {
   attachOverlayScrollbar,
   detachOverlayScrollbar,
   refreshOverlayScrollbar,
-  setOverlayScrollbarBottomInset,
 } from "./scrollbar";
 
 const byId = <T extends HTMLElement>(id: string): T =>
@@ -84,6 +82,7 @@ const byId = <T extends HTMLElement>(id: string): T =>
 
 const dom = {
   search: byId<HTMLInputElement>("search"),
+  searchPlaceholder: byId<HTMLSpanElement>("search-placeholder"),
   searchClear: byId<HTMLButtonElement>("search-clear"),
   previewBtn: byId<HTMLButtonElement>("preview-btn"),
   filter: byId<HTMLButtonElement>("filter"),
@@ -91,7 +90,6 @@ const dom = {
   viewport: byId<HTMLDivElement>("viewport"),
   spacer: byId<HTMLDivElement>("spacer"),
   rows: byId<HTMLDivElement>("rows"),
-  batchBar: byId<HTMLDivElement>("batch-bar"),
   groupPin: byId<HTMLDivElement>("group-pin"),
   empty: byId<HTMLDivElement>("empty"),
   emptyTitle: byId<HTMLDivElement>("empty-title"),
@@ -1911,8 +1909,9 @@ function computePin(): PinState | null {
 function updateGroupPin(): void {
   const pin = computePin();
 
-  // 宽度与列表内分组带完全一致：右侧让出滚动条
+  // 位置与宽度跟随视口：兼容分类标题栏显隐，右侧让出滚动条
   const scrollbar = dom.viewport.offsetWidth - dom.viewport.clientWidth;
+  dom.groupPin.style.top = `${dom.viewport.offsetTop}px`;
   dom.groupPin.style.right = `${scrollbar}px`;
 
   if (!pin) {
@@ -2289,34 +2288,16 @@ function renderDetailPane(): void {
       // 展开 / 收起由详情面板自己用 DOM 动画处理，这里只记状态，避免重建后滚动跳回顶部
       state.detailsOpen = !state.detailsOpen;
     },
-    toggleHidden: (targets: FontEntry[]) => {
-      void toggleHidden(targets);
-    },
     openInViewer: (target: FontEntry) => {
       openEntryInViewer(target);
     },
     toggleFamily: (familyRowKey: string) => {
       toggleFamilyByRowKey(familyRowKey);
     },
-    requestDelete: (targets: FontEntry[]) => {
-      openDeleteDialog(targets);
-    },
     cleanMissing: (target: FontEntry) => {
       void cleanMissing(target);
     },
-    exportFonts: (targets: FontEntry[]) => {
-      void exportFonts(targets);
-    },
-    invertSelection: () => invertSelection(),
-    clearSelection: () => clearSelection(),
   };
-
-  if (hasBatchSelection()) {
-    closeAxesPanel();
-    const entries = selectedEntries();
-    renderBatchBar(dom.batchBar, entries, handlers, isTogglePending);
-    return;
-  }
 
   // 详情内容每次重建：先销毁旧的元信息滚动条，重建后再挂到新的 .detail__scroll 上
   detachOverlayScrollbar(dom.detail.querySelector<HTMLElement>(".detail__scroll"));
@@ -2350,7 +2331,7 @@ function renderDetailPane(): void {
   }
 
   const entries = selectedEntries();
-  requestExtras(entries);
+  if (entries.length === 1) requestExtras(entries);
   const registryKey = state.registryKeys[entries[0]?.scope ?? ""] ?? "—";
   renderDetail(
     dom.detail,
@@ -4820,6 +4801,29 @@ function renderSidebar(): void {
     item.appendChild(el("span", "sidebar__count sidebar__count--sub", String(collection.fonts.length)));
     dom.collections.appendChild(item);
   });
+  syncSearchPlaceholder();
+}
+
+/** 按当前导航视图同步搜索框占位文案（如「搜索 全部字体」「搜索 收藏字体」）。 */
+function syncSearchPlaceholder(): void {
+  let scopeName: string;
+  if (state.view.kind === "all") {
+    scopeName = t("sidebar.allFonts");
+  } else if (state.view.kind === "favorites") {
+    scopeName = t("sidebar.favorites");
+  } else if (state.view.kind === "hidden") {
+    scopeName = t("sidebar.hidden");
+  } else if (state.view.kind === "missing") {
+    scopeName = t("sidebar.missing");
+  } else {
+    const viewId = state.view.id;
+    const collection = state.library.collections.find((c) => c.id === viewId);
+    scopeName = collection ? collection.name : t("sidebar.allFonts");
+  }
+  const text = t("toolbar.search", { name: scopeName });
+  dom.searchPlaceholder.textContent = text;
+  dom.search.setAttribute("aria-label", text);
+  scheduleMarqueeSync();
 }
 
 /** 切换前记录「应该保持在中间」的那一行：优先选中项，否则取视口中线所在行。 */
@@ -4868,7 +4872,6 @@ function switchViewMode(mode: Settings["viewMode"]): void {
   state.settings.viewMode = mode;
   if (mode !== "compact" && detailAutoOpened) {
     detailAutoOpened = false;
-    if (batchDetailBefore === true) batchDetailBefore = false;
     if (state.settings.detailOpen) applyDetailOpen(false);
   }
   syncToolbar();
@@ -4896,14 +4899,6 @@ async function syncMaximizeLabel(): Promise<void> {
   }
 }
 
-/** 底部多选操作栏高度（与 CSS `--batch-bar-h` 保持一致）。 */
-const BATCH_BAR_H = 64;
-/** 底部多选操作栏当前是否处于升起状态。 */
-let batchBarOpen = false;
-/** 当前多选会话中，用户手动收起底部操作栏后抑制再次自动升起。 */
-let batchBarSuppressed = false;
-/** 进入多选前的右侧侧栏显隐状态，用于退出多选时恢复。 */
-let batchDetailBefore: boolean | null = null;
 /** 自动显示侧栏刚把隐藏态展开的时刻，避免同一组双击顺带打开查看器。 */
 let autoDetailOpenedAt = 0;
 /** 当前显示的右侧侧栏是否由紧凑列表模式自动展开（切换至其他视图时需自动收起）。 */
@@ -4914,51 +4909,9 @@ function isAutoDetailActive(): boolean {
   return state.settings.viewMode === "compact" && state.settings.autoDetail;
 }
 
-/** 控制底部多选操作栏的升起与收起，并同步列表底部留白与滚动条轨道内缩。 */
-function setBatchBarOpen(open: boolean): void {
-  batchBarOpen = open;
-  dom.batchBar.classList.toggle("is-open", open);
-  dom.batchBar.toggleAttribute("inert", !open);
-  list.setBottomPadding(open ? BATCH_BAR_H : 0);
-  setOverlayScrollbarBottomInset(dom.viewport, open ? BATCH_BAR_H : 0);
-  syncDetailToggleButton();
-}
-
-/** 多选时自动收起侧栏并升起底部操作栏；退出多选时收起底部栏并恢复侧栏状态。 */
+/** 紧凑列表模式自动显示侧栏开启时，按是否有选中项同步右侧侧栏显隐。 */
 function syncAutoDetail(): void {
-  const multi = hasBatchSelection();
-  if (multi) {
-    if (batchDetailBefore === null) {
-      batchDetailBefore = state.settings.detailOpen;
-      if (state.settings.detailOpen) {
-        applyDetailOpen(false);
-      }
-    }
-    if (!batchBarSuppressed && !batchBarOpen) {
-      setBatchBarOpen(true);
-    } else {
-      syncDetailToggleButton(true);
-    }
-    return;
-  }
-
-  if (batchDetailBefore !== null) {
-    batchBarSuppressed = false;
-    if (batchBarOpen) setBatchBarOpen(false);
-    if (!isAutoDetailActive()) {
-      const restore = batchDetailBefore;
-      batchDetailBefore = null;
-      if (state.settings.detailOpen !== restore) {
-        applyDetailOpen(restore);
-      } else {
-        syncDetailToggleButton(false);
-      }
-      return;
-    }
-    batchDetailBefore = null;
-  }
-
-  syncDetailToggleButton(false);
+  syncDetailToggleButton();
   if (!isAutoDetailActive()) return;
   const open = state.selectedIds.size > 0;
   if (state.settings.detailOpen === open) return;
@@ -4967,15 +4920,15 @@ function syncAutoDetail(): void {
   applyDetailOpen(open);
   scheduleSave();
 }
+
 let detailToggleWidthAnimation = 0;
 
-function syncDetailToggleButton(multi = hasBatchSelection()): void {
+function syncDetailToggleButton(): void {
   const button = dom.detailToggle;
   const before = button.getBoundingClientRect().width;
-  const active = multi ? batchBarOpen : state.settings.detailOpen;
-  const label = multi
-    ? t(batchBarOpen ? "toolbar.hideBatchBar" : "toolbar.showBatchBar")
-    : t(state.settings.detailOpen ? "toolbar.hideDetail" : "toolbar.showDetail");
+  const active = state.settings.detailOpen;
+  const multi = hasBatchSelection();
+  const label = t(active ? "toolbar.hideDetail" : "toolbar.showDetail");
   button.setAttribute("aria-pressed", String(active));
   button.classList.toggle("is-active", active);
   button.title = label;
@@ -4983,17 +4936,16 @@ function syncDetailToggleButton(multi = hasBatchSelection()): void {
 
   const name = multi
     ? "document-bulk"
-    : state.settings.detailOpen
+    : active
       ? "navigation-right-hide"
       : "navigation-right";
   button.classList.add("icon-btn--labeled");
-  const children: Node[] = [
+  button.replaceChildren(
     icon(name),
     multi
       ? el("span", "detail__count", String(selectedEntries().length))
       : el("span", "detail__label", t("toolbar.detailPreview")),
-  ];
-  button.replaceChildren(...children);
+  );
 
   // 先量出内容宽度，再从当前宽度过渡到目标宽度，推动左侧控件平移。
   button.style.width = "";
@@ -5565,12 +5517,6 @@ function toggleActionsMenu(): void {
 /** 侧栏：导航点击、字体单新建 / 切换 / 右键菜单。 */
 function bindSidebar(): void {
   dom.detailToggle.addEventListener("click", () => {
-    if (hasBatchSelection()) {
-      const open = !batchBarOpen;
-      batchBarSuppressed = !open;
-      setBatchBarOpen(open);
-      return;
-    }
     detailAutoOpened = false;
     const open = !state.settings.detailOpen;
     applyDetailOpen(open);
@@ -5913,6 +5859,7 @@ function bindEvents(): void {
     if (changed) state.collapsed.clear();
     applyFilter();
     rebuild();
+    scheduleMarqueeSync();
   });
 
   bindClearButton(dom.search, dom.searchClear);
@@ -6089,6 +6036,7 @@ function bindEvents(): void {
     dom.searchClear.hidden = true;
     applyFilter();
     rebuild();
+    scheduleMarqueeSync();
   }, true);
 
   // 主界面快捷键：Ctrl+A 全选列表、Delete 等同删除按钮。

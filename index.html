@@ -195,11 +195,12 @@
               id="search"
               class="input search__input"
               type="search"
-              placeholder="搜索名称 / 文件名" data-i18n-placeholder="toolbar.search"
+              placeholder=" "
               spellcheck="false"
               autocomplete="off"
               aria-label="搜索字体" data-i18n-aria="toolbar.searchLabel"
             />
+            <span id="search-placeholder" class="search__placeholder" aria-hidden="true"></span>
             <button id="search-clear" class="field__clear" type="button" hidden aria-label="清空搜索" data-i18n-aria="toolbar.clearSearch">
               <span class="icon-slot" data-icon="close"></span>
             </button>
@@ -336,8 +337,6 @@
                 <div id="empty-hint" class="empty__hint" data-i18n="list.emptyEsc">按 Esc 清空搜索条件</div>
               </div>
             </div>
-
-            <div id="batch-bar" class="batch-bar" role="region" inert></div>
           </section>
 
           <aside id="detail" class="pane pane--detail" aria-label="字体详情" data-i18n-aria="list.detailLabel">

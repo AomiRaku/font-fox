@@ -27,18 +27,11 @@ const DETAIL_SAMPLE_SIZE = 28;
 
 export interface DetailHandlers {
   toggleDetails(): void;
-  toggleHidden(entries: FontEntry[]): void;
   /** 用字体查看器以单文件模式打开字体。 */
   openInViewer(entry: FontEntry): void;
   /** 展开或收起指定字族行。 */
   toggleFamily(familyRowKey: string): void;
-  /** 请求删除（单选或多选），由上层弹确认框。 */
-  requestDelete(entries: FontEntry[]): void;
   cleanMissing(entry: FontEntry): void;
-  exportFonts(entries: FontEntry[]): void;
-  /** 多选视图：把当前列表里未选中的字体选上、已选中的取消。 */
-  invertSelection(): void;
-  clearSelection(): void;
 }
 
 export interface DetailContext {
@@ -531,77 +524,6 @@ function axesConfigButton(
   return empty;
 }
 
-/** 底部多选操作栏：横向排布选中计数与批量操作按钮。 */
-export function renderBatchBar(
-  container: HTMLElement,
-  entries: FontEntry[],
-  handlers: DetailHandlers,
-  isTogglePending: (entries: FontEntry[]) => boolean,
-): void {
-  container.replaceChildren();
-  if (entries.length === 0) return;
-
-  const info = el("div", "batch-bar__info");
-  info.appendChild(el("div", "batch-bar__title", t("detail.multiTitle", { count: entries.length })));
-  info.appendChild(el("div", "batch-bar__sub", t("detail.multiSub")));
-
-  const actions = el("div", "batch-bar__actions");
-
-  const invert = el("button", "btn btn--solid", t("detail.invertSelection"));
-  invert.type = "button";
-  invert.addEventListener("click", () => handlers.invertSelection());
-  actions.appendChild(invert);
-
-  const clear = el("button", "btn btn--solid", t("detail.clearSelection"));
-  clear.type = "button";
-  clear.addEventListener("click", () => handlers.clearSelection());
-  actions.appendChild(clear);
-
-  const userEntries = entries.filter((e) => e.exists && !e.protected);
-  const deletable = entries.filter((e) => e.exists && !e.protected);
-  const exportable = entries.filter((entry) => entry.exists);
-  const hasExisting = entries.some((entry) => entry.exists);
-
-  if (userEntries.length > 0 || exportable.length > 0 || hasExisting) {
-    const sep = el("span", "batch-bar__sep");
-    sep.setAttribute("aria-hidden", "true");
-    actions.appendChild(sep);
-  }
-
-  if (userEntries.length > 0) {
-    const allHidden = userEntries.every((e) => e.hidden);
-    const toggle = actionButton(
-      allHidden ? "eye-filled" : "eye-cancelled-filled",
-      allHidden ? t("ctx.enable") : t("ctx.disable"),
-      "btn btn--solid",
-    );
-    toggle.disabled = isTogglePending(userEntries);
-    toggle.addEventListener("click", () => handlers.toggleHidden(userEntries));
-    actions.appendChild(toggle);
-  }
-
-  if (exportable.length > 0) {
-    const exp = actionButton("export", t("detail.exportFont"), "btn btn--solid");
-    exp.addEventListener("click", () => handlers.exportFonts(exportable));
-    actions.appendChild(exp);
-  }
-
-  if (hasExisting) {
-    const del = actionButton(
-      "trashcan-filled",
-      t("detail.delete"),
-      deletable.length > 0 ? "btn btn--solid btn--danger" : "btn btn--solid",
-    );
-    del.disabled = deletable.length === 0;
-    if (deletable.length > 0) {
-      del.addEventListener("click", () => handlers.requestDelete(deletable));
-    }
-    actions.appendChild(del);
-  }
-
-  container.append(info, actions);
-}
-
 export function renderDetail(
   container: HTMLElement,
   entries: FontEntry[],
@@ -611,8 +533,38 @@ export function renderDetail(
   closeAxesPanel();
   container.replaceChildren();
 
-  if (entries.length !== 1) {
+  if (entries.length === 0) {
     container.appendChild(emptyState());
+    return;
+  }
+
+  if (entries.length > 1) {
+    const head = el("div", "detail__head");
+    head.appendChild(el("h2", "detail__title", t("detail.multiTitle", { count: entries.length })));
+    const sub = el("div", "detail__sub");
+    sub.appendChild(el("span", "", t("detail.multiSub")));
+    head.appendChild(sub);
+    container.appendChild(head);
+
+    const scroll = el("div", "detail__scroll");
+    const list = el("div", "detail__multi-list");
+    const frag = document.createDocumentFragment();
+    for (const entry of entries) {
+      const item = el("div", "detail__multi-item");
+      if (!entry.exists) item.classList.add("is-missing");
+      else if (entry.hidden) item.classList.add("is-hidden");
+
+      const name = entry.family || entry.displayName;
+      const style = styleLabel(entry);
+      item.appendChild(el("span", "detail__multi-name", name));
+      if (style) {
+        item.appendChild(el("span", "detail__multi-style", style));
+      }
+      frag.appendChild(item);
+    }
+    list.appendChild(frag);
+    scroll.appendChild(list);
+    container.appendChild(scroll);
     return;
   }
 
