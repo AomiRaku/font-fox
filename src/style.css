@@ -4088,18 +4088,22 @@ html[data-theme="dark"] .about__wordmark--dark {
 /* ── 设置窗口 ─────────────────────────────────────────────────────── */
 .modal__panel--settings {
   flex-direction: row;
-  width: min(700px, calc(100vw - 32px));
-  height: min(560px, calc(100vh - 32px));
+  width: min(820px, calc(100vw - 64px));
+  height: min(640px, calc(100vh - 64px));
   max-height: none;
   overflow: hidden;
 }
 
 .settings-sidebar {
-  flex: 0 0 180px;
+  flex: 0 0 200px;
+  width: 200px;
+  min-width: 0;
+  max-width: 200px;
   display: flex;
   flex-direction: column;
   background: var(--bg);
   border-right: 1px solid var(--line);
+  overflow: hidden;
 }
 
 .settings-sidebar__head {
@@ -4114,11 +4118,13 @@ html[data-theme="dark"] .about__wordmark--dark {
   flex-direction: column;
   gap: 2px;
   padding: 0 var(--sp-2);
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
 .settings-nav__item {
   width: 100%;
+  min-width: 0;
 }
 
 .settings-sidebar__bottom {
