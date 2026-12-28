@@ -390,6 +390,9 @@ export function formatFontFormat(format: string, fileName?: string): string {
     case "Raster":
       label = t("viewer.formatRaster");
       break;
+    case "BMFont":
+      label = t("viewer.formatBmfont");
+      break;
     default:
       label = format || t("language.unknown");
       break;

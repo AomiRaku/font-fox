@@ -49,7 +49,9 @@
 | `src-tauri/src/commands.rs` | 全部 IPC 命令实现 |
 | `src-tauri/src/model.rs` | 数据模型与序列化 |
 | `src-tauri/src/enumerate.rs` | 注册表枚举 → `FontEntry`，含文件元数据、保护判定与安装时间 |
-| `src-tauri/src/parse.rs` | `ttf-parser` 读取 `name` / `fvar` / `GSUB`，TTC face 匹配，支持解压后的 WOFF/WOFF2 字节流 |
+| `src-tauri/src/parse.rs` | `ttf-parser` 读取 `name` / `fvar` / `GSUB`，TTC face 匹配，支持解压后的 WOFF/WOFF2 字节流、`.fon` 与 BMFont `.fnt` 元信息 |
+| `src-tauri/src/raster.rs` | Windows `.fon`（NE / PE `RT_FONT` 容器）点阵及折线矢量字体的解析、元信息提取与预览栅格化 |
+| `src-tauri/src/bmfont.rs` | AngelCode BMFont（`.fnt`，二进制 `BMF\x03` / 文本 / XML）解析、元信息提取与同目录 PNG 图集预览栅格化 |
 | `src-tauri/src/webfont.rs` | WOFF 1.0（zlib）与 WOFF 2.0（Brotli + glyf/loca/hmtx 还原）纯 Rust 解码，产出标准 SFNT 字节供解析与栅格化 |
 | `src-tauri/src/viewer.rs` | 字体查看器：文件/文件夹原生选择、单层目录扫描与自然排序、单字体及多 face 详情解析、拉起查看器 |
 | `src-tauri/src/langs.rs` | 按字形覆盖判定语言 |
@@ -192,5 +194,5 @@
 ## 构建
 
 - 前端：`vite build` → `dist/`，由 Tauri 打包进应用资源。
-- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` / `.fon` / `.fnt` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..104`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe` 的 Win32 资源（保留原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
+- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` / `.fon` / `.fnt` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..105`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe` 的 Win32 资源（保留原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
 - 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe` 和 `fontfox-viewer.exe`。主程序与安装模块图标来自 `bundle.icon`，字体查看器及 8 个关联格式图标均内嵌于 `fontfox-viewer.exe`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。

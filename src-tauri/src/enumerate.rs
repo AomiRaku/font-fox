@@ -26,7 +26,7 @@ fn is_raster_ext(path: &std::path::Path) -> bool {
         path.extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .as_deref(),
-        Some("fon") | Some("fnt")
+        Some("fon")
     )
 }
 
@@ -105,7 +105,7 @@ pub fn scan() -> FontListPayload {
                 .map(|duration| duration.as_secs())
                 .unwrap_or(0);
 
-            let meta = if exists && !raster {
+            let meta = if exists {
                 parse::read_meta(&raw.path, &display_name)
             } else {
                 None

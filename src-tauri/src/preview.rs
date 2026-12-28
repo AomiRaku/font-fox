@@ -161,6 +161,8 @@ pub fn clear_caches() {
             cache.clear();
         }
     }
+    crate::raster::clear_cache();
+    crate::bmfont::clear_cache();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -180,6 +182,74 @@ pub fn render(
     fallback: bool,
 ) -> Result<String, String> {
     let clamped_text: String = text.chars().take(MAX_PREVIEW_CHARS).collect();
+    let clip_bucket = if max_width <= 0.0 && clip_width.is_finite() && clip_width > 0.0 {
+        // 按 64px 档位向上取整，兼顾缓存命中率与避免渲染大量屏外字形
+        ((clip_width / 64.0).ceil() * 64.0) as u32
+    } else {
+        0
+    };
+
+    // Windows 点阵 / 折线字体（.fon）与 AngelCode BMFont（.fnt）走专用快速栅格化分支，复用同一 PNG 缓存
+    let path_ref = std::path::Path::new(path);
+    if crate::raster::is_raster_path(path_ref) {
+        let key = format!(
+            "raster|{path}|{face_index}|{}|{clamped_text}|{size}|{dpr}|{color}|{max_width}|{max_height}|{clip_bucket}|{fallback}",
+            file_stamp(path)
+        );
+        if !fresh {
+            if let Some(hit) = cache_lookup(&key) {
+                return Ok(hit);
+            }
+        }
+        let rgb = parse_color(color);
+        let (width, height, pixels) = crate::raster::rasterize_rgba(
+            path_ref,
+            face_index,
+            &clamped_text,
+            size,
+            rgb,
+            dpr,
+            max_width,
+            max_height,
+            clip_bucket as f32,
+            fallback,
+        )?;
+        let data_url = encode_rgba_png(width, height, &pixels)?;
+        if !fresh {
+            cache_store(key, data_url.clone());
+        }
+        return Ok(data_url);
+    }
+
+    if crate::bmfont::is_bmfont_path(path_ref) {
+        let key = format!(
+            "bmfont|{path}|{}|{clamped_text}|{size}|{dpr}|{color}|{max_width}|{max_height}|{clip_bucket}|{fallback}",
+            file_stamp(path)
+        );
+        if !fresh {
+            if let Some(hit) = cache_lookup(&key) {
+                return Ok(hit);
+            }
+        }
+        let rgb = parse_color(color);
+        let (width, height, pixels) = crate::bmfont::rasterize_rgba(
+            path_ref,
+            &clamped_text,
+            size,
+            rgb,
+            dpr,
+            max_width,
+            max_height,
+            clip_bucket as f32,
+            fallback,
+        )?;
+        let data_url = encode_rgba_png(width, height, &pixels)?;
+        if !fresh {
+            cache_store(key, data_url.clone());
+        }
+        return Ok(data_url);
+    }
+
     // 默认预览文字在字体里没有字形时，回退到字体自身字符集；
     // 用户手动输入的预览文字则直接报「没有对应字符」。
     let text = resolve_text(path, face_index, &clamped_text, fallback)?;
@@ -190,12 +260,6 @@ pub fn render(
         .map(|(tag, value)| format!("{tag}={value:.3}"))
         .collect::<Vec<_>>()
         .join(",");
-    let clip_bucket = if max_width <= 0.0 && clip_width.is_finite() && clip_width > 0.0 {
-        // 按 64px 档位向上取整，兼顾缓存命中率与避免渲染大量屏外字形
-        ((clip_width / 64.0).ceil() * 64.0) as u32
-    } else {
-        0
-    };
     let key = format!(
         "{path}|{face_index}|{}|{text}|{size}|{dpr}|{color}|{max_width}|{max_height}|{clip_bucket}|{weight}|{axis_key}|{fallback}",
         file_stamp(path)
@@ -719,6 +783,10 @@ fn rasterize(
         return Err("NO_VECTOR_OUTLINES".to_string());
     }
 
+    encode_rgba_png(width, height, &pixels)
+}
+
+fn encode_rgba_png(width: u32, height: u32, pixels: &[u8]) -> Result<String, String> {
     let mut png_bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
@@ -728,7 +796,7 @@ fn rasterize(
             .write_header()
             .map_err(|error| format!("Encoding failed: {error}"))?;
         writer
-            .write_image_data(&pixels)
+            .write_image_data(pixels)
             .map_err(|error| format!("Encoding failed: {error}"))?;
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);

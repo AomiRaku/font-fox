@@ -131,14 +131,6 @@ function sample(entry: FontEntry, ctx: DetailContext, stacked = false): SampleVi
     return noop;
   }
 
-  if (entry.format === "Raster") {
-    text.textContent = t("detail.previewRaster");
-    text.style.fontSize = "var(--fs-sm)";
-    text.style.color = "var(--muted)";
-    box.appendChild(text);
-    return noop;
-  }
-
   text.textContent = t("preview.loading");
   text.style.fontSize = "var(--fs-sm)";
   text.style.color = "var(--muted)";

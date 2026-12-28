@@ -34,7 +34,7 @@ pub const EXIT_CODE_INSTALLED: i32 = 10;
 /// 独立安装程序可执行文件名（与主程序同目录）。
 pub const INSTALLER_EXE_NAME: &str = "fontfox-installer.exe";
 
-const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "fon", "fnt"];
+const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "fon"];
 const MAX_SCAN_DEPTH: usize = 32;
 const MAX_SCAN_FILES: usize = 5000;
 
@@ -481,7 +481,7 @@ fn is_supported_font_ext(path: &Path) -> bool {
 fn is_raster_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("fon") || ext.eq_ignore_ascii_case("fnt"))
+        .map(|ext| ext.eq_ignore_ascii_case("fon"))
         .unwrap_or(false)
 }
 
@@ -549,7 +549,7 @@ fn build_registry_value_name(path: &Path, meta: Option<&parse::FontMeta>, stem: 
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let (base, suffix) = if matches!(ext.as_str(), "fon" | "fnt") {
+    let (base, suffix) = if ext == "fon" {
         (stem.trim().to_string(), " (All res)")
     } else if matches!(ext.as_str(), "ttc" | "otc") {
         let base = meta

@@ -3798,7 +3798,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   assocRow.appendChild(el("div", "settings-row__label", t("settings.assocViewerTitle")));
   const assocDesc = el("p", "settings-row__desc", t("settings.assocViewerDesc"));
 
-  const defaultAssocExts = [".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2", ".fon", ".fnt"];
+  const defaultAssocExts = [".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2", ".fnt", ".fon"];
   const assocFormatDescKeys: Record<string, string> = {
     ".ttf": "settings.assocFormatTtf",
     ".otf": "settings.assocFormatOtf",

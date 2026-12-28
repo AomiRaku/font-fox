@@ -88,18 +88,18 @@ const FORMAT_SPECS: &[FormatSpec] = &[
         desktop_shellex: false,
     },
     FormatSpec {
-        ext: "fon",
-        icon_res_id: 32526,
-        default_desc: "Bitmap Font file",
-        friendly_type_name: FriendlyTypeName::ViewerString(104),
-        desktop_shellex: true,
-    },
-    FormatSpec {
         ext: "fnt",
         icon_res_id: 32527,
-        default_desc: "Bitmap Font file",
-        friendly_type_name: FriendlyTypeName::ViewerString(104),
+        default_desc: "BMFont Bitmap Font file",
+        friendly_type_name: FriendlyTypeName::ViewerString(105),
         desktop_shellex: false,
+    },
+    FormatSpec {
+        ext: "fon",
+        icon_res_id: 32526,
+        default_desc: "System Raster Font file",
+        friendly_type_name: FriendlyTypeName::ViewerString(104),
+        desktop_shellex: true,
     },
 ];
 

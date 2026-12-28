@@ -29,8 +29,8 @@ pub const VIEWER_EMPTY_FOLDER: &str = "VIEWER_EMPTY_FOLDER";
 /// 所选文件格式不受支持时的统一错误码。
 pub const VIEWER_UNSUPPORTED_FILE: &str = "VIEWER_UNSUPPORTED_FILE";
 
-pub const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2", "fon", "fnt"];
-const INSTALLABLE_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "fon", "fnt"];
+pub const SUPPORTED_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2", "fnt", "fon"];
+const INSTALLABLE_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "fon"];
 /// 单文件模式标志：仅打开指定字体文件，不扫描同层目录。
 pub const SINGLE_MODE_FLAG: &str = "--single";
 /// 初始打开的 TTC/OTC face 索引标志。
@@ -496,8 +496,11 @@ pub fn inspect_font(raw_path: &str, face_index: u32) -> Result<ViewerFontInfo, S
         .collect();
 
     let already_installed = is_in_installed_font_dir(path);
-    let installable =
-        !already_installed && is_installable_ext(&ext) && meta.format != "WOFF" && meta.format != "WOFF2";
+    let installable = !already_installed
+        && is_installable_ext(&ext)
+        && meta.format != "WOFF"
+        && meta.format != "WOFF2"
+        && meta.format != "BMFont";
 
     Ok(ViewerFontInfo {
         path: path.to_string_lossy().to_string(),

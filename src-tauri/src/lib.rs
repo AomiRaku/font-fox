@@ -3,6 +3,7 @@
 
 //! FontFox —— Windows 字体管理器的应用入口。
 
+pub mod bmfont;
 pub mod commands;
 pub mod config;
 pub mod delete;
@@ -23,6 +24,7 @@ pub mod model;
 pub mod ownership;
 pub mod parse;
 mod preview;
+pub mod raster;
 pub mod registry;
 mod restore_dialog;
 pub mod settings;

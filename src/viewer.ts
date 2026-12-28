@@ -341,7 +341,11 @@ export function mountViewer(host: ViewerHost): ViewerController {
       dom.installBtn.title = isInstalled
         ? t("viewer.alreadyInstalled")
         : !font.installable
-          ? t("viewer.webFontNotInstallable")
+          ? t(
+              font.format === "BMFont"
+                ? "viewer.bmfontNotInstallable"
+                : "viewer.webFontNotInstallable",
+            )
           : t("viewer.install");
     }
     if (!font || loadingOverlayVisible) {
@@ -535,20 +539,6 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const allowFallback = !customText;
     const color = toHexColor(getComputedStyle(document.body).color);
     const axesSnapshot = { ...axisValues };
-
-    if (font.format === "Raster") {
-      hideLoadingIndicator();
-      hasRenderedFont = true;
-      options.onCommit?.();
-      releasePreviewImages(dom.canvas);
-      dom.canvas.replaceChildren(
-        buildMetaHeader(font),
-        el("div", "viewer-notice", t("detail.previewRaster")),
-      );
-      if (options.resetScroll) dom.canvas.scrollTop = 0;
-      refreshOverlayScrollbar(dom.canvas);
-      return;
-    }
 
     // 按当前画布可视宽度裁剪单行栅格化范围（加 64px 缓冲供淡出渐变），减少屏外像素与显存占用
     const clipWidth = Math.max(480, Math.ceil((dom.canvas.clientWidth || 800) + 64));

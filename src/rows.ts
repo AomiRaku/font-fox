@@ -332,14 +332,6 @@ export function previewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
     return preview;
   }
 
-  if (entry.format === "Raster") {
-    preview.textContent = t("detail.previewRaster");
-    preview.style.fontSize = "var(--fs-sm)";
-    preview.style.color = "var(--muted)";
-    preview.classList.add("row__preview--fallback");
-    return preview;
-  }
-
   preview.textContent = t("preview.loading");
   preview.classList.add("row__preview--loading");
 
@@ -566,12 +558,6 @@ function gridPreviewSample(entry: FontEntry, ctx: RowContext): HTMLElement {
 
   if (!entry.exists) {
     preview.textContent = t("detail.previewMissing");
-    preview.classList.add("card__preview--fallback");
-    return preview;
-  }
-
-  if (entry.format === "Raster") {
-    preview.textContent = t("detail.previewRaster");
     preview.classList.add("card__preview--fallback");
     return preview;
   }

@@ -254,7 +254,8 @@ fn format_of(path: &Path, data: &[u8]) -> String {
             "woff2" => "WOFF2".to_string(),
             "ttc" | "otc" => "TrueType Collection".to_string(),
             "otf" => "OpenType".to_string(),
-            "fon" | "fnt" => "Raster".to_string(),
+            "fon" => "Raster".to_string(),
+            "fnt" => "BMFont".to_string(),
             "ttf" => "TrueType".to_string(),
             _ => "Unknown".to_string(),
         },
@@ -513,7 +514,13 @@ pub fn read_viewer_meta(
     }
 
     let format = format_of(path, &header);
+    if format == "BMFont" {
+        return crate::bmfont::read_meta(path);
+    }
     if format == "Raster" {
+        if let Ok(parsed) = crate::raster::read_meta(path, requested_face) {
+            return Ok(parsed);
+        }
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -600,11 +607,19 @@ pub fn peek_display_name(path: &Path) -> Option<String> {
         return None;
     }
     let format = format_of(path, &data);
+    if format == "BMFont" {
+        return crate::bmfont::peek_display_name(path).or_else(|| {
+            path.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    }
     if format == "Raster" {
-        return path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .filter(|s| !s.is_empty());
+        return crate::raster::peek_display_name(path).or_else(|| {
+            path.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+        });
     }
     let decoded;
     let sfnt: &[u8] = if crate::webfont::detect(&data).is_some() {
@@ -643,6 +658,12 @@ pub fn read_meta(path: &Path, hint: &str) -> Option<FontMeta> {
         return None;
     }
     let format = format_of(path, &data);
+    if format == "BMFont" {
+        return crate::bmfont::read_meta(path).ok().map(|(meta, _)| meta);
+    }
+    if format == "Raster" {
+        return crate::raster::read_meta(path, 0).ok().map(|(meta, _)| meta);
+    }
     let count = ttf_parser::fonts_in_collection(&data).unwrap_or(1).max(1);
     let ui_lang = system_ui_language();
 
