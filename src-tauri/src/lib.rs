@@ -307,6 +307,9 @@ pub fn run_viewer() {
             if use_mica {
                 builder = builder.transparent(true);
             }
+            if let Some(icon) = decode_png_icon(include_bytes!("../icons/viewer.png")) {
+                builder = builder.icon(icon)?;
+            }
             let window = builder.build()?;
             if use_mica {
                 let effect = if initial_dark {
@@ -575,9 +578,42 @@ fn resolve_window_size(
         .unwrap_or((target, min))
 }
 
+/// 解码内嵌 PNG 图标为 Tauri 窗口图标（RGBA8）。
+fn decode_png_icon(bytes: &[u8]) -> Option<tauri::image::Image<'static>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|px| [px[0], px[1], px[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks_exact(2)
+            .flat_map(|px| [px[0], px[0], px[0], px[1]])
+            .collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some(tauri::image::Image::new_owned(rgba, info.width, info.height))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clamp_window_size;
+    use super::{clamp_window_size, decode_png_icon};
+
+    #[test]
+    fn decodes_embedded_viewer_icon() {
+        let icon = decode_png_icon(include_bytes!("../icons/viewer.png"))
+            .expect("viewer.png 应能正常解码为窗口图标");
+        assert_eq!(icon.width(), 256);
+        assert_eq!(icon.height(), 256);
+        assert_eq!(icon.rgba().len(), 256 * 256 * 4);
+    }
 
     #[test]
     fn clamp_window_size_keeps_default_on_large_display() {

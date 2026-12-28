@@ -2,12 +2,12 @@
 // Copyright (c) 2026 羽梦千景 Raku Inkyetta
 
 //! 字体查看器当前用户（`HKCU`）文件关联：
-//! 注册 / 取消受支持字体格式的默认打开方式，保留系统字体默认图标与资源管理器缩略图预览。
+//! 注册 / 取消受支持字体格式的默认打开方式，写入 FontFox 自定义格式图标并保留资源管理器缩略图预览。
 
 use std::path::Path;
 
 use serde::Serialize;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
 use winreg::{RegKey, RegValue};
 
 const PROGID_PREFIX: &str = "FontFox.Viewer.";
@@ -16,7 +16,6 @@ const CAPABILITIES_KEY: &str = r"Software\FontFox\Capabilities";
 const REGISTERED_APPS_KEY: &str = r"Software\RegisteredApplications";
 const REGISTERED_APP_NAME: &str = "FontFoxViewer";
 
-const DEFAULT_FONT_ICON: &str = r"%SystemRoot%\System32\fontext.dll,-419";
 const DEFAULT_PRINT_COMMAND: &str = r"%SystemRoot%\System32\fontview.exe /p %1";
 
 /// Windows 资源管理器字体缩略图提取器（`IExtractImage`）。
@@ -28,11 +27,19 @@ const SHELLEX_PREVIEW_CLSID: &str = "{8a7cae0e-5951-49cb-bf20-ab3fa1e44b01}";
 /// Windows 右键「安装 / 为所有用户安装」上下文菜单扩展。
 const SHELLEX_INSTALL_CLSID: &str = "{1a184871-359e-4f67-aad9-5b9905d62232}";
 
+#[derive(Clone, Copy)]
+enum FriendlyTypeName {
+    System(&'static str),
+    /// 内嵌在 `fontfox-viewer.exe` 中的多语言 `RT_STRING` 资源 ID（与 `tools/apply-viewer-icon.ps1` 保持一致）。
+    ViewerString(u16),
+}
+
 struct FormatSpec {
     ext: &'static str,
-    system_progid: Option<&'static str>,
+    /// 内嵌在 `fontfox-viewer.exe` 中的 `RT_GROUP_ICON` 资源 ID（与 `tools/apply-viewer-icon.ps1` 保持一致）。
+    icon_res_id: u16,
     default_desc: &'static str,
-    friendly_type_name: Option<&'static str>,
+    friendly_type_name: FriendlyTypeName,
     /// 保留 Windows `fontext.dll` 缩略图、预览窗格、右键安装与打印。
     desktop_shellex: bool,
 }
@@ -40,58 +47,58 @@ struct FormatSpec {
 const FORMAT_SPECS: &[FormatSpec] = &[
     FormatSpec {
         ext: "ttf",
-        system_progid: Some("ttffile"),
+        icon_res_id: 32520,
         default_desc: "TrueType Font file",
-        friendly_type_name: Some("@shell32.dll,-10158"),
+        friendly_type_name: FriendlyTypeName::System("@shell32.dll,-10158"),
         desktop_shellex: true,
     },
     FormatSpec {
         ext: "otf",
-        system_progid: Some("otffile"),
+        icon_res_id: 32521,
         default_desc: "OpenType Font file",
-        friendly_type_name: Some("@shell32.dll,-10149"),
+        friendly_type_name: FriendlyTypeName::System("@shell32.dll,-10149"),
         desktop_shellex: true,
     },
     FormatSpec {
         ext: "ttc",
-        system_progid: Some("ttcfile"),
+        icon_res_id: 32522,
         default_desc: "TrueType Collection Font file",
-        friendly_type_name: Some("@shell32.dll,-10159"),
+        friendly_type_name: FriendlyTypeName::System("@shell32.dll,-10159"),
         desktop_shellex: true,
     },
     FormatSpec {
         ext: "otc",
-        system_progid: None,
+        icon_res_id: 32523,
         default_desc: "OpenType Collection Font file",
-        friendly_type_name: None,
+        friendly_type_name: FriendlyTypeName::ViewerString(101),
         desktop_shellex: true,
     },
     FormatSpec {
         ext: "woff",
-        system_progid: None,
-        default_desc: "WOFF Font file",
-        friendly_type_name: None,
+        icon_res_id: 32524,
+        default_desc: "WOFF Web Font file",
+        friendly_type_name: FriendlyTypeName::ViewerString(102),
         desktop_shellex: false,
     },
     FormatSpec {
         ext: "woff2",
-        system_progid: None,
-        default_desc: "WOFF2 Font file",
-        friendly_type_name: None,
+        icon_res_id: 32525,
+        default_desc: "WOFF2 Web Font file",
+        friendly_type_name: FriendlyTypeName::ViewerString(103),
         desktop_shellex: false,
     },
     FormatSpec {
         ext: "fon",
-        system_progid: Some("fonfile"),
+        icon_res_id: 32526,
         default_desc: "Font file",
-        friendly_type_name: Some("@shell32.dll,-10157"),
+        friendly_type_name: FriendlyTypeName::System("@shell32.dll,-10157"),
         desktop_shellex: true,
     },
     FormatSpec {
         ext: "fnt",
-        system_progid: None,
+        icon_res_id: 32527,
         default_desc: "Font file",
-        friendly_type_name: Some("@shell32.dll,-10157"),
+        friendly_type_name: FriendlyTypeName::System("@shell32.dll,-10157"),
         desktop_shellex: false,
     },
 ];
@@ -114,6 +121,17 @@ fn open_command_for(viewer_exe: &Path) -> String {
     format!("\"{}\" \"%1\"", viewer_exe.to_string_lossy())
 }
 
+fn default_icon_for(viewer_exe: &Path, icon_res_id: u16) -> String {
+    format!("\"{}\",-{icon_res_id}", viewer_exe.to_string_lossy())
+}
+
+fn friendly_type_name_for(viewer_exe: &Path, source: FriendlyTypeName) -> String {
+    match source {
+        FriendlyTypeName::System(value) => value.to_string(),
+        FriendlyTypeName::ViewerString(id) => format!("@{},-{id}", viewer_exe.to_string_lossy()),
+    }
+}
+
 fn expand_sz(text: &str) -> RegValue {
     let mut bytes = Vec::with_capacity((text.len() + 1) * 2);
     for unit in text.encode_utf16().chain(std::iter::once(0)) {
@@ -123,21 +141,6 @@ fn expand_sz(text: &str) -> RegValue {
         bytes,
         vtype: REG_EXPAND_SZ,
     }
-}
-
-fn read_system_default_icon(system_progid: Option<&str>) -> RegValue {
-    if let Some(sys) = system_progid {
-        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        let key_path = format!(r"Software\Classes\{sys}\DefaultIcon");
-        if let Ok(key) = hklm.open_subkey_with_flags(&key_path, KEY_READ) {
-            if let Ok(val) = key.get_raw_value("") {
-                if !val.bytes.is_empty() {
-                    return val;
-                }
-            }
-        }
-    }
-    expand_sz(DEFAULT_FONT_ICON)
 }
 
 fn user_choice_progid(hkcu: &RegKey, ext: &str) -> Option<String> {
@@ -309,7 +312,7 @@ pub fn status() -> FileAssociationStatus {
     }
 }
 
-/// 将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，保留系统图标与缩略图预览。
+/// 将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并保留系统缩略图预览。
 pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, String> {
     let viewer_exe = crate::viewer::viewer_exe_path()?;
     let cmd = open_command_for(&viewer_exe);
@@ -358,7 +361,7 @@ pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, 
         .set_value(REGISTERED_APP_NAME, &CAPABILITIES_KEY)
         .map_err(|e| format!("Unable to register application capabilities: {e}"))?;
 
-    // 3. 逐格式写入 ProgID（保留系统默认图标与资源管理器缩略图/预览扩展）与 .ext 默认指向
+    // 3. 逐格式写入 ProgID（写入内嵌格式图标，并保留资源管理器缩略图/预览扩展）与 .ext 默认指向
     for spec in FORMAT_SPECS {
         let dot_ext = format!(".{}", spec.ext);
         let progid = progid_for(spec.ext);
@@ -374,19 +377,18 @@ pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, 
         prog_key
             .set_value("", &spec.default_desc)
             .map_err(|e| format!("Unable to write description for {progid}: {e}"))?;
-        if let Some(ftn) = spec.friendly_type_name {
-            let _ = prog_key.set_value("FriendlyTypeName", &ftn);
-        }
+        let ftn = friendly_type_name_for(&viewer_exe, spec.friendly_type_name);
+        let _ = prog_key.set_value("FriendlyTypeName", &ftn);
         // 与系统 ttffile/otffile 保持一致：避免资源管理器在缩略图上叠加额外角标
         let _ = prog_key.set_value("Treatment", &0u32);
         let _ = prog_key.set_value("TypeOverlay", &"");
 
-        let icon_val = read_system_default_icon(spec.system_progid);
+        let icon_val = default_icon_for(&viewer_exe, spec.icon_res_id);
         let (icon_key, _) = prog_key
             .create_subkey("DefaultIcon")
             .map_err(|e| format!("Unable to create DefaultIcon for {progid}: {e}"))?;
         icon_key
-            .set_raw_value("", &icon_val)
+            .set_value("", &icon_val)
             .map_err(|e| format!("Unable to write DefaultIcon for {progid}: {e}"))?;
 
         let (open_cmd_key, _) = prog_key
@@ -492,11 +494,23 @@ mod tests {
     }
 
     #[test]
-    fn formats_progid_and_open_command() {
+    fn formats_progid_open_command_and_default_icon() {
+        let exe = Path::new(r"C:\Program Files\FontFox\fontfox-viewer.exe");
         assert_eq!(progid_for("ttf"), "FontFox.Viewer.ttf");
         assert_eq!(
-            open_command_for(Path::new(r"C:\Program Files\FontFox\fontfox-viewer.exe")),
+            open_command_for(exe),
             r#""C:\Program Files\FontFox\fontfox-viewer.exe" "%1""#
         );
+        assert_eq!(
+            default_icon_for(exe, 32520),
+            r#""C:\Program Files\FontFox\fontfox-viewer.exe",-32520"#
+        );
+        assert_eq!(
+            friendly_type_name_for(exe, FriendlyTypeName::ViewerString(101)),
+            r"@C:\Program Files\FontFox\fontfox-viewer.exe,-101"
+        );
+        let ids: std::collections::HashSet<u16> =
+            FORMAT_SPECS.iter().map(|spec| spec.icon_res_id).collect();
+        assert_eq!(ids.len(), FORMAT_SPECS.len());
     }
 }
