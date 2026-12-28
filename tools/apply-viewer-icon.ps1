@@ -2,7 +2,7 @@
 # Copyright (c) 2026 羽梦千景 Raku Inkyetta
 #
 # 将字体查看器图标（32512）、8 个字体格式图标（32520..32527）以及
-# .otc / .woff / .woff2 的多语言文件类型描述字符串表（101..103）写入
+# .otc / .woff / .woff2 / .fon / .fnt 的多语言文件类型描述字符串表（101..104）写入
 # `fontfox-viewer.exe` 的 Win32 资源，保留原有版本信息与 app.manifest。
 
 param(
@@ -38,17 +38,17 @@ foreach ($spec in $iconSpecs) {
     }
 }
 
-# 多语言 RT_STRING（字符串 ID 101=.otc / 102=.woff / 103=.woff2，位于 block 7）
+# 多语言 RT_STRING（字符串 ID 101=.otc / 102=.woff / 103=.woff2 / 104=.fon,.fnt，位于 block 7）
 $stringTable = @(
-    @{ Lcid = [uint16]0x0409; Otc = 'OpenType Collection Font file'; Woff = 'WOFF Web Font file'; Woff2 = 'WOFF2 Web Font file' }
-    @{ Lcid = [uint16]0x0804; Otc = 'OpenType 集合字体文件'; Woff = 'WOFF 网页字体文件'; Woff2 = 'WOFF2 网页字体文件' }
-    @{ Lcid = [uint16]0x0404; Otc = 'OpenType 集合字型檔案'; Woff = 'WOFF 網頁字型檔案'; Woff2 = 'WOFF2 網頁字型檔案' }
-    @{ Lcid = [uint16]0x0C04; Otc = 'OpenType 集合字體檔案'; Woff = 'WOFF 網頁字體檔案'; Woff2 = 'WOFF2 網頁字體檔案' }
-    @{ Lcid = [uint16]0x1404; Otc = 'OpenType 集合字體檔案'; Woff = 'WOFF 網頁字體檔案'; Woff2 = 'WOFF2 網頁字體檔案' }
-    @{ Lcid = [uint16]0x0411; Otc = 'OpenType コレクション フォント ファイル'; Woff = 'WOFF Web フォント ファイル'; Woff2 = 'WOFF2 Web フォント ファイル' }
-    @{ Lcid = [uint16]0x0412; Otc = 'OpenType 컬렉션 글꼴 파일'; Woff = 'WOFF 웹 글꼴 파일'; Woff2 = 'WOFF2 웹 글꼴 파일' }
-    @{ Lcid = [uint16]0x040C; Otc = 'Fichier de collection de polices OpenType'; Woff = 'Fichier de police Web WOFF'; Woff2 = 'Fichier de police Web WOFF2' }
-    @{ Lcid = [uint16]0x0419; Otc = 'Файл коллекции шрифтов OpenType'; Woff = 'Файл веб-шрифта WOFF'; Woff2 = 'Файл веб-шрифта WOFF2' }
+    @{ Lcid = [uint16]0x0409; Otc = 'OpenType Collection Font file'; Woff = 'WOFF Web Font file'; Woff2 = 'WOFF2 Web Font file'; Bitmap = 'Bitmap Font file' }
+    @{ Lcid = [uint16]0x0804; Otc = 'OpenType 集合字体文件'; Woff = 'WOFF 网页字体文件'; Woff2 = 'WOFF2 网页字体文件'; Bitmap = '点阵字体文件' }
+    @{ Lcid = [uint16]0x0404; Otc = 'OpenType 集合字型檔案'; Woff = 'WOFF 網頁字型檔案'; Woff2 = 'WOFF2 網頁字型檔案'; Bitmap = '點陣字型檔案' }
+    @{ Lcid = [uint16]0x0C04; Otc = 'OpenType 集合字體檔案'; Woff = 'WOFF 網頁字體檔案'; Woff2 = 'WOFF2 網頁字體檔案'; Bitmap = '點陣字體檔案' }
+    @{ Lcid = [uint16]0x1404; Otc = 'OpenType 集合字體檔案'; Woff = 'WOFF 網頁字體檔案'; Woff2 = 'WOFF2 網頁字體檔案'; Bitmap = '點陣字體檔案' }
+    @{ Lcid = [uint16]0x0411; Otc = 'OpenType コレクション フォント ファイル'; Woff = 'WOFF Web フォント ファイル'; Woff2 = 'WOFF2 Web フォント ファイル'; Bitmap = 'ビットマップ フォント ファイル' }
+    @{ Lcid = [uint16]0x0412; Otc = 'OpenType 컬렉션 글꼴 파일'; Woff = 'WOFF 웹 글꼴 파일'; Woff2 = 'WOFF2 웹 글꼴 파일'; Bitmap = '비트맵 글꼴 파일' }
+    @{ Lcid = [uint16]0x040C; Otc = 'Fichier de collection de polices OpenType'; Woff = 'Fichier de police Web WOFF'; Woff2 = 'Fichier de police Web WOFF2'; Bitmap = 'Fichier de police bitmap' }
+    @{ Lcid = [uint16]0x0419; Otc = 'Файл коллекции шрифтов OpenType'; Woff = 'Файл веб-шрифта WOFF'; Woff2 = 'Файл веб-шрифта WOFF2'; Bitmap = 'Файл растрового шрифта' }
 )
 
 $helperType = @'
@@ -153,13 +153,17 @@ public static class PeViewerResourceUpdater
         ushort[] stringLcids,
         string[] otcNames,
         string[] woffNames,
-        string[] woff2Names)
+        string[] woff2Names,
+        string[] bitmapNames)
     {
         if (groupIds.Length != icoPaths.Length)
         {
             throw new ArgumentException("groupIds and icoPaths length mismatch.");
         }
-        if (stringLcids.Length != otcNames.Length || stringLcids.Length != woffNames.Length || stringLcids.Length != woff2Names.Length)
+        if (stringLcids.Length != otcNames.Length
+            || stringLcids.Length != woffNames.Length
+            || stringLcids.Length != woff2Names.Length
+            || stringLcids.Length != bitmapNames.Length)
         {
             throw new ArgumentException("string table array length mismatch.");
         }
@@ -208,7 +212,7 @@ public static class PeViewerResourceUpdater
             groupEntries.Add(Tuple.Create(groupIds[g], groupData));
         }
 
-        // 字符串 ID 101..103 均落在 block 7（(101 >> 4) + 1 = 7，槽位 5 / 6 / 7）
+        // 字符串 ID 101..104 均落在 block 7（(101 >> 4) + 1 = 7，槽位 5 / 6 / 7 / 8）
         IntPtr stringBlockId = (IntPtr)7;
         var stringEntries = new List<Tuple<ushort, byte[]>>();
         for (int i = 0; i < stringLcids.Length; i++)
@@ -218,6 +222,7 @@ public static class PeViewerResourceUpdater
                 { 101 & 0xF, otcNames[i] },
                 { 102 & 0xF, woffNames[i] },
                 { 103 & 0xF, woff2Names[i] },
+                { 104 & 0xF, bitmapNames[i] },
             };
             stringEntries.Add(Tuple.Create(stringLcids[i], BuildStringBlock(slots)));
         }
@@ -288,6 +293,7 @@ if (-not ('PeViewerResourceUpdater' -as [type])) {
 [string[]]$otcs = $stringTable | ForEach-Object { $_.Otc }
 [string[]]$woffs = $stringTable | ForEach-Object { $_.Woff }
 [string[]]$woff2s = $stringTable | ForEach-Object { $_.Woff2 }
+[string[]]$bitmaps = $stringTable | ForEach-Object { $_.Bitmap }
 
-$totalFrames = [PeViewerResourceUpdater]::UpdateResources($exePath, $ids, $paths, $lcids, $otcs, $woffs, $woff2s)
+$totalFrames = [PeViewerResourceUpdater]::UpdateResources($exePath, $ids, $paths, $lcids, $otcs, $woffs, $woff2s, $bitmaps)
 Write-Host "[icon] 已将 $($iconSpecs.Count) 组图标（共 $totalFrames 帧）与 $($stringTable.Count) 组语言字符串表写入 $Profile/fontfox-viewer.exe" -ForegroundColor DarkGray

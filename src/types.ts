@@ -146,8 +146,6 @@ export interface Settings {
   viewerFollowTheme: boolean;
   /** 字体查看器独立主题模式（关闭跟随时生效）。 */
   viewerTheme: ThemeMode;
-  /** 每次打开字体查看器时侧栏是否默认保持显示（关闭则保留上次状态）。 */
-  viewerKeepSidebarOpen: boolean;
   /** 字体查看器侧栏上次展开状态。 */
   viewerSidebarOpen: boolean;
   /** 右侧详情面板是否展开（持久化）。 */
@@ -303,6 +301,7 @@ export interface ViewerInitialLaunch {
 export interface FileAssociationStatus {
   associated: boolean;
   hasAny: boolean;
+  associatedExts: string[];
   overriddenExts: string[];
   extensions: string[];
 }
@@ -332,7 +331,6 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   viewerFollowTheme: true,
   viewerTheme: "system",
-  viewerKeepSidebarOpen: false,
   viewerSidebarOpen: true,
   language: "system",
   autoCheckUpdates: true,

@@ -66,6 +66,7 @@ import {
   type ThemeMode,
   type DisableMode,
   type DropAction,
+  type FileAssociationStatus,
   type UpdateInfo,
   type UpdateProgress,
   type UpdateSource,
@@ -3553,7 +3554,7 @@ async function resolveLanguageId(
 }
 /* ───────────────────────────── 设置 ───────────────────────────── */
 
-type SettingsTab = "appearance" | "behavior" | "fileAssociation" | "viewer" | "other";
+type SettingsTab = "appearance" | "behavior" | "fileAssociation" | "other";
 
 /** 设置窗口：左侧分类侧栏 + 右侧内容区。 */
 function openSettings(initialTab: SettingsTab = "appearance"): void {
@@ -3561,13 +3562,20 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const { overlay, head, body, footer, panel } = shell;
   panel.classList.add("modal__panel--settings");
 
-  const dismiss = (): void => dismissModal(overlay);
+  let closed = false;
+  const cleanups: Array<() => void> = [];
+  const dismiss = (): void => {
+    if (closed) return;
+    closed = true;
+    for (const cleanup of cleanups) cleanup();
+    cleanups.length = 0;
+    dismissModal(overlay);
+  };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
     { id: "appearance", label: t("settings.tabAppearance"), icon: "palette" },
     { id: "behavior", label: t("settings.tabBehavior"), icon: "mouse-click" },
     { id: "fileAssociation", label: t("settings.tabFileAssociation"), icon: "document-link" },
-    { id: "viewer", label: t("settings.tabViewer"), icon: "document-info" },
     { id: "other", label: t("settings.tabOther"), icon: "cogwheel" },
   ];
 
@@ -3652,6 +3660,26 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   );
   themeSelect.el.classList.add("settings-row__control", "dropdown--sm");
   appearancePane.appendChild(row(t("settings.theme"), themeSelect.el));
+
+  appearancePane.appendChild(
+    switchRow(
+      t("settings.viewerFollowTheme"),
+      state.settings.viewerFollowTheme,
+      (value) => {
+        state.settings.viewerFollowTheme = value;
+        try {
+          localStorage.setItem(
+            "fontfox.viewerThemeMode",
+            value ? state.settings.theme : state.settings.viewerTheme,
+          );
+        } catch {
+          /* localStorage 不可用时不影响设置保存 */
+        }
+        scheduleSave();
+      },
+      t("settings.viewerFollowThemeHint"),
+    ),
+  );
 
   const micaSelect = createDropdown(
     [
@@ -3768,12 +3796,22 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const fileAssociationPane = el("div", "settings-list");
   const assocRow = el("div", "settings-row settings-row--stacked");
   assocRow.appendChild(el("div", "settings-row__label", t("settings.assocViewerTitle")));
-  const defaultFormats = ".ttf .otf .ttc .otc .woff .woff2 .fon .fnt";
-  const assocDesc = el(
-    "p",
-    "settings-row__desc",
-    t("settings.assocViewerDesc", { formats: defaultFormats }),
-  );
+  const assocDesc = el("p", "settings-row__desc", t("settings.assocViewerDesc"));
+
+  const defaultAssocExts = [".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2", ".fon", ".fnt"];
+  const assocFormatDescKeys: Record<string, string> = {
+    ".ttf": "settings.assocFormatTtf",
+    ".otf": "settings.assocFormatOtf",
+    ".ttc": "settings.assocFormatTtc",
+    ".otc": "settings.assocFormatOtc",
+    ".woff": "settings.assocFormatWoff",
+    ".woff2": "settings.assocFormatWoff2",
+    ".fon": "settings.assocFormatFon",
+    ".fnt": "settings.assocFormatFnt",
+  };
+  const assocGrid = el("div", "settings-assoc__grid");
+  const assocChips = new Map<string, HTMLButtonElement>();
+
   const assocActions = el("div", "settings-row__actions");
   const assocSetBtn = el(
     "button",
@@ -3784,7 +3822,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const assocClearBtn = el(
     "button",
     "btn btn--soft btn--sm",
-    t("settings.assocClear"),
+    t("settings.assocClearAll"),
   ) as HTMLButtonElement;
   assocClearBtn.type = "button";
   assocActions.append(assocSetBtn, assocClearBtn);
@@ -3804,45 +3842,31 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   });
   assocOverriddenHint.append(assocOverriddenText, document.createTextNode(" "), assocOpenSystemBtn);
   assocOverriddenHint.hidden = true;
-  assocRow.append(assocDesc, assocActions, assocOverriddenHint);
+  assocRow.append(assocDesc, assocGrid, assocActions, assocOverriddenHint);
   fileAssociationPane.appendChild(assocRow);
 
   let assocBusy = false;
+  let assocAllLinked = false;
+  let assocHasAny = false;
+  const syncAssocButtons = (): void => {
+    assocSetBtn.textContent = t(
+      assocAllLinked ? "settings.assocAlreadyDefault" : "settings.assocSetDefault",
+    );
+    assocSetBtn.disabled = assocBusy || assocAllLinked;
+    assocClearBtn.disabled = assocBusy || !assocHasAny;
+    for (const chip of assocChips.values()) {
+      chip.disabled = assocBusy;
+    }
+  };
   const setAssocBusy = (busy: boolean): void => {
     assocBusy = busy;
-    assocSetBtn.disabled = busy;
-    assocClearBtn.disabled = busy;
-  };
-  const applyAssocStatus = (
-    status: {
-      associated: boolean;
-      hasAny: boolean;
-      overriddenExts: string[];
-      extensions: string[];
-    },
-  ): void => {
-    if (status.extensions.length > 0) {
-      assocDesc.textContent = t("settings.assocViewerDesc", {
-        formats: status.extensions.join(" "),
-      });
-    }
-    if (status.overriddenExts.length > 0) {
-      assocOverriddenText.textContent = t("settings.assocOverriddenHint", {
-        formats: status.overriddenExts.join(" "),
-      });
-      assocOverriddenHint.hidden = false;
-    } else {
-      assocOverriddenHint.hidden = true;
-    }
+    syncAssocButtons();
   };
 
-  void api
-    .viewerAssociationStatus()
-    .then(applyAssocStatus)
-    .catch(() => undefined);
-
-  const buildAssocOverriddenNote = (formats: string[]): HTMLElement => {
-    const note = el("p", "modal__sub");
+  const showAssocOverriddenDialog = (formats: string[]): void => {
+    const infoShell = buildModal({ title: t("settings.tabFileAssociation"), closable: false });
+    const { overlay: infoOverlay, body: infoBody, footer: infoFooter } = infoShell;
+    const lead = el("p", "modal__lead");
     const link = el(
       "button",
       "link settings-assoc__link",
@@ -3854,13 +3878,155 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
         showErrorDialog(errorText(err));
       });
     });
-    note.append(
+    lead.append(
       document.createTextNode(t("settings.assocOverriddenHint", { formats: formats.join(" ") })),
       document.createTextNode(" "),
       link,
     );
-    return note;
+    infoBody.appendChild(lead);
+    const okBtn = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
+    okBtn.type = "button";
+    const closeInfo = (): void => dismissModal(infoOverlay);
+    okBtn.addEventListener("click", closeInfo);
+    infoFooter.appendChild(okBtn);
+    presentModal(infoOverlay, closeInfo);
+    okBtn.focus();
   };
+
+  const confirmClearAssociation = (message: string, onConfirm: () => void): void => {
+    const confirmShell = buildModal({ title: t("settings.assocClear"), closable: false });
+    const { overlay: confirmOverlay, body: confirmBody, footer: confirmFooter } = confirmShell;
+    confirmBody.appendChild(el("p", "modal__lead", message));
+    const cancelBtn = el("button", "btn btn--soft", t("settings.assocKeep")) as HTMLButtonElement;
+    cancelBtn.type = "button";
+    const clearBtn = el(
+      "button",
+      "btn btn--ghost-danger",
+      t("settings.assocClear"),
+    ) as HTMLButtonElement;
+    clearBtn.type = "button";
+    const closeConfirm = (): void => dismissModal(confirmOverlay);
+    cancelBtn.addEventListener("click", closeConfirm);
+    clearBtn.addEventListener("click", () => {
+      closeConfirm();
+      onConfirm();
+    });
+    confirmFooter.append(cancelBtn, clearBtn);
+    presentModal(confirmOverlay, closeConfirm);
+    cancelBtn.focus();
+  };
+
+  const handleAssocChipClick = (ext: string, chip: HTMLButtonElement): void => {
+    if (assocBusy) return;
+    if (chip.classList.contains("is-associated")) {
+      confirmClearAssociation(t("settings.assocClearSingleConfirm", { ext }), () => {
+        if (closed || assocBusy) return;
+        setAssocBusy(true);
+        void api
+          .clearViewerAssociation(ext)
+          .then((status) => {
+            setAssocBusy(false);
+            if (!closed) applyAssocStatus(status);
+          })
+          .catch((err) => {
+            setAssocBusy(false);
+            showErrorDialog(errorText(err));
+          });
+      });
+      return;
+    }
+
+    setAssocBusy(true);
+    void api
+      .setViewerAssociation(ext, t("viewer.title"))
+      .then((status) => {
+        setAssocBusy(false);
+        if (closed) return;
+        applyAssocStatus(status);
+        if (status.overriddenExts.some((item) => item.toLowerCase() === ext)) {
+          showAssocOverriddenDialog([ext]);
+        }
+      })
+      .catch((err) => {
+        setAssocBusy(false);
+        const msg = errorText(err);
+        showErrorDialog(
+          msg.includes("VIEWER_NOT_FOUND") ? t("viewer.moduleMissing") : msg,
+        );
+      });
+  };
+
+  const ensureAssocChips = (exts: string[]): void => {
+    const normalized = exts.map((ext) => ext.toLowerCase());
+    if (
+      assocChips.size === normalized.length &&
+      normalized.every((ext) => assocChips.has(ext))
+    ) {
+      return;
+    }
+    assocChips.clear();
+    assocGrid.replaceChildren();
+    for (const ext of normalized) {
+      const chip = el("button", "settings-assoc__chip") as HTMLButtonElement;
+      chip.type = "button";
+      const badge = el("span", "settings-assoc__badge");
+      badge.append(
+        icon("checkbox-check", "settings-assoc__icon-check"),
+        icon("checkbox-cross", "settings-assoc__icon-cross"),
+      );
+      const extSpan = el("span", "settings-assoc__ext", ext);
+      const descKey = assocFormatDescKeys[ext];
+      const descSpan = el("span", "settings-assoc__desc", descKey ? t(descKey) : "");
+      chip.append(badge, extSpan, descSpan);
+      chip.title = t("settings.assocClickLink");
+      chip.disabled = assocBusy;
+      chip.addEventListener("click", () => handleAssocChipClick(ext, chip));
+      assocChips.set(ext, chip);
+      assocGrid.appendChild(chip);
+    }
+    scheduleMarqueeSync();
+  };
+  ensureAssocChips(defaultAssocExts);
+
+  const applyAssocStatus = (status: FileAssociationStatus): void => {
+    const exts = status.extensions.length > 0 ? status.extensions : defaultAssocExts;
+    ensureAssocChips(exts);
+    const linked = new Set(status.associatedExts.map((ext) => ext.toLowerCase()));
+    for (const [ext, chip] of assocChips) {
+      const isLinked = linked.has(ext);
+      chip.classList.toggle("is-associated", isLinked);
+      chip.setAttribute("aria-pressed", String(isLinked));
+      chip.title = t(isLinked ? "settings.assocClickUnlink" : "settings.assocClickLink");
+    }
+    assocAllLinked = status.associated;
+    assocHasAny = status.hasAny || status.associatedExts.length > 0;
+    syncAssocButtons();
+    if (status.overriddenExts.length > 0) {
+      assocOverriddenText.textContent = t("settings.assocOverriddenHint", {
+        formats: status.overriddenExts.join(" "),
+      });
+      assocOverriddenHint.hidden = false;
+    } else {
+      assocOverriddenHint.hidden = true;
+    }
+  };
+  const refreshAssocStatus = (): void => {
+    if (closed || assocBusy) return;
+    void api
+      .viewerAssociationStatus()
+      .then((status) => {
+        if (!closed) applyAssocStatus(status);
+      })
+      .catch(() => undefined);
+  };
+  const onAssocWindowFocus = (): void => {
+    if (closed || activeTab !== "fileAssociation") return;
+    refreshAssocStatus();
+  };
+  window.addEventListener("focus", onAssocWindowFocus);
+  cleanups.push(() => window.removeEventListener("focus", onAssocWindowFocus));
+
+  if (initialTab !== "fileAssociation") refreshAssocStatus();
 
   assocSetBtn.addEventListener("click", () => {
     if (assocBusy) return;
@@ -3869,14 +4035,11 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       .setViewerAssociations(t("viewer.title"))
       .then((status) => {
         setAssocBusy(false);
+        if (closed) return;
         applyAssocStatus(status);
-        showInfoDialog(
-          t("settings.tabFileAssociation"),
-          t("settings.assocDone"),
-          status.overriddenExts.length > 0
-            ? buildAssocOverriddenNote(status.overriddenExts)
-            : undefined,
-        );
+        if (status.overriddenExts.length > 0) {
+          showAssocOverriddenDialog(status.overriddenExts);
+        }
       })
       .catch((err) => {
         setAssocBusy(false);
@@ -3889,52 +4052,21 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   assocClearBtn.addEventListener("click", () => {
     if (assocBusy) return;
-    setAssocBusy(true);
-    void api
-      .clearViewerAssociations()
-      .then((status) => {
-        setAssocBusy(false);
-        applyAssocStatus(status);
-        showInfoDialog(t("settings.tabFileAssociation"), t("settings.assocCleared"));
-      })
-      .catch((err) => {
-        setAssocBusy(false);
-        showErrorDialog(errorText(err));
-      });
+    confirmClearAssociation(t("settings.assocClearAllConfirm"), () => {
+      if (closed || assocBusy) return;
+      setAssocBusy(true);
+      void api
+        .clearViewerAssociations()
+        .then((status) => {
+          setAssocBusy(false);
+          if (!closed) applyAssocStatus(status);
+        })
+        .catch((err) => {
+          setAssocBusy(false);
+          showErrorDialog(errorText(err));
+        });
+    });
   });
-
-  // ── 字体查看器 ──
-  const viewerPane = el("div", "settings-list");
-  viewerPane.appendChild(
-    switchRow(
-      t("settings.viewerFollowTheme"),
-      state.settings.viewerFollowTheme,
-      (value) => {
-        state.settings.viewerFollowTheme = value;
-        try {
-          localStorage.setItem(
-            "fontfox.viewerThemeMode",
-            value ? state.settings.theme : state.settings.viewerTheme,
-          );
-        } catch {
-          /* localStorage 不可用时不影响设置保存 */
-        }
-        scheduleSave();
-      },
-      t("settings.viewerFollowThemeHint"),
-    ),
-  );
-  viewerPane.appendChild(
-    switchRow(
-      t("settings.viewerKeepSidebarOpen"),
-      state.settings.viewerKeepSidebarOpen,
-      (value) => {
-        state.settings.viewerKeepSidebarOpen = value;
-        scheduleSave();
-      },
-      t("settings.viewerKeepSidebarOpenHint"),
-    ),
-  );
 
   // ── 其他设置 ──
   const otherPane = el("div", "settings-list");
@@ -4143,10 +4275,9 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     appearance: appearancePane,
     behavior: behaviorPane,
     fileAssociation: fileAssociationPane,
-    viewer: viewerPane,
     other: otherPane,
   };
-  body.append(appearancePane, behaviorPane, fileAssociationPane, viewerPane, otherPane);
+  body.append(appearancePane, behaviorPane, fileAssociationPane, otherPane);
 
   const tabButtons = new Map<SettingsTab, HTMLButtonElement>();
   const selectTab = (tabId: SettingsTab): void => {
@@ -4160,6 +4291,10 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     }
     for (const [id, pane] of Object.entries(panes) as Array<[SettingsTab, HTMLElement]>) {
       pane.hidden = id !== tabId;
+    }
+    if (tabId === "fileAssociation") {
+      refreshAssocStatus();
+      requestAnimationFrame(() => scheduleMarqueeSync());
     }
     body.scrollTop = 0;
     requestAnimationFrame(() => refreshOverlayScrollbar(body));

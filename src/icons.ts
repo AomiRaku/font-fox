@@ -23,6 +23,7 @@ import dataTypeString from "@siemens/ix-icons/svg/data-type-string.svg?raw";
 import filter from "@siemens/ix-icons/svg/filter.svg?raw";
 import filterFilled from "@siemens/ix-icons/svg/filter-filled.svg?raw";
 import checkboxCheck from "./assets/icons/checkbox-check.svg?raw";
+import checkboxCross from "./assets/icons/checkbox-cross.svg?raw";
 import checkboxes from "@siemens/ix-icons/svg/checkboxes.svg?raw";
 import checkboxesEmpty from "@siemens/ix-icons/svg/checkboxes-empty.svg?raw";
 import about from "@siemens/ix-icons/svg/about.svg?raw";
@@ -84,6 +85,7 @@ const SOURCES = {
   filter,
   "filter-filled": filterFilled,
   "checkbox-check": checkboxCheck,
+  "checkbox-cross": checkboxCross,
   checkboxes,
   "checkboxes-empty": checkboxesEmpty,
   about,

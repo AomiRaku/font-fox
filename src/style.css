@@ -1593,12 +1593,12 @@ textarea:disabled {
   color: var(--bg);
 }
 
-.btn--primary:hover {
+.btn--primary:hover:not(:disabled) {
   background: var(--primary-hover);
   color: var(--bg);
 }
 
-.btn--primary:active {
+.btn--primary:active:not(:disabled) {
   background: var(--primary-active);
   color: var(--bg);
 }
@@ -4174,6 +4174,97 @@ html[data-theme="dark"] .about__wordmark--dark {
 
 .settings-row__actions .btn {
   padding: 0 var(--sp-3);
+}
+
+.settings-assoc__grid {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--sp-3);
+  row-gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.settings-assoc__chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--row-h);
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--control-bg);
+  color: var(--ink);
+  font-family: var(--ui-font);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: default;
+  user-select: none;
+  transition: background-color 50ms ease-out;
+}
+
+.settings-assoc__chip:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+}
+
+.settings-assoc__chip:active:not(:disabled) {
+  background: var(--control-bg-active);
+}
+
+.settings-assoc__chip:disabled {
+  opacity: 0.55;
+}
+
+.settings-assoc__badge {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--group-chevron);
+  color: var(--bg-raised);
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out;
+}
+
+.settings-assoc__badge svg {
+  width: 10px;
+  height: 10px;
+}
+
+.settings-assoc__icon-check {
+  display: none;
+}
+
+.settings-assoc__chip.is-associated .settings-assoc__badge {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.settings-assoc__chip.is-associated .settings-assoc__icon-check {
+  display: block;
+}
+
+.settings-assoc__chip.is-associated .settings-assoc__icon-cross {
+  display: none;
+}
+
+.settings-assoc__ext {
+  flex: none;
+  min-width: 44px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings-assoc__desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
 }
 
 .settings-assoc__hint:not([hidden]) {

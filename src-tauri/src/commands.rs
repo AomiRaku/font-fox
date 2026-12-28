@@ -568,8 +568,23 @@ pub fn set_viewer_associations(
 }
 
 #[tauri::command]
+pub fn set_viewer_association(
+    ext: String,
+    app_name: String,
+) -> Result<crate::file_assoc::FileAssociationStatus, String> {
+    crate::file_assoc::set_viewer_association(&ext, &app_name)
+}
+
+#[tauri::command]
 pub fn clear_viewer_associations() -> Result<crate::file_assoc::FileAssociationStatus, String> {
     crate::file_assoc::clear_viewer_associations()
+}
+
+#[tauri::command]
+pub fn clear_viewer_association(
+    ext: String,
+) -> Result<crate::file_assoc::FileAssociationStatus, String> {
+    crate::file_assoc::clear_viewer_association(&ext)
 }
 
 #[tauri::command]

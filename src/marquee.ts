@@ -98,6 +98,7 @@ const RULES: MarqueeRule[] = [
   { selector: ".install-progress__current", mode: "auto" },
   { selector: ".btn > span", mode: "auto" },
   { selector: ".icon-btn--labeled > span", mode: "auto" },
+  { selector: ".settings-assoc__desc", mode: "auto" },
 
   // 静态文本（不滚动）：仅柔边裁切
   { selector: ".search__placeholder", mode: "static" },

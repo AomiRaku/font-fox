@@ -211,9 +211,6 @@ pub struct Settings {
     /// 字体查看器独立主题模式（关闭跟随时生效）。
     #[serde(default = "default_theme")]
     pub viewer_theme: String,
-    /// 每次打开字体查看器时侧栏是否默认保持显示（关闭则保留上次状态）。
-    #[serde(default)]
-    pub viewer_keep_sidebar_open: bool,
     /// 字体查看器侧栏上次展开状态。
     #[serde(default = "default_true")]
     pub viewer_sidebar_open: bool,
@@ -292,7 +289,6 @@ impl Default for Settings {
             theme: default_theme(),
             viewer_follow_theme: true,
             viewer_theme: default_theme(),
-            viewer_keep_sidebar_open: false,
             viewer_sidebar_open: true,
             disable_mode: default_disable_mode(),
             disable_mode_next: String::new(),

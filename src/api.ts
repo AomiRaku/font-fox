@@ -59,8 +59,14 @@ export const api = {
   setViewerAssociations: (appName: string) =>
     invoke<FileAssociationStatus>("set_viewer_associations", { appName }),
 
+  setViewerAssociation: (ext: string, appName: string) =>
+    invoke<FileAssociationStatus>("set_viewer_association", { ext, appName }),
+
   clearViewerAssociations: () =>
     invoke<FileAssociationStatus>("clear_viewer_associations"),
+
+  clearViewerAssociation: (ext: string) =>
+    invoke<FileAssociationStatus>("clear_viewer_association", { ext }),
 
   openDefaultAppsSettings: () => invoke<void>("open_default_apps_settings"),
 

@@ -64,7 +64,7 @@
 | `src-tauri/src/install.rs` | 字体安装：原生文件/文件夹选择、目录递归扫描与元数据解析、重复检测、用户/系统字体安装与单次 UAC 提权工作进程 |
 | `src-tauri/src/elevation.rs` | 提权拉起自身子进程 |
 | `src-tauri/src/file_drop.rs` | 主窗口可控 Win32 OLE `IDropTarget`：按启用标志切换 `DROPEFFECT_COPY` / `DROPEFFECT_NONE`，并在拖入/离开/松手时向前端发送 `main-file-drop` 事件 |
-| `src-tauri/src/file_assoc.rs` | 字体查看器当前用户（`HKCU`）文件关联：注册/取消 `.ttf / .otf / .ttc / .otc / .woff / .woff2 / .fon / .fnt` 的 ProgID、`OpenWithProgids` 与 `RegisteredApplications`，保留系统字体默认图标与资源管理器缩略图预览扩展并调用 `SHChangeNotify` |
+| `src-tauri/src/file_assoc.rs` | 字体查看器当前用户（`HKCU`）文件关联：注册/取消 `.ttf / .otf / .ttc / .otc / .woff / .woff2 / .fon / .fnt` 的 ProgID、`OpenWithProgids` 与 `RegisteredApplications`，写入内嵌于 `fontfox-viewer.exe` 的自定义格式图标并保留资源管理器缩略图预览扩展，调用 `SHChangeNotify` 刷新 |
 | `src-tauri/src/fontchange.rs` | `WM_FONTCHANGE` 广播（后台线程） |
 | `src-tauri/src/config.rs` | `config.ini` 解析与原子写 |
 | `src-tauri/src/settings.rs` | 设置校验（枚举值、默认值） |
@@ -99,9 +99,11 @@
 | `set_theme` | `theme` | （查看器）更新主题模式（`system` / `light` / `dark`）并写回 `config.ini`：`ViewerFollowTheme` 为 `true` 时同时更新 `Theme` 与 `ViewerTheme`，否则仅更新 `ViewerTheme`，由 `theme` 监听线程同步至对应运行中窗口 |
 | `set_viewer_sidebar_open` | `open` | （查看器）持久化查看器侧栏上次显示 / 隐藏状态（`ViewerSidebarOpen`）至 `config.ini` |
 | `set_main_drop_enabled` | `enabled` | （主程序）动态切换主窗口原生文件拖放是否接受文件（关闭时拖放光标为系统禁用态） |
-| `viewer_association_status` | — | （主程序）查询字体查看器当前用户文件关联状态（是否已关联、是否存在残留项、受 `UserChoice` 覆盖的扩展名与受支持扩展名列表） |
-| `set_viewer_associations` | `appName` | （主程序）将受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标（内嵌于 `fontfox-viewer.exe` 资源 ID `32520..32527`）并保留系统缩略图预览，返回最新状态 |
+| `viewer_association_status` | — | （主程序）查询字体查看器当前用户文件关联状态（是否全部已关联、是否存在残留项、已关联扩展名、受 `UserChoice` 覆盖的扩展名与受支持扩展名列表） |
+| `set_viewer_associations` | `appName` | （主程序）将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标（内嵌于 `fontfox-viewer.exe` 资源 ID `32520..32527`）并保留系统缩略图预览，返回最新状态 |
+| `set_viewer_association` | `ext, appName` | （主程序）将单个受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并保留系统缩略图预览，返回最新状态 |
 | `clear_viewer_associations` | — | （主程序）取消全部由 FontFox 写入的字体查看器文件关联并恢复系统默认，返回最新状态 |
+| `clear_viewer_association` | `ext` | （主程序）取消单个受支持字体格式由 FontFox 写入的文件关联并恢复系统默认（若已无任何格式关联，同步清理应用注册项），返回最新状态 |
 | `open_default_apps_settings` | — | （主程序）通过 `ms-settings:defaultapps` 打开 Windows 默认应用设置页（已注册时直达 FontFox 字体查看器条目） |
 | `launch_main_app` | — | （查看器）激活已运行的 `fontfox.exe` 主窗口至前台，未运行时启动同目录 `fontfox.exe` |
 | `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
@@ -190,5 +192,5 @@
 ## 构建
 
 - 前端：`vite build` → `dist/`，由 Tauri 打包进应用资源。
-- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..103`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe` 的 Win32 资源（保留原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
+- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` / `.fon` / `.fnt` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..104`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe` 的 Win32 资源（保留原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
 - 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe` 和 `fontfox-viewer.exe`。主程序与安装模块图标来自 `bundle.icon`，字体查看器及 8 个关联格式图标均内嵌于 `fontfox-viewer.exe`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。

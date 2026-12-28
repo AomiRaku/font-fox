@@ -89,9 +89,6 @@ pub fn load() -> Settings {
     } else {
         settings.viewer_theme = settings.theme.clone();
     }
-    if let Some(v) = entry(&entries, "ViewerKeepSidebarOpen") {
-        settings.viewer_keep_sidebar_open = v.eq_ignore_ascii_case("true");
-    }
     if let Some(v) = entry(&entries, "ViewerSidebarOpen") {
         settings.viewer_sidebar_open = v.eq_ignore_ascii_case("true");
     }
@@ -166,7 +163,6 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          Theme={}\r\n\
          ViewerFollowTheme={}\r\n\
          ViewerTheme={}\r\n\
-         ViewerKeepSidebarOpen={}\r\n\
          ViewerSidebarOpen={}\r\n\
          Language={}\r\n\
          DetailOpen={}\r\n\
@@ -186,7 +182,6 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         one_line(&settings.theme),
         settings.viewer_follow_theme,
         one_line(&settings.viewer_theme),
-        settings.viewer_keep_sidebar_open,
         settings.viewer_sidebar_open,
         one_line(&settings.language),
         settings.detail_open,

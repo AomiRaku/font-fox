@@ -519,7 +519,7 @@ async function boot(): Promise<void> {
       if (activeThemeMode() === mode) return;
       applyThemeChange(mode, true);
     },
-    initialSidebarOpen: settings.viewerKeepSidebarOpen ? true : settings.viewerSidebarOpen,
+    initialSidebarOpen: settings.viewerSidebarOpen,
     onSidebarOpenChange: (open) => {
       settings.viewerSidebarOpen = open;
       void api.setViewerSidebarOpen(open).catch(() => undefined);
