@@ -67,9 +67,15 @@ pub fn load() -> Library {
 
 /// 写入：加锁并先写唯一临时文件再替换，避免并发竞态或中途崩溃留下半个文件。
 pub fn save(library: &Library) -> Result<(), String> {
+    if crate::config::is_config_save_suppressed() {
+        return Ok(());
+    }
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "Library save lock is unavailable".to_string())?;
+    if crate::config::is_config_save_suppressed() {
+        return Ok(());
+    }
     ensure_dir().map_err(|err| format!("Unable to create config directory: {err}"))?;
     let text = serde_json::to_string_pretty(library)
         .map_err(|err| format!("Serialization failed: {err}"))?;

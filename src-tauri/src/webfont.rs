@@ -429,9 +429,16 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut x_mins_by_glyf: Vec<Option<Vec<i16>>> = vec![None; num_tables];
     let mut index_format_by_glyf: Vec<Option<u16>> = vec![None; num_tables];
 
-    // 第一轮：复制未变换的表，并还原所有变换后的 glyf / loca 对。
+    // 第一轮：复制未变换的表，并还原所有变换后的 glyf / loca 对（累计体积受 MAX_DECOMPRESSED_BYTES 上限约束）。
+    let mut total_reconstructed: usize = 0;
     for i in 0..num_tables {
         if !dir[i].transformed {
+            total_reconstructed = total_reconstructed
+                .checked_add(slices[i].len())
+                .ok_or_else(|| "Decoded WOFF2 tables exceed size limit".to_string())?;
+            if total_reconstructed > MAX_DECOMPRESSED_BYTES {
+                return Err("Decoded WOFF2 tables exceed size limit".to_string());
+            }
             decoded_tables[i] = Some(slices[i].to_vec());
         }
     }
@@ -451,6 +458,13 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
                 if decoded_tables[gi].is_none() {
                     let (glyf_bytes, loca_bytes, x_mins, actual_index_format) =
                         reconstruct_glyf_loca(slices[gi])?;
+                    total_reconstructed = total_reconstructed
+                        .checked_add(glyf_bytes.len())
+                        .and_then(|v| v.checked_add(loca_bytes.len()))
+                        .ok_or_else(|| "Decoded WOFF2 tables exceed size limit".to_string())?;
+                    if total_reconstructed > MAX_DECOMPRESSED_BYTES {
+                        return Err("Decoded WOFF2 tables exceed size limit".to_string());
+                    }
                     decoded_tables[gi] = Some(glyf_bytes);
                     loca_by_glyf[gi] = Some(loca_bytes.clone());
                     decoded_tables[li] = Some(loca_bytes);

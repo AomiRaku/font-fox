@@ -1512,11 +1512,6 @@ textarea:disabled {
   opacity: 0.45;
 }
 
-.modal__footer .btn svg {
-  width: 22px;
-  height: 22px;
-}
-
 .btn:active:not(:disabled) {
   background: var(--control-bg-active);
   color: var(--ink);
@@ -5436,7 +5431,6 @@ html[data-mica="full"] .viewer-canvas {
   width: 20px;
   height: 20px;
   border-width: 2px;
-  color: var(--ink-soft);
 }
 
 .viewer-loading__text {

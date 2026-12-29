@@ -118,12 +118,38 @@ pub fn delete_with_elevation(
     outcome
 }
 
-/// 给含空格的路径加引号（ShellExecuteEx 的 lpParameters 需要自行处理）。
-fn quote(path: &Path) -> String {
-    let text = path.as_os_str().to_string_lossy().to_string();
-    if text.contains(' ') {
-        format!("\"{}\"", text)
-    } else {
-        text
+/// 按 Windows `CommandLineToArgvW` 规则转义单个命令行参数。
+pub(crate) fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"')) {
+        return arg.to_string();
     }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn quote(path: &Path) -> String {
+    quote_win_arg(&path.as_os_str().to_string_lossy())
 }

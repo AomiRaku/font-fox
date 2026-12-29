@@ -863,14 +863,9 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
         };
       });
 
+      let nextUnprocessed = 0;
       for (let i = 0; i < selectedList.length; i += 1) {
         if (await waitCancelGate()) {
-          for (let j = i; j < selectedList.length; j += 1) {
-            failed.push({
-              candidate: selectedList[j],
-              reason: t("install.reasonCancelled"),
-            });
-          }
           break;
         }
 
@@ -890,17 +885,12 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
           if (result.status === "installed") {
             installed.push(candidate);
             processed += 1;
+            nextUnprocessed = i + 1;
             updateProgress();
             break;
           }
 
           if (await waitCancelGate()) {
-            for (let j = i; j < selectedList.length; j += 1) {
-              failed.push({
-                candidate: selectedList[j],
-                reason: t("install.reasonCancelled"),
-              });
-            }
             break;
           }
 
@@ -912,6 +902,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
             if (duplicatePolicy === "skip") {
               failed.push({ candidate, reason: t("install.reasonDuplicateSkipped") });
               processed += 1;
+              nextUnprocessed = i + 1;
               updateProgress();
               break;
             }
@@ -920,12 +911,6 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
             });
             dismissActivePrompt = null;
             if (choice.cancelled || (await waitCancelGate())) {
-              for (let j = i; j < selectedList.length; j += 1) {
-                failed.push({
-                  candidate: selectedList[j],
-                  reason: t("install.reasonCancelled"),
-                });
-              }
               break;
             }
             if (choice.applyAll) {
@@ -937,6 +922,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
             }
             failed.push({ candidate, reason: t("install.reasonDuplicateSkipped") });
             processed += 1;
+            nextUnprocessed = i + 1;
             updateProgress();
             break;
           }
@@ -944,6 +930,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
           if (errorPolicy === "skip") {
             failed.push({ candidate, reason: result.message });
             processed += 1;
+            nextUnprocessed = i + 1;
             updateProgress();
             break;
           }
@@ -961,12 +948,6 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
           });
           dismissActivePrompt = null;
           if (choice.cancelled || (await waitCancelGate())) {
-            for (let j = i; j < selectedList.length; j += 1) {
-              failed.push({
-                candidate: selectedList[j],
-                reason: t("install.reasonCancelled"),
-              });
-            }
             break;
           }
           if (choice.applyAll) {
@@ -978,11 +959,20 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
           }
           failed.push({ candidate, reason: result.message });
           processed += 1;
+          nextUnprocessed = i + 1;
           updateProgress();
           break;
         }
 
         if (cancelled) break;
+      }
+      if (cancelled) {
+        for (let j = nextUnprocessed; j < selectedList.length; j += 1) {
+          failed.push({
+            candidate: selectedList[j],
+            reason: t("install.reasonCancelled"),
+          });
+        }
       }
     } finally {
       finished = true;

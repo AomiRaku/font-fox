@@ -105,13 +105,15 @@
 | `set_theme` | `theme` | （查看器）更新主题模式（`system` / `light` / `dark`）并写回 `config.ini`：`ViewerFollowTheme` 为 `true` 时同时更新 `Theme` 与 `ViewerTheme`，否则仅更新 `ViewerTheme`，由 `theme` 监听线程同步至对应运行中窗口 |
 | `set_viewer_sidebar_open` | `open` | （查看器）持久化查看器侧栏上次显示 / 隐藏状态（`ViewerSidebarOpen`）至 `config.ini` |
 | `set_main_drop_enabled` | `enabled` | （主程序）动态切换主窗口原生文件拖放是否接受文件（关闭时拖放光标为系统禁用态） |
-| `viewer_association_status` | — | （主程序）查询字体查看器当前用户文件关联状态（是否全部已关联、是否存在残留项、已关联扩展名、受 `UserChoice` 覆盖的扩展名与受支持扩展名列表） |
-| `set_viewer_associations` | `appName` | （主程序）将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标（内嵌于 `fontfox-viewer.exe` 资源 ID `32520..32527`）并保留系统缩略图预览，返回最新状态 |
+| `viewer_association_status` | — | （主程序 / 查看器）查询字体查看器当前用户文件关联状态（是否全部已关联、是否存在残留项、已关联扩展名、受 `UserChoice` 覆盖的扩展名与受支持扩展名列表） |
+| `set_viewer_associations` | `appName` | （主程序 / 查看器）将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标（内嵌于 `fontfox-viewer.exe` 资源 ID `32520..32527`）并保留系统缩略图预览，返回最新状态 |
 | `set_viewer_association` | `ext, appName` | （主程序）将单个受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并保留系统缩略图预览，返回最新状态 |
 | `clear_viewer_associations` | — | （主程序）取消全部由 FontFox 写入的字体查看器文件关联并恢复系统默认，返回最新状态 |
 | `clear_viewer_association` | `ext` | （主程序）取消单个受支持字体格式由 FontFox 写入的文件关联并恢复系统默认（若已无任何格式关联，同步清理应用注册项），返回最新状态 |
 | `set_font_thumbnails_disabled` | `disabled` | （主程序）启用或禁用 Windows 字体文件图标缩略图（同步维护 `FontFox.Viewer.*` 与系统内置字体 ProgID 的 `IExtractImage` 缩略图处理器并写入 `DisableFontThumbnails`），触发 `SHChangeNotify` 即时生效 |
-| `open_default_apps_settings` | — | （主程序）通过 `ms-settings:defaultapps` 打开 Windows 默认应用设置页（已注册时直达 FontFox 字体查看器条目） |
+| `open_default_apps_settings` | — | （主程序 / 查看器）通过 `ms-settings:defaultapps` 打开 Windows 默认应用设置页（已注册时直达 FontFox 字体查看器条目） |
+| `record_viewer_launch` | — | （查看器）原子递增 `config.ini` 中的 `ViewerLaunchCount` 并返回递增后的启动次数（用于仅在第 3 次启动时触发默认关联提示） |
+| `reset_viewer_launch_count` | — | （主程序）将 `config.ini` 中的 `ViewerLaunchCount` 清零（随「重置首次功能指引」触发） |
 | `launch_main_app` | — | （查看器）激活已运行的 `fontfox.exe` 主窗口至前台，未运行时启动同目录 `fontfox.exe` |
 | `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
 | `take_initial_install_paths` | — | （安装程序）读取并清空命令行传入的初始文件/文件夹路径 |
@@ -178,7 +180,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`[general]` 存 `viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`onboardingDone`（预览文字只在会话内，不写入配置）；`[window]` 存主窗口与字体查看器上次的常规尺寸及最大化状态（`MainWindowWidth`、`MainWindowHeight`、`MainWindowMaximized`、`ViewerWindowWidth`、`ViewerWindowHeight`、`ViewerWindowMaximized`）。
+- `config.ini`：`[general]` 存 `viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`onboardingDone`、`ViewerLaunchCount`（预览文字只在会话内，不写入配置）；`[window]` 存主窗口与字体查看器上次的常规尺寸及最大化状态（`MainWindowWidth`、`MainWindowHeight`、`MainWindowMaximized`、`ViewerWindowWidth`、`ViewerWindowHeight`、`ViewerWindowMaximized`）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。
 - 配置与字体单在 `%USERPROFILE%\.FontFox\`，随用户数据删除；语言包在 exe 同级 `lang/`，随安装目录删除。

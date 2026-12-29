@@ -11,11 +11,11 @@
     "prebuild": "node tools/copy-lang.mjs both && node tools/gen-nsis-version.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "third-party": "pwsh -NoProfile -File tools/gen-third-party.ps1",
+    "third-party": "node tools/run-ps.mjs tools/gen-third-party.ps1",
     "tauri": "tauri",
-    "tauri:dev": "cargo build --manifest-path src-tauri/Cargo.toml --bin fontfox-installer --bin fontfox-viewer --bin fontfox-elevator && pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile debug && tauri dev",
+    "tauri:dev": "cargo build --manifest-path src-tauri/Cargo.toml --bin fontfox-installer --bin fontfox-viewer --bin fontfox-elevator && node tools/run-ps.mjs tools/apply-viewer-icon.ps1 -Profile debug && tauri dev",
     "tauri:build": "tauri build && node tools/rename-installer.mjs",
-    "tauri:build:exe": "tauri build --no-bundle && pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile release"
+    "tauri:build:exe": "tauri build --no-bundle && node tools/run-ps.mjs tools/apply-viewer-icon.ps1 -Profile release"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

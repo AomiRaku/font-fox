@@ -3,14 +3,10 @@
 
 //! 将字体文件导出到用户选择的位置。
 
-use std::ffi::OsString;
 use std::fs;
-use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,31 +82,12 @@ fn target_name(item: &ExportItem, source: &Path) -> String {
     format!("{}.{}", safe_file_name(&item.file_name), extension)
 }
 
-fn desktop_dir() -> Option<PathBuf> {
-    let mut raw: *mut u16 = std::ptr::null_mut();
-    let result =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, std::ptr::null_mut(), &mut raw) };
-    if result < 0 || raw.is_null() {
-        return None;
-    }
-    let mut length = 0usize;
-    unsafe {
-        while *raw.add(length) != 0 {
-            length += 1;
-        }
-    }
-    let path = PathBuf::from(OsString::from_wide(unsafe {
-        std::slice::from_raw_parts(raw, length)
-    }));
-    unsafe { CoTaskMemFree(raw.cast()) };
-    Some(path)
-}
 fn save_dialog(
     source: &Path,
     labels: &ExportLabels,
     name: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let folder = desktop_dir().or_else(|| source.parent().map(Path::to_path_buf));
+    let folder = crate::desktop_folder().or_else(|| source.parent().map(Path::to_path_buf));
     let mut dialog = FileDialog::new()
         .add_filter(&labels.font_files, &["ttf", "otf", "ttc", "fon", "fnt"])
         .add_filter(&labels.all_files, &["*"])
@@ -124,7 +101,7 @@ fn save_dialog(
 
 fn folder_dialog(labels: &ExportLabels) -> Result<Option<PathBuf>, String> {
     let mut dialog = FileDialog::new().set_title(&labels.folder_title);
-    if let Some(desktop) = desktop_dir() {
+    if let Some(desktop) = crate::desktop_folder() {
         dialog = dialog.set_directory(desktop);
     }
     Ok(dialog.pick_folder())

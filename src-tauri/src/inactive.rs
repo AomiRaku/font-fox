@@ -127,7 +127,7 @@ pub fn hide(entries: &[FontEntry]) -> Result<usize, String> {
 }
 
 /// 把给定字体从隐藏列表移除。返回实际移除的条目数。
-/// 优先只移除样式级标识；仅当某字体没有样式级命中（即由系统按家族名隐藏）时才移除家族名键。
+/// 同时清除命中的样式级键与家族名键，避免二者并存时只删其一导致字重仍保持隐藏。
 pub fn show(entries: &[FontEntry]) -> Result<usize, String> {
     let style_sets: Vec<Vec<String>> = entries.iter().map(InactiveSet::style_keys).collect();
     let family_keys: Vec<String> = entries
@@ -140,14 +140,12 @@ pub fn show(entries: &[FontEntry]) -> Result<usize, String> {
         let existing: HashSet<String> = items.iter().map(|s| normalize(s)).collect();
         let mut to_remove: HashSet<String> = HashSet::new();
         for (styles, family) in style_sets.iter().zip(family_keys.iter()) {
-            let mut matched_style = false;
             for key in styles {
                 if existing.contains(key) {
                     to_remove.insert(key.clone());
-                    matched_style = true;
                 }
             }
-            if !matched_style && !family.is_empty() && existing.contains(family) {
+            if !family.is_empty() && existing.contains(family) {
                 to_remove.insert(family.clone());
             }
         }

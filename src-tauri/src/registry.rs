@@ -327,11 +327,6 @@ pub fn is_elevated() -> bool {
         .is_ok()
 }
 
-/// 应用数据目录：`%USERPROFILE%\.FontFox`。
-pub fn app_data_dir() -> PathBuf {
-    crate::config::app_dir()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

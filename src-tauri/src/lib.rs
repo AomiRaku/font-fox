@@ -35,8 +35,8 @@ pub mod update;
 pub mod viewer;
 pub mod webfont;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use commands::AppState;
 
@@ -136,6 +136,7 @@ pub fn run() {
             commands::clear_viewer_association,
             commands::set_font_thumbnails_disabled,
             commands::open_default_apps_settings,
+            commands::reset_viewer_launch_count,
             commands::reveal_window,
             mica::mica_supported,
             mica::set_window_mica,
@@ -355,6 +356,10 @@ pub fn run_viewer() {
             commands::get_settings,
             commands::set_theme,
             commands::set_viewer_sidebar_open,
+            commands::record_viewer_launch,
+            commands::viewer_association_status,
+            commands::set_viewer_associations,
+            commands::open_default_apps_settings,
             commands::system_theme,
             commands::system_locale,
             commands::list_languages,
@@ -400,7 +405,7 @@ pub fn restore_fonts_for_uninstall_with_retry() -> Result<usize, String> {
 }
 
 /// 获取用户真实的桌面路径（兼容 OneDrive 重定向与自定义桌面位置）。
-fn desktop_folder() -> Option<std::path::PathBuf> {
+pub(crate) fn desktop_folder() -> Option<std::path::PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath};
 
@@ -609,7 +614,13 @@ fn resolve_remembered_window_size(
     ((init_w, init_h), (min_w, min_h), bounds)
 }
 
-/// 监听窗口尺寸与最大化状态变化，防抖持久化并在关闭时即时落盘。
+struct ResizeDebounce {
+    pending: Option<config::WindowBounds>,
+    seq: u64,
+    stopped: bool,
+}
+
+/// 监听窗口尺寸与最大化状态变化，单工作线程防抖持久化并在关闭时取消挂起任务后即时落盘。
 fn attach_window_size_memory(
     window: &tauri::WebviewWindow,
     kind: config::WindowKind,
@@ -620,7 +631,53 @@ fn attach_window_size_memory(
         START_MAXIMIZED.store(true, Ordering::SeqCst);
     }
     let bounds = Arc::new(Mutex::new(initial));
-    let save_seq = Arc::new(AtomicU64::new(0));
+    let debounce = Arc::new((
+        Mutex::new(ResizeDebounce {
+            pending: None,
+            seq: 0,
+            stopped: false,
+        }),
+        Condvar::new(),
+    ));
+    let worker_debounce = Arc::clone(&debounce);
+    std::thread::spawn(move || {
+        let (lock, cvar) = &*worker_debounce;
+        let Ok(mut state) = lock.lock() else {
+            return;
+        };
+        loop {
+            while state.pending.is_none() && !state.stopped {
+                let Ok(next) = cvar.wait(state) else {
+                    return;
+                };
+                state = next;
+            }
+            if state.stopped {
+                return;
+            }
+            let target_seq = state.seq;
+            let Ok((next, _)) =
+                cvar.wait_timeout(state, std::time::Duration::from_millis(450))
+            else {
+                return;
+            };
+            state = next;
+            if state.stopped {
+                return;
+            }
+            if state.seq == target_seq {
+                if let Some(snapshot) = state.pending.take() {
+                    drop(state);
+                    let _ = config::save_window_bounds(kind, snapshot);
+                    let Ok(relocked) = lock.lock() else {
+                        return;
+                    };
+                    state = relocked;
+                }
+            }
+        }
+    });
+
     let flushed = Arc::new(AtomicBool::new(false));
     let win_handle = window.clone();
 
@@ -657,18 +714,25 @@ fn attach_window_size_memory(
                 }
             };
             if let Some(snapshot) = next {
-                let seq = save_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                let seq_ref = Arc::clone(&save_seq);
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(450));
-                    if seq_ref.load(Ordering::SeqCst) == seq {
-                        let _ = config::save_window_bounds(kind, snapshot);
+                let (lock, cvar) = &*debounce;
+                if let Ok(mut d) = lock.lock() {
+                    if !d.stopped {
+                        d.pending = Some(snapshot);
+                        d.seq = d.seq.wrapping_add(1);
+                        cvar.notify_one();
                     }
-                });
+                }
             }
         }
         tauri::WindowEvent::CloseRequested { .. } => {
             flushed.store(true, Ordering::SeqCst);
+            let (lock, cvar) = &*debounce;
+            if let Ok(mut d) = lock.lock() {
+                d.pending = None;
+                d.seq = d.seq.wrapping_add(1);
+                d.stopped = true;
+                cvar.notify_one();
+            }
             let snapshot = {
                 let Ok(mut guard) = bounds.lock() else {
                     return;
@@ -683,6 +747,13 @@ fn attach_window_size_memory(
             let _ = config::save_window_bounds(kind, snapshot);
         }
         tauri::WindowEvent::Destroyed => {
+            let (lock, cvar) = &*debounce;
+            if let Ok(mut d) = lock.lock() {
+                d.pending = None;
+                d.seq = d.seq.wrapping_add(1);
+                d.stopped = true;
+                cvar.notify_one();
+            }
             if !flushed.swap(true, Ordering::SeqCst) {
                 if let Ok(guard) = bounds.lock() {
                     let _ = config::save_window_bounds(kind, *guard);

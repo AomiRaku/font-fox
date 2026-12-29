@@ -223,9 +223,22 @@ fn ensure_file_available(path: &Path) -> Result<(), String> {
 
 /// 禁用：移文件 → 删注册表值。先做预检；执行中任何一步失败，回滚本次已做的全部改动并返回错误。
 pub fn disable(entries: &[FontEntry]) -> Result<usize, String> {
-    // 预检：作用域与文件存在性，避免做到一半才发现必然失败
+    let mut records = read_records_checked()?;
+    let existing_ids: std::collections::HashSet<String> =
+        records.iter().map(|r| r.id.clone()).collect();
+    let quarantine_root = quarantine_dir()
+        .canonicalize()
+        .unwrap_or_else(|_| quarantine_dir());
+
+    // 去重并过滤已在禁用清单中的条目；同一批次内禁止重复隔离同一个共享文件（如多 face .ttc）
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut unique_entries: Vec<&FontEntry> = Vec::with_capacity(entries.len());
     let mut preflight: Vec<String> = Vec::new();
     for entry in entries {
+        if !seen_ids.insert(entry.id.clone()) || existing_ids.contains(&entry.id) {
+            continue;
+        }
         if entry.scope != Scope::User {
             preflight.push(format!(
                 "“{}” is in system scope; dynamic mode does not support it",
@@ -233,22 +246,40 @@ pub fn disable(entries: &[FontEntry]) -> Result<usize, String> {
             ));
             continue;
         }
-        if !PathBuf::from(&entry.path).is_file() {
+        let source = PathBuf::from(&entry.path);
+        if !source.is_file() {
             preflight.push(format!("Font file for “{}” does not exist", entry.family));
             continue;
         }
-        if let Err(err) = ensure_file_available(Path::new(&entry.path)) {
-            preflight.push(err);
+        if let Ok(canon) = source.canonicalize() {
+            if canon.starts_with(&quarantine_root) {
+                continue;
+            }
+            let path_key = canon.to_string_lossy().to_lowercase();
+            if !seen_paths.insert(path_key) {
+                preflight.push(format!(
+                    "“{}” shares a font collection file with another item in this batch",
+                    entry.family
+                ));
+                continue;
+            }
         }
+        if let Err(err) = ensure_file_available(&source) {
+            preflight.push(err);
+            continue;
+        }
+        unique_entries.push(entry);
     }
     if !preflight.is_empty() {
         return Err(preflight.join("；"));
     }
+    if unique_entries.is_empty() {
+        return Ok(0);
+    }
 
-    let mut records = read_records_checked()?;
     let mut applied: Vec<DisabledRecord> = Vec::new();
 
-    for entry in entries {
+    for entry in unique_entries {
         let source = PathBuf::from(&entry.path);
         let target = unique_target(&entry.file_name);
         remove_font_resource(&source);
@@ -654,14 +685,28 @@ pub fn adopt(paths: &[String]) -> Result<usize, String> {
             .filter(|f| !f.is_empty())
             .unwrap_or_else(|| stem.clone());
         let style = meta.as_ref().map(|m| m.style.clone()).unwrap_or_default();
-        let value_name = if style.is_empty() {
+        let base_value = if style.is_empty() {
             format!("{} (TrueType)", family)
         } else {
             format!("{} {} (TrueType)", family, style)
         };
-        let id = format!("user:{}", value_name.to_lowercase());
+        let mut value_name = base_value.clone();
+        let mut id = format!("user:{}", value_name.to_lowercase());
         if records.iter().any(|record| record.id == id) {
-            continue;
+            let disambiguated = format!("{} [{}] (TrueType)", base_value.trim_end_matches(" (TrueType)"), stem);
+            value_name = disambiguated;
+            id = format!("user:{}", value_name.to_lowercase());
+            let mut suffix = 2usize;
+            while records.iter().any(|record| record.id == id) {
+                value_name = format!(
+                    "{} [{}-{}] (TrueType)",
+                    base_value.trim_end_matches(" (TrueType)"),
+                    stem,
+                    suffix
+                );
+                id = format!("user:{}", value_name.to_lowercase());
+                suffix += 1;
+            }
         }
         let source_path = crate::registry::user_font_dir().join(&file_name);
         let stored_path = quarantine_dir().join(&file_name);

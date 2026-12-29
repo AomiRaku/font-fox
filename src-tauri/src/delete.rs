@@ -27,7 +27,7 @@ enum FileDeleteOutcome {
 
 /// 待清理清单文件：`%USERPROFILE%\.FontFox\pending-delete.json`
 pub fn pending_file() -> std::path::PathBuf {
-    registry::app_data_dir().join("pending-delete.json")
+    crate::config::app_dir().join("pending-delete.json")
 }
 
 fn load_pending() -> Vec<PendingDelete> {
@@ -91,14 +91,38 @@ fn remove_gdi_font(path: &Path) {
     }
 }
 
-fn schedule_delete_on_reboot(path: &Path) {
+fn schedule_delete_on_reboot(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) != 0 }
+}
+
+/// 检查两个作用域的注册表中是否仍有其他条目指向同一字体文件（例如多 face `.ttc` 集合）。
+fn file_still_referenced_in_registry(target: &Path) -> bool {
+    let target_norm = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf())
+        .to_string_lossy()
+        .to_lowercase();
+    for scope in [Scope::System, Scope::User] {
+        let Ok(values) = registry::read_font_values(scope) else {
+            continue;
+        };
+        for value in values {
+            let resolved = registry::resolve_font_path(scope, &value.data);
+            let norm = resolved
+                .canonicalize()
+                .unwrap_or(resolved)
+                .to_string_lossy()
+                .to_lowercase();
+            if norm == target_norm {
+                return true;
+            }
+        }
     }
+    false
 }
 
 fn try_remove_file(path: &Path) -> FileDeleteOutcome {
@@ -189,18 +213,28 @@ fn delete_entries_inner(entries: &[FontEntry], elevated: bool, subproc: bool) ->
             }
         }
 
-        // 2. 文件：先从 GDI 卸载释放句柄再删除，系统字体锁定则登记重启后删除
-        if entry.exists {
+        // 2. 文件：若无其他注册表条目引用该共享文件，先从 GDI 卸载释放句柄再删除
+        if entry.exists && !file_still_referenced_in_registry(path) {
             remove_gdi_font(path);
             match try_remove_file(path) {
                 FileDeleteOutcome::Removed | FileDeleteOutcome::Missing => item.file_removed = true,
-                FileDeleteOutcome::Locked | FileDeleteOutcome::Denied => {
+                FileDeleteOutcome::Locked => {
                     item.file_locked = true;
                     if !subproc && entry.scope == Scope::User {
                         register_pending(path, &entry.family);
-                    } else if entry.scope == Scope::System {
-                        schedule_delete_on_reboot(path);
+                    } else if entry.scope == Scope::System && !schedule_delete_on_reboot(path) {
+                        let msg = format!(
+                            "Unable to schedule locked file “{}” for deletion on reboot.",
+                            entry.family
+                        );
+                        item.error = Some(msg.clone());
+                        report.errors.push(msg);
                     }
+                }
+                FileDeleteOutcome::Denied => {
+                    let msg = format!("Permission denied while deleting file for “{}”.", entry.family);
+                    item.error = Some(msg.clone());
+                    report.errors.push(msg);
                 }
             }
         }

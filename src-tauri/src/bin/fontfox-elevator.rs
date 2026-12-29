@@ -69,16 +69,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, DrawIconEx, EnableMenuItem, EnumWindows, FindWindowW,
     FlashWindowEx, GetClientRect, GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMenu,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsDialogMessageW,
-    IsIconic, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, ASFW_ANY, BM_SETSTYLE,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DI_NORMAL, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY,
-    GWLP_USERDATA, HICON, IDC_ARROW, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, MB_DEFBUTTON2,
+    IsIconic, IsWindow, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, ASFW_ANY,
+    BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DI_NORMAL, FLASHWINFO, FLASHW_TIMERNOFG,
+    FLASHW_TRAY, GWLP_USERDATA, HICON, IDC_ARROW, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, MB_DEFBUTTON2,
     MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MSG,
     NONCLIENTMETRICSW, SC_CLOSE, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_COMMAND,
     WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUIT, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
     WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED,
     WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
@@ -522,7 +522,7 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
         let title_text = strings.get("slowTitle", "Download Too Slow?");
         let body_text = strings.get(
             "slowBody",
-            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other, switch the update source to “Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
+            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other, switch the update source to “GitHub Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
         );
         let ok_text = strings.get("btnOk", "OK");
 
@@ -659,9 +659,13 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
         SetFocus(ok_btn);
 
         let mut msg: MSG = std::mem::zeroed();
-        while !state.done && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_QUIT {
+        while !state.done {
+            let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if ret == 0 {
                 PostQuitMessage(msg.wParam as i32);
+                break;
+            }
+            if ret < 0 {
                 break;
             }
             if IsDialogMessageW(dlg, &msg) == 0 {
@@ -670,8 +674,14 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
             }
         }
 
+        if IsWindow(dlg) != 0 {
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
+            DestroyWindow(dlg);
+        }
         EnableWindow(owner, TRUE);
-        SetForegroundWindow(owner);
+        if IsWindow(owner) != 0 {
+            SetForegroundWindow(owner);
+        }
         DeleteObject(font as _);
         DeleteObject(bg_brush as _);
         DeleteObject(footer_brush as _);
@@ -1270,19 +1280,16 @@ where
         let _ = std::fs::remove_file(&part_path);
         return DownloadOutcome::Failed("Downloaded installer is incomplete".to_string());
     }
-    if !elevator::is_valid_pe_exe(&part_path) {
-        // 先检查前两字节是否为 MZ（part_path 扩展名是 .part，直接读魔数）
-        let valid_mz = File::open(&part_path)
-            .and_then(|mut f| {
-                use std::io::Read;
-                let mut m = [0u8; 2];
-                f.read_exact(&mut m).map(|_| &m == b"MZ")
-            })
-            .unwrap_or(false);
-        if !valid_mz {
-            let _ = std::fs::remove_file(&part_path);
-            return DownloadOutcome::Failed("Downloaded installer format is invalid".to_string());
-        }
+    let valid_mz = File::open(&part_path)
+        .and_then(|mut f| {
+            use std::io::Read;
+            let mut m = [0u8; 2];
+            f.read_exact(&mut m).map(|_| &m == b"MZ")
+        })
+        .unwrap_or(false);
+    if !valid_mz {
+        let _ = std::fs::remove_file(&part_path);
+        return DownloadOutcome::Failed("Downloaded installer format is invalid".to_string());
     }
 
     let _ = std::fs::remove_file(&final_path);
@@ -1429,9 +1436,21 @@ fn launch_installer_interactive(installer: &Path) {
 
 /// 通过资源管理器外壳令牌以普通（非提权）用户权限启动新版 `fontfox.exe`。
 fn launch_as_desktop_user(exe: &Path, work_dir: &Path) {
+    if !elevator::is_valid_pe_exe(exe) {
+        return;
+    }
     unsafe {
         AllowSetForegroundWindow(ASFW_ANY);
         if try_launch_via_shell_token(exe, work_dir) {
+            return;
+        }
+        // 外壳令牌不可用时仅在确认可执行文件位于安装目录内且为 fontfox.exe 时兜底启动
+        let is_expected_exe = exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case("fontfox.exe"))
+            .unwrap_or(false);
+        if !is_expected_exe {
             return;
         }
         let verb = wide("open");
@@ -1661,6 +1680,12 @@ fn spawn_download_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
 
         match outcome {
             DownloadOutcome::Done(path) => {
+                if shared.cancelled.load(Ordering::SeqCst) {
+                    let _ = std::fs::remove_file(&path);
+                    shared.worker_running.store(false, Ordering::SeqCst);
+                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                    return;
+                }
                 if let Ok(mut slot) = shared.downloaded_installer.lock() {
                     *slot = Some(path);
                 }
@@ -1690,12 +1715,20 @@ fn spawn_download_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
                     }
                 }
                 shared.worker_running.store(false, Ordering::SeqCst);
+                if shared.cancelled.load(Ordering::SeqCst) {
+                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                }
             }
             DownloadOutcome::Cancelled => {
                 shared.worker_running.store(false, Ordering::SeqCst);
                 unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
             }
             DownloadOutcome::Failed(_detail) => {
+                if shared.cancelled.load(Ordering::SeqCst) {
+                    shared.worker_running.store(false, Ordering::SeqCst);
+                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                    return;
+                }
                 let body = if elevator::is_mainland_china_env() {
                     shared.strings.get(
                         "downloadFailedBodyCn",
@@ -1717,6 +1750,9 @@ fn spawn_download_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
                     Some(100),
                 );
                 shared.worker_running.store(false, Ordering::SeqCst);
+                if shared.cancelled.load(Ordering::SeqCst) {
+                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                }
             }
         }
     });
@@ -2421,24 +2457,56 @@ impl WindowData {
         SelectObject(hdc, old_font);
         EndPaint(hwnd, &ps);
     }
+}
 
-    unsafe fn request_cancel_download(&mut self, hwnd: HWND) {
-        if self.confirming_cancel || self.phase != Phase::Downloading {
+struct CreatePayload {
+    data: *mut WindowData,
+    adopted: *mut bool,
+}
+
+/// 取消下载确认：在进入模态消息循环前释放对 `WindowData` 的可变借用，避免重入别名 UB 与销毁后悬垂引用。
+unsafe fn request_cancel_download(hwnd: HWND) {
+    let shared = {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowData;
+        if ptr.is_null() {
             return;
         }
-        self.confirming_cancel = true;
-        let confirmed = confirm_cancel_download(hwnd, &self.shared.strings);
-        self.confirming_cancel = false;
-        // 确认框打开期间下载可能已经完成或失败
-        if confirmed && self.phase == Phase::Downloading {
-            self.shared.abort_active_download();
-            if let Ok(mut code) = self.shared.exit_code.lock() {
-                *code = 1;
-            }
-            DestroyWindow(hwnd);
-        } else if matches!(self.phase, Phase::DownloadReady | Phase::DownloadFailed) {
-            SetFocus(self.btn_primary);
+        let data = &mut *ptr;
+        if data.confirming_cancel || data.phase != Phase::Downloading {
+            return;
         }
+        data.confirming_cancel = true;
+        data.shared.clone()
+    };
+
+    let confirmed = confirm_cancel_download(hwnd, &shared.strings);
+
+    if IsWindow(hwnd) == 0 {
+        return;
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowData;
+    if ptr.is_null() {
+        return;
+    }
+    let (phase, btn_primary, btn_secondary) = {
+        let data = &mut *ptr;
+        data.confirming_cancel = false;
+        (data.phase, data.btn_primary, data.btn_secondary)
+    };
+
+    // 确认框打开期间下载可能已经完成或失败
+    if confirmed && phase == Phase::Downloading {
+        if let Ok(mut code) = shared.exit_code.lock() {
+            *code = 1;
+        }
+        EnableWindow(btn_secondary, FALSE);
+        shared.abort_active_download();
+        // 下载线程仍在运行时由其关闭文件、清理 .part 并投递 WM_APP_EXIT；若已结束则直接销毁窗口
+        if !shared.worker_running.load(Ordering::SeqCst) {
+            DestroyWindow(hwnd);
+        }
+    } else if matches!(phase, Phase::DownloadReady | Phase::DownloadFailed) {
+        SetFocus(btn_primary);
     }
 }
 
@@ -2456,8 +2524,10 @@ unsafe extern "system" fn wnd_proc(
     if msg == WM_CREATE {
         let cs = &*(lparam
             as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-        let data_ptr = cs.lpCreateParams as *mut WindowData;
+        let payload = &*(cs.lpCreateParams as *const CreatePayload);
+        let data_ptr = payload.data;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, data_ptr as isize);
+        *payload.adopted = true;
         let data = &mut *data_ptr;
         data.dpi = window_dpi(hwnd);
         data.rebuild_fonts();
@@ -2534,9 +2604,10 @@ unsafe extern "system" fn wnd_proc(
         }
 
         data.sync_ui(hwnd);
-        match data.shared.session.mode {
-            ElevatorMode::Download => spawn_download_worker(data.shared.clone(), hwnd as isize),
-            ElevatorMode::Install => spawn_install_worker(data.shared.clone(), hwnd as isize),
+        let shared = data.shared.clone();
+        match shared.session.mode {
+            ElevatorMode::Download => spawn_download_worker(shared, hwnd as isize),
+            ElevatorMode::Install => spawn_install_worker(shared, hwnd as isize),
         }
         return 0;
     }
@@ -2545,25 +2616,32 @@ unsafe extern "system" fn wnd_proc(
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let data = &mut *ptr;
 
     match msg {
         WM_ERASEBKGND => 1,
-        WM_CTLCOLORBTN => data.footer_brush as LRESULT,
+        WM_CTLCOLORBTN => (*ptr).footer_brush as LRESULT,
         WM_CTLCOLORSTATIC => {
             SetBkMode(wparam as HDC, TRANSPARENT as i32);
-            data.footer_brush as LRESULT
+            (*ptr).footer_brush as LRESULT
         }
         WM_NOTIFY => {
             if lparam != 0 {
                 let nm = &*(lparam as *const NMHDR);
-                if nm.hwndFrom == data.link_hwnd
-                    && (nm.code == NM_CLICK || nm.code == NM_RETURN)
-                {
-                    if data.is_mainland_cn {
-                        show_slow_download_dialog(hwnd, &data.shared.strings);
-                        if matches!(data.phase, Phase::DownloadReady | Phase::DownloadFailed) {
-                            SetFocus(data.btn_primary);
+                let (link_hwnd, is_mainland_cn, shared) = {
+                    let data = &*ptr;
+                    (data.link_hwnd, data.is_mainland_cn, data.shared.clone())
+                };
+                if nm.hwndFrom == link_hwnd && (nm.code == NM_CLICK || nm.code == NM_RETURN) {
+                    if is_mainland_cn {
+                        show_slow_download_dialog(hwnd, &shared.strings);
+                        if IsWindow(hwnd) != 0 {
+                            let cur = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData;
+                            if !cur.is_null() {
+                                let (phase, btn_primary) = ((*cur).phase, (*cur).btn_primary);
+                                if matches!(phase, Phase::DownloadReady | Phase::DownloadFailed) {
+                                    SetFocus(btn_primary);
+                                }
+                            }
                         }
                     } else {
                         open_external_url(GITHUB_RELEASES);
@@ -2574,12 +2652,13 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_PAINT => {
-            data.paint(hwnd);
+            (&mut *ptr).paint(hwnd);
             0
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi >= 72 {
+                let data = &mut *ptr;
                 data.dpi = new_dpi;
                 data.rebuild_fonts();
                 if !data.icon_large.is_null() {
@@ -2611,11 +2690,12 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_APP_STATE => {
-            data.sync_ui(hwnd);
+            (&mut *ptr).sync_ui(hwnd);
             0
         }
         WM_APP_EXIT => {
-            if let Ok(mut code) = data.shared.exit_code.lock() {
+            let shared = (*ptr).shared.clone();
+            if let Ok(mut code) = shared.exit_code.lock() {
                 *code = wparam as i32;
             }
             DestroyWindow(hwnd);
@@ -2631,21 +2711,24 @@ unsafe extern "system" fn wnd_proc(
             if !btn_hwnd.is_null() && IsWindowEnabled(btn_hwnd) == 0 {
                 return 0;
             }
-            match (data.phase, id) {
+            let (phase, shared) = {
+                let data = &*ptr;
+                (data.phase, data.shared.clone())
+            };
+            match (phase, id) {
                 (Phase::Downloading, ID_BTN_SECONDARY) => {
-                    data.request_cancel_download(hwnd);
+                    request_cancel_download(hwnd);
                 }
                 (Phase::DownloadReady, ID_BTN_PRIMARY) => {
-                    let installer = data
-                        .shared
+                    let installer = shared
                         .downloaded_installer
                         .lock()
                         .ok()
                         .and_then(|g| g.clone());
                     if let Some(path) = installer {
-                        match launch_elevated_install_phase(&data.shared.session, &path) {
+                        match launch_elevated_install_phase(&shared.session, &path) {
                             Ok(()) => {
-                                if let Ok(mut code) = data.shared.exit_code.lock() {
+                                if let Ok(mut code) = shared.exit_code.lock() {
                                     *code = 0;
                                 }
                                 DestroyWindow(hwnd);
@@ -2655,9 +2738,9 @@ unsafe extern "system" fn wnd_proc(
                             }
                             Err(false) => {
                                 show_warning_dialog(
-                                    &data.shared.strings.get("title", "FontFox Elevator"),
-                                    &data.shared.strings.get("headingFailed", "Update failed"),
-                                    &data.shared.strings.get(
+                                    &shared.strings.get("title", "FontFox Elevator"),
+                                    &shared.strings.get("headingFailed", "Update failed"),
+                                    &shared.strings.get(
                                         "elevationFailed",
                                         "Unable to start the elevated installer. Please try again.",
                                     ),
@@ -2667,42 +2750,42 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 (Phase::DownloadReady, ID_BTN_SECONDARY) => {
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 0;
                     }
                     DestroyWindow(hwnd);
                 }
                 (Phase::DownloadFailed, ID_BTN_PRIMARY) => {
-                    spawn_download_worker(data.shared.clone(), hwnd as isize);
+                    spawn_download_worker(shared, hwnd as isize);
                 }
                 (Phase::DownloadFailed, ID_BTN_SECONDARY) => {
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
                     DestroyWindow(hwnd);
                 }
                 (Phase::Waiting, ID_BTN_SECONDARY) | (Phase::AppsRunning, ID_BTN_SECONDARY) => {
-                    data.shared.cancelled.store(true, Ordering::SeqCst);
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    shared.cancelled.store(true, Ordering::SeqCst);
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
                     DestroyWindow(hwnd);
                 }
                 (Phase::AppsRunning, ID_BTN_PRIMARY) => {
-                    data.shared.force_close.store(true, Ordering::SeqCst);
+                    shared.force_close.store(true, Ordering::SeqCst);
                 }
                 (Phase::Failed, ID_BTN_PRIMARY) => {
-                    spawn_install_worker(data.shared.clone(), hwnd as isize);
+                    spawn_install_worker(shared, hwnd as isize);
                 }
                 (Phase::Failed, ID_BTN_SECONDARY) => {
-                    launch_installer_interactive(&data.shared.session.installer);
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    launch_installer_interactive(&shared.session.installer);
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 0;
                     }
                     DestroyWindow(hwnd);
                 }
                 (Phase::Failed, ID_BTN_TERTIARY) => {
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
                     DestroyWindow(hwnd);
@@ -2712,25 +2795,29 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CLOSE => {
-            match data.phase {
+            let (phase, shared) = {
+                let data = &*ptr;
+                (data.phase, data.shared.clone())
+            };
+            match phase {
                 Phase::Downloading => {
-                    data.request_cancel_download(hwnd);
+                    request_cancel_download(hwnd);
                 }
                 Phase::DownloadReady => {
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 0;
                     }
                     DestroyWindow(hwnd);
                 }
                 Phase::Waiting | Phase::AppsRunning => {
-                    data.shared.cancelled.store(true, Ordering::SeqCst);
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    shared.cancelled.store(true, Ordering::SeqCst);
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
                     DestroyWindow(hwnd);
                 }
                 Phase::DownloadFailed | Phase::Failed => {
-                    if let Ok(mut code) = data.shared.exit_code.lock() {
+                    if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
                     DestroyWindow(hwnd);
@@ -2744,8 +2831,8 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_NCDESTROY => {
-            let boxed = Box::from_raw(ptr);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            let boxed = Box::from_raw(ptr);
             if !boxed.icon_large.is_null() {
                 DestroyIcon(boxed.icon_large);
             }
@@ -2801,6 +2888,9 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
             hIconSm: app_icon,
         };
         if RegisterClassExW(&wc) == 0 {
+            if !app_icon.is_null() {
+                DestroyIcon(app_icon);
+            }
             return 1;
         }
 
@@ -2879,6 +2969,11 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
         let raw_data = Box::into_raw(data);
 
         let title = wide(&shared.strings.get("title", "FontFox Elevator"));
+        let mut adopted = false;
+        let create_payload = CreatePayload {
+            data: raw_data,
+            adopted: &mut adopted,
+        };
         let hwnd = CreateWindowExW(
             ex_style,
             class_name.as_ptr(),
@@ -2891,13 +2986,18 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
             null_mut(),
             null_mut(),
             hinst,
-            raw_data as *const c_void,
+            &create_payload as *const CreatePayload as *const c_void,
         );
         if hwnd.is_null() {
-            let boxed = Box::from_raw(raw_data);
-            DeleteObject(boxed.bg_brush as _);
-            DeleteObject(boxed.footer_brush as _);
-            DeleteObject(boxed.divider_brush as _);
+            if !adopted {
+                let boxed = Box::from_raw(raw_data);
+                DeleteObject(boxed.bg_brush as _);
+                DeleteObject(boxed.footer_brush as _);
+                DeleteObject(boxed.divider_brush as _);
+            }
+            if !app_icon.is_null() {
+                DestroyIcon(app_icon);
+            }
             return 1;
         }
 
@@ -2906,15 +3006,11 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_QUIT {
-                break;
-            }
             if IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
-
         if !app_icon.is_null() {
             DestroyIcon(app_icon);
         }

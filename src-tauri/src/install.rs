@@ -86,6 +86,7 @@ pub enum InstallItemResult {
 pub struct InstallState {
     worker: Mutex<Option<ElevatedWorker>>,
     initial_paths: Mutex<Vec<String>>,
+    frontend_ready: AtomicBool,
     installed_any: AtomicBool,
 }
 
@@ -94,15 +95,33 @@ impl InstallState {
         Self {
             worker: Mutex::new(None),
             initial_paths: Mutex::new(paths),
+            frontend_ready: AtomicBool::new(false),
             installed_any: AtomicBool::new(false),
         }
     }
 
     pub fn take_initial_paths(&self) -> Vec<String> {
+        self.frontend_ready.store(true, Ordering::SeqCst);
         self.initial_paths
             .lock()
             .map(|mut guard| std::mem::take(&mut *guard))
             .unwrap_or_default()
+    }
+
+    /// 若前端尚未拉取初始路径，先把二次启动转发来的路径暂存进 `initial_paths`，避免事件在监听注册前丢失。
+    pub fn enqueue_or_ready(&self, paths: Vec<String>) -> Option<Vec<String>> {
+        if self.frontend_ready.load(Ordering::SeqCst) {
+            return Some(paths);
+        }
+        if let Ok(mut guard) = self.initial_paths.lock() {
+            if self.frontend_ready.load(Ordering::SeqCst) {
+                return Some(paths);
+            }
+            guard.extend(paths);
+            None
+        } else {
+            Some(paths)
+        }
     }
 
     pub fn mark_installed(&self) {
@@ -209,11 +228,16 @@ pub fn parse_cli_paths(args: &[String]) -> Vec<String> {
 
 fn write_handoff_paths(paths: &[String]) {
     let target = installer_handoff_file();
+    let mut merged: Vec<String> = fs::read_to_string(&target)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default();
+    merged.extend(paths.iter().cloned());
     let tmp = std::env::temp_dir().join(format!(
         "fontfox-installer-handoff-{}.tmp",
         std::process::id()
     ));
-    if let Ok(json) = serde_json::to_string(paths) {
+    if let Ok(json) = serde_json::to_string(&merged) {
         if fs::write(&tmp, json).is_ok() {
             let _ = fs::rename(&tmp, &target).or_else(|_| {
                 let res = fs::copy(&tmp, &target).map(|_| ());
@@ -252,9 +276,22 @@ fn signal_open_paths() {
 
 /// 独立安装程序监听外部传入路径事件，转发到前端直接开始扫描。
 pub fn spawn_open_paths_watcher(app: tauri::AppHandle) {
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    let deliver = |app: &tauri::AppHandle, paths: Vec<String>| {
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(state) = app.try_state::<std::sync::Arc<InstallState>>() {
+            if let Some(emit_paths) = state.enqueue_or_ready(paths) {
+                let _ = app.emit("installer-open-paths", emit_paths);
+            }
+        } else {
+            let _ = app.emit("installer-open-paths", paths);
+        }
+    };
 
     std::thread::spawn(move || {
         let name: Vec<u16> = INSTALLER_OPEN_PATHS_EVENT.encode_utf16().collect();
@@ -262,20 +299,14 @@ pub fn spawn_open_paths_watcher(app: tauri::AppHandle) {
         if handle.is_null() {
             return;
         }
-        // 启动窗口期内若已有二次启动写入交接文件，立即取出并转发，避免遗漏
-        let pending = take_handoff_paths();
-        if !pending.is_empty() {
-            let _ = app.emit("installer-open-paths", pending);
-        }
+        // 启动窗口期内若已有二次启动写入交接文件，立即取出并按前端就绪态入队或转发
+        deliver(&app, take_handoff_paths());
         loop {
             let status = unsafe { WaitForSingleObject(handle, INFINITE) };
             if status != WAIT_OBJECT_0 {
                 break;
             }
-            let paths = take_handoff_paths();
-            if !paths.is_empty() {
-                let _ = app.emit("installer-open-paths", paths);
-            }
+            deliver(&app, take_handoff_paths());
         }
         unsafe { CloseHandle(handle) };
     });
@@ -1053,12 +1084,6 @@ fn apply_font_install(
         }
     }
 
-    if let Some(old) = old_value_name {
-        if !old.eq_ignore_ascii_case(value_name) {
-            let _ = registry::delete_font_value(scope, old);
-        }
-    }
-
     let reg_data = match scope {
         Scope::User => target_path.to_string_lossy().to_string(),
         Scope::System => file_name.to_string(),
@@ -1068,6 +1093,13 @@ fn apply_font_install(
             let _ = fs::remove_file(&target_path);
         }
         return Err(err);
+    }
+
+    // 先写入新注册表值再清理旧值，避免新值写入失败时丢失原注册项
+    if let Some(old) = old_value_name {
+        if !old.eq_ignore_ascii_case(value_name) {
+            let _ = registry::delete_font_value(scope, old);
+        }
     }
 
     if register_gdi {
@@ -1097,12 +1129,7 @@ fn apply_font_install(
 }
 
 fn quote_arg(path: &Path) -> String {
-    let text = path.as_os_str().to_string_lossy().to_string();
-    if text.contains(' ') {
-        format!("\"{text}\"")
-    } else {
-        text
-    }
+    crate::elevation::quote_win_arg(&path.as_os_str().to_string_lossy())
 }
 
 fn spawn_elevated_worker() -> Result<ElevatedWorker, String> {

@@ -490,12 +490,16 @@ async function isMicaSupported(): Promise<boolean> {
   return micaSupport;
 }
 
+let micaSeq = 0;
+
 async function syncWindowMica(): Promise<MicaMode> {
+  const seq = ++micaSeq;
   const mode = state.settings.micaMode;
   if (mode === "off") {
     document.documentElement.dataset.mica = "off";
     try {
       await api.setWindowMica("off", resolveTheme() === "dark");
+      if (seq !== micaSeq) return state.settings.micaMode;
       await appWindow.setBackgroundColor(resolveTheme() === "dark" ? "#111214" : "#F7F7F8");
     } catch {
       /* 平台不支持时保留纯色窗口 */
@@ -503,16 +507,20 @@ async function syncWindowMica(): Promise<MicaMode> {
     return "off";
   }
   if (!(await isMicaSupported())) {
+    if (seq !== micaSeq) return state.settings.micaMode;
     state.settings.micaMode = "off";
     document.documentElement.dataset.mica = "off";
     return "off";
   }
+  if (seq !== micaSeq) return state.settings.micaMode;
   try {
     await api.setWindowMica(mode, resolveTheme() === "dark");
+    if (seq !== micaSeq) return state.settings.micaMode;
     document.documentElement.dataset.mica = mode;
     await appWindow.setBackgroundColor("#00000000");
     return mode;
   } catch {
+    if (seq !== micaSeq) return state.settings.micaMode;
     state.settings.micaMode = "off";
     document.documentElement.dataset.mica = "off";
     return "off";
@@ -1844,6 +1852,11 @@ function updateEmptyState(empty: boolean): void {
     dom.emptyHint.textContent = t("list.emptyNoMatchHint", { query: state.query.trim() });
     return;
   }
+  if (filtersActive(state.filters)) {
+    dom.emptyTitle.textContent = t("list.emptyNoMatch");
+    dom.emptyHint.textContent = "";
+    return;
+  }
   if (state.view.kind === "collection") {
     dom.emptyTitle.textContent = t("list.emptyCollection");
     dom.emptyHint.textContent = t("list.emptyCollectionHint");
@@ -1897,7 +1910,6 @@ function ensurePinBand(): PinBand {
 
   const band = el("div", "group");
   band.appendChild(toggle);
-  band.appendChild(el("span", "group__line"));
   dom.groupPin.appendChild(band);
 
   toggle.addEventListener("click", (event) => {
@@ -2157,7 +2169,7 @@ function togglePreviewPopover(): void {
     closePreviewPopover();
   };
   const onKey = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isContextMenuOpen()) return;
     event.preventDefault();
     event.stopPropagation();
     closePreviewPopover();
@@ -2199,6 +2211,8 @@ function closeGroupMenu(): void {
   groupMenu = null;
   document.removeEventListener("pointerdown", onGroupMenuOutside, true);
   document.removeEventListener("keydown", onGroupMenuKey, true);
+  window.removeEventListener("resize", closeGroupMenu);
+  window.removeEventListener("blur", closeGroupMenu);
   dom.groupButton.classList.remove("is-open");
   menu.classList.add("is-closing");
   window.setTimeout(() => menu.remove(), 60);
@@ -2250,6 +2264,8 @@ function toggleGroupMenu(): void {
   dom.groupButton.classList.add("is-open");
   document.addEventListener("pointerdown", onGroupMenuOutside, true);
   document.addEventListener("keydown", onGroupMenuKey, true);
+  window.addEventListener("resize", closeGroupMenu);
+  window.addEventListener("blur", closeGroupMenu);
 }
 
 /* ───────────────────────────── 「更多」菜单 ───────────────────────────── */
@@ -2759,14 +2775,26 @@ function describeDelete(report: DeleteReport, count: number): void {
   }
 }
 
+const deletingIds = new Set<string>();
+
 async function performDelete(entries: FontEntry[]): Promise<void> {
+  const targets = entries.filter((entry) => !deletingIds.has(entry.id));
+  if (targets.length === 0) return;
+  const targetIds = targets.map((entry) => entry.id);
+  for (const id of targetIds) deletingIds.add(id);
   try {
-    const report = await api.deleteFonts(entries.map((e) => e.id));
-    describeDelete(report, entries.length);
+    const report = await api.deleteFonts(targetIds);
+    describeDelete(report, targets.length);
   } catch (err) {
     showErrorDialog(errorText(err));
   } finally {
-    clearSelection();
+    for (const id of targetIds) {
+      deletingIds.delete(id);
+      state.selectedIds.delete(id);
+    }
+    if (state.anchorId && targetIds.includes(state.anchorId)) {
+      state.anchorId = null;
+    }
     await refresh();
   }
 }
@@ -2971,6 +2999,7 @@ function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
   hideFileDropOverlay();
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modalStack.push({ overlay, onEscape, prevFocus });
+  overlay.style.zIndex = String(100 + (modalStack.length - 1) * 2);
   syncMainDropEnabled();
   document.body.appendChild(overlay);
   // 先让初始状态真正参与一次布局，否则同一帧里加类不会触发过渡
@@ -3133,9 +3162,9 @@ function openUpdateFailure(message = t("update.failedBody")): void {
   ok.focus();
 }
 
-function openUpdateDialog1(update: UpdateInfo): void {
+function openUpdateDialog(update: UpdateInfo, titleKey: "update.foundTitle" | "update.newTitle"): void {
   const shell = buildModal({
-    title: t("update.foundTitle", { version: update.latestVersion }),
+    title: t(titleKey, { version: update.latestVersion }),
     closable: false,
   });
   const { overlay, body, footer } = shell;
@@ -3157,28 +3186,12 @@ function openUpdateDialog1(update: UpdateInfo): void {
   close.focus();
 }
 
+function openUpdateDialog1(update: UpdateInfo): void {
+  openUpdateDialog(update, "update.foundTitle");
+}
+
 function openUpdateDialog2(update: UpdateInfo): void {
-  const shell = buildModal({
-    title: t("update.newTitle", { version: update.latestVersion }),
-    closable: false,
-  });
-  const { overlay, body, footer } = shell;
-  body.appendChild(updateNotesBlock(update.notes));
-
-  const download = el("button", "btn btn--primary", t("update.download")) as HTMLButtonElement;
-  download.type = "button";
-  const close = el("button", "btn btn--soft", t("update.close")) as HTMLButtonElement;
-  close.type = "button";
-  footer.append(close, download);
-
-  const dismiss = (): void => dismissModal(overlay);
-  download.addEventListener("click", () => {
-    dismiss();
-    void launchUpdateDownload(update);
-  });
-  close.addEventListener("click", dismiss);
-  presentModal(overlay, dismiss);
-  close.focus();
+  openUpdateDialog(update, "update.newTitle");
 }
 
 let cachedAppVersion = "";
@@ -3661,10 +3674,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     THEME_ORDER.map((mode) => ({ value: mode, label: themeLabel(mode) })),
     state.settings.theme,
     (value) => {
-      state.settings.theme = value as ThemeMode;
-      applyTheme();
-      scheduleSave();
-      if (state.settings.micaMode !== "off") void syncWindowMica();
+      selectThemeMode(value as ThemeMode);
     },
   );
   themeSelect.el.classList.add("settings-row__control", "dropdown--sm");
@@ -3698,7 +3708,9 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       state.settings.micaMode = value as MicaMode;
       scheduleSave();
       void syncWindowMica().then((effective) => {
-        if (effective !== value) micaSelect.setValue(effective);
+        if (!closed && state.settings.micaMode === value && effective !== value) {
+          micaSelect.setValue(effective);
+        }
       });
     },
   );
@@ -4792,6 +4804,7 @@ function openResetGuideDialog(onConfirmStart?: () => void): void {
     dismiss();
     onConfirmStart?.();
     saveOnboardingDone(false);
+    void api.resetViewerLaunchCount().catch(() => undefined);
     window.setTimeout(() => {
       if (modalStack.length === 0) launchOnboardingGuide();
     }, 160);
@@ -5314,6 +5327,7 @@ function bindInputMenu(input: HTMLInputElement): void {
 
   input.addEventListener("contextmenu", (event) => {
     event.preventDefault();
+    event.stopPropagation();
     const from = input.selectionStart ?? 0;
     const to = input.selectionEnd ?? 0;
     const selected = input.value.slice(from, to);
@@ -5328,6 +5342,8 @@ function bindInputMenu(input: HTMLInputElement): void {
               await writeText(selected);
             } catch (err) {
               showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
+            } finally {
+              if (input.isConnected) input.focus();
             }
           },
         },
@@ -5337,6 +5353,7 @@ function bindInputMenu(input: HTMLInputElement): void {
             try {
               const text = await readText();
               if (text) insert(text);
+              else if (input.isConnected) input.focus();
             } catch (err) {
               showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
             }
@@ -5351,12 +5368,15 @@ function bindInputMenu(input: HTMLInputElement): void {
               insert("");
             } catch (err) {
               showErrorDialog(errorText(err) || t("toast.clipboardFailed"));
+            } finally {
+              if (input.isConnected) input.focus();
             }
           },
         },
       ],
       event.clientX,
       event.clientY,
+      { anchor: input },
     );
   });
 }
@@ -5555,6 +5575,7 @@ function syncAutoDetail(): void {
 }
 
 let detailToggleWidthAnimation = 0;
+let detailToggleTransitionHandler: ((event: TransitionEvent) => void) | null = null;
 
 function syncDetailToggleButton(): void {
   const button = dom.detailToggle;
@@ -5581,6 +5602,10 @@ function syncDetailToggleButton(): void {
   );
 
   // 先量出内容宽度，再从当前宽度过渡到目标宽度，推动左侧控件平移。
+  if (detailToggleTransitionHandler) {
+    button.removeEventListener("transitionend", detailToggleTransitionHandler);
+    detailToggleTransitionHandler = null;
+  }
   button.style.width = "";
   const target = button.getBoundingClientRect().width;
   const token = ++detailToggleWidthAnimation;
@@ -5589,9 +5614,22 @@ function syncDetailToggleButton(): void {
     return;
   }
   button.style.width = `${before}px`;
+  void button.offsetWidth;
   requestAnimationFrame(() => {
     if (token !== detailToggleWidthAnimation) return;
     button.style.width = `${target}px`;
+    const clearWidth = (event: TransitionEvent): void => {
+      if (event.propertyName !== "width") return;
+      button.removeEventListener("transitionend", clearWidth);
+      if (detailToggleTransitionHandler === clearWidth) {
+        detailToggleTransitionHandler = null;
+      }
+      if (token === detailToggleWidthAnimation) {
+        button.style.width = "";
+      }
+    };
+    detailToggleTransitionHandler = clearWidth;
+    button.addEventListener("transitionend", clearWidth);
   });
 }
 
@@ -5615,10 +5653,20 @@ function switchView(view: SidebarView): void {
   renderDetailPane();
 }
 
+function toastEntriesLabel(entries: FontEntry[]): string {
+  if (entries.length <= 1) return fontLabel(entries[0]);
+  const firstFamily = entries[0].family;
+  if (firstFamily && entries.every((entry) => entry.family === firstFamily)) {
+    return firstFamily;
+  }
+  return t("ctx.selectedCount", { count: entries.length });
+}
+
 /** 批量收藏 / 取消收藏；整族右键时一起处理。 */
 function toggleFavorites(entries: FontEntry[]): void {
+  if (entries.length === 0) return;
   const list = state.library.favorites;
-  const name = entries.length > 1 ? entries[0].family : fontLabel(entries[0]);
+  const name = toastEntriesLabel(entries);
   const allFavorite = entries.every((entry) => list.includes(entry.id));
   if (allFavorite) {
     const removing = new Set(entries.map((entry) => entry.id));
@@ -5645,7 +5693,7 @@ function addEntriesToCollection(entries: FontEntry[], collection: Collection): v
   for (const entry of fresh) collection.fonts.push(entry.id);
   scheduleLibrarySave();
   renderSidebar();
-  const name = entries.length > 1 ? entries[0].family : fontLabel(entries[0]);
+  const name = toastEntriesLabel(fresh);
   toast(t("toast.addedToCollection", { name, list: collection.name }));
   if (state.view.kind === "collection" && state.view.id === collection.id) {
     applyFilter();
@@ -5656,12 +5704,12 @@ function addEntriesToCollection(entries: FontEntry[], collection: Collection): v
 /** 批量把字体从当前字体单移除；整族右键时一起处理。 */
 function removeEntriesFromCollection(entries: FontEntry[]): void {
   const collection = currentCollection();
-  if (!collection) return;
+  if (!collection || entries.length === 0) return;
   const removing = new Set(entries.map((entry) => entry.id));
   collection.fonts = collection.fonts.filter((id) => !removing.has(id));
   scheduleLibrarySave();
   renderSidebar();
-  const name = entries.length > 1 ? entries[0].family : fontLabel(entries[0]);
+  const name = toastEntriesLabel(entries);
   toast(t("toast.removedFromCollection", { name, list: collection.name }));
   for (const id of removing) state.selectedIds.delete(id);
   syncAutoDetail();
@@ -5708,6 +5756,7 @@ function openCollectionEditor(collection: Collection): void {
   input.placeholder = t("collectionEdit.placeholder");
   input.id = `collection-name-${collection.id}`;
   input.setAttribute("aria-labelledby", nameLabel.id);
+  bindInputMenu(input);
   nameField.append(nameLabel, input);
   form.appendChild(nameField);
   body.appendChild(form);
@@ -5783,6 +5832,7 @@ function startRename(collection: Collection, item: HTMLElement): void {
     renderSidebar();
   };
 
+  bindInputMenu(input);
   input.addEventListener("click", (event) => event.stopPropagation());
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -5794,7 +5844,10 @@ function startRename(collection: Collection, item: HTMLElement): void {
       commit(false);
     }
   });
-  input.addEventListener("blur", () => commit(true));
+  input.addEventListener("blur", () => {
+    if (isContextMenuOpen(input)) return;
+    commit(true);
+  });
 }
 
 /** 删除字体单并同步侧栏 / 当前视图。 */
@@ -5987,7 +6040,9 @@ function rowMenuItems(entries: FontEntry[], includeEmptyFileSection = false): Me
   const familyMatch = matchingFamily(entries);
   const singleOpenable = entries.length === 1 && entries[0].exists ? entries[0] : null;
   const exportable = entries.filter((entry) => entry.exists);
-  const removable = entries.filter((entry) => entry.exists && !entry.protected);
+  const removable = entries.filter(
+    (entry) => entry.exists && !entry.protected && !deletingIds.has(entry.id),
+  );
   const addToCollection = (): MenuItem => ({
     label: t("ctx.addToCollection"),
     icon: "list-add",
@@ -6183,7 +6238,9 @@ function bindSidebar(): void {
   });
 
   dom.collections.addEventListener("contextmenu", (event) => {
-    const item = (event.target as HTMLElement).closest<HTMLElement>(".sidebar__item--sub");
+    const target = event.target as HTMLElement;
+    if (target.closest(".sidebar__rename")) return;
+    const item = target.closest<HTMLElement>(".sidebar__item--sub");
     if (!item) return;
     event.preventDefault();
     const collection = state.library.collections.find((c) => c.id === item.dataset.id);
@@ -6586,8 +6643,16 @@ function bindEvents(): void {
     button.addEventListener("click", () => toggleSelectAll());
   }
 
+  let lastDpr = window.devicePixelRatio || 1;
   window.addEventListener("resize", () => {
     syncSegThumb();
+    const nextDpr = window.devicePixelRatio || 1;
+    if (Math.abs(nextDpr - lastDpr) > 0.01) {
+      lastDpr = nextDpr;
+      pool.resetBitmaps();
+      pool.clearLive();
+      renderAll();
+    }
   });
   dom.groupButton.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -6630,7 +6695,12 @@ function bindEvents(): void {
 
   // 列表获得焦点后的键盘操作
   dom.viewport.addEventListener("keydown", (event) => {
-    if (document.querySelector(".modal")) return;
+    if (
+      isGuideOpen() ||
+      document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")
+    ) {
+      return;
+    }
     if (state.settings.viewMode === "grid") {
       if (event.key === "ArrowRight") {
         event.preventDefault();
@@ -6706,7 +6776,9 @@ function bindEvents(): void {
     }
     if (editable) return;
     if (!mod && !event.altKey && !event.shiftKey && event.key === "Delete") {
-      const targets = selectedEntries().filter((entry) => entry.exists && !entry.protected);
+      const targets = selectedEntries().filter(
+        (entry) => entry.exists && !entry.protected && !deletingIds.has(entry.id),
+      );
       if (targets.length === 0) return;
       event.preventDefault();
       openDeleteDialog(targets);

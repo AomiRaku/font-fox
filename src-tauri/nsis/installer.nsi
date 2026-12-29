@@ -261,12 +261,7 @@ Function PageFileAssoc
 
 !if "${STARTMENUFOLDER}" == ""
   GetDlgItem $0 $HWNDPARENT 1
-  StrCmp $LANGUAGE 2052 0 AssocBtnEnglish
-  SendMessage $0 0x000C 0 "STR:安装"
-  Goto AssocBtnDone
-AssocBtnEnglish:
-  SendMessage $0 0x000C 0 "STR:Install"
-AssocBtnDone:
+  SendMessage $0 0x000C 0 "STR:$(^InstallBtn)"
 !endif
 
   nsDialogs::Show
@@ -546,11 +541,8 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-viewer.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-elevator.exe" "${PRODUCTNAME}"
 
-  ; Copy main executable and companion modules
+  ; Copy main executable (companion binaries are packaged via {{#each binaries}} below)
   File "${MAINBINARYSRCPATH}"
-  File "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-installer.exe"
-  File "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-viewer.exe"
-  File "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-elevator.exe"
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -630,7 +622,7 @@ Section Install
       ${EndIf}
     ${EndIf}
     ${If} $R9 != ""
-      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --set-associations $R9'
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--set-associations $R9"
     ${EndIf}
   ${EndIf}
 
@@ -706,12 +698,8 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  ; Delete the app directory and its content from disk
-  ; Copy main executable
+  ; Delete main executable (companion binaries are deleted via {{#each binaries}} below)
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
-  Delete "$INSTDIR\fontfox-installer.exe"
-  Delete "$INSTDIR\fontfox-viewer.exe"
-  Delete "$INSTDIR\fontfox-elevator.exe"
 
   ; Delete resources
   {{#each resources}}

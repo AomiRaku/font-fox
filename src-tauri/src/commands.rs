@@ -172,7 +172,6 @@ pub async fn set_fonts_hidden(
 
     let dynamic = crate::settings::load().disable_mode == "dynamic";
     if dynamic {
-        let ids_clone = ids.clone();
         let entries_clone = entries.clone();
         let (report, succeeded_ids) =
             tauri::async_runtime::spawn_blocking(move || -> Result<(HiddenReport, Vec<String>), String> {
@@ -223,9 +222,11 @@ pub async fn set_fonts_hidden(
                 match crate::mode::disable(&entries_clone) {
                     Ok(count) => {
                         report.changed = count;
-                        succeeded_ids.extend(ids_clone.iter().cloned());
+                        let processed_ids: Vec<String> =
+                            entries_clone.iter().map(|entry| entry.id.clone()).collect();
+                        succeeded_ids.extend(processed_ids.iter().cloned());
                         let after_records = crate::mode::read_records_checked()?;
-                        report.paths = ids_clone
+                        report.paths = processed_ids
                             .iter()
                             .filter_map(|id| {
                                 let path = after_records
@@ -1015,12 +1016,21 @@ fn reapply_hidden_sync(current: &str, targets: &[FontEntry]) {
         return;
     }
     if current == "dynamic" {
-        let users: Vec<FontEntry> = targets
-            .iter()
-            .filter(|font| font.scope == Scope::User)
-            .cloned()
-            .collect();
-        let _ = crate::mode::disable(&users);
+        let mut users: Vec<FontEntry> = Vec::new();
+        let mut systems: Vec<FontEntry> = Vec::new();
+        for font in targets {
+            if font.scope == Scope::User {
+                users.push(font.clone());
+            } else {
+                systems.push(font.clone());
+            }
+        }
+        if !users.is_empty() {
+            let _ = crate::mode::disable(&users);
+        }
+        if !systems.is_empty() {
+            let _ = inactive::set_hidden(&systems, true);
+        }
     } else {
         let _ = inactive::set_hidden(targets, true);
     }
@@ -1241,17 +1251,11 @@ pub async fn move_quarantined_to_desktop() -> Result<usize, String> {
 /// 删除 `%USERPROFILE%\.FontFox\` 下的全部内容并恢复系统字体缩略图默认设置。
 #[tauri::command]
 pub async fn reset_user_data() -> Result<(), String> {
-    crate::config::suppress_window_state_save();
     crate::preview::clear_caches();
     tauri::async_runtime::spawn_blocking(|| {
         let _guard = crate::mode::lock_state()?;
         let _ = crate::file_assoc::set_font_thumbnails_disabled(false);
-        let dir = crate::config::app_dir();
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)
-                .map_err(|err| format!("Failed to delete config directory: {err}"))?;
-        }
-        Ok(())
+        crate::config::reset_app_dir()
     })
     .await
     .map_err(|err| format!("Failed to delete config directory: {err}"))?
@@ -1361,6 +1365,18 @@ pub async fn render_preview(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// 递增字体查看器启动次数并返回递增后的计数。
+#[tauri::command]
+pub fn record_viewer_launch() -> Result<u32, String> {
+    crate::config::increment_viewer_launch_count()
+}
+
+/// 将字体查看器启动次数清零（随「重置首次功能指引」触发）。
+#[tauri::command]
+pub fn reset_viewer_launch_count() -> Result<(), String> {
+    crate::config::reset_viewer_launch_count()
 }
 
 /// 显示并聚焦当前窗口，同时补发 `WM_SIZE` 与重绘通知，

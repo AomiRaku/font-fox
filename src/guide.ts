@@ -145,10 +145,6 @@ export function isGuideOpen(): boolean {
   return activeGuide !== null;
 }
 
-export function closeGuide(reason: "complete" | "skip" = "skip"): void {
-  activeGuide?.finish(reason);
-}
-
 /** 启动首次使用指引；已打开时忽略重复调用。 */
 export function openGuide(options: GuideOptions): void {
   if (activeGuide || options.steps.length === 0) return;

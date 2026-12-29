@@ -11,7 +11,42 @@ use crate::model::Settings;
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-static SUPPRESS_WINDOW_SAVE: AtomicBool = AtomicBool::new(false);
+static SUPPRESS_CONFIG_SAVE: AtomicBool = AtomicBool::new(false);
+
+/// 跨进程命名互斥锁，串行化 `fontfox.exe`、`fontfox-viewer.exe` 与 `fontfox-installer.exe` 对 `config.ini` 的读改写。
+struct CrossProcessLock(windows_sys::Win32::Foundation::HANDLE);
+
+impl CrossProcessLock {
+    fn acquire() -> Option<Self> {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+
+        let name: Vec<u16> = "Local\\FontFoxConfigLock\0".encode_utf16().collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return None;
+        }
+        let status = unsafe { WaitForSingleObject(handle, 5_000) };
+        if status == WAIT_OBJECT_0 || status == WAIT_ABANDONED {
+            Some(Self(handle))
+        } else {
+            unsafe { CloseHandle(handle) };
+            None
+        }
+    }
+}
+
+impl Drop for CrossProcessLock {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::ReleaseMutex;
+
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
 
 /// 单个可缩放窗口的记忆尺寸（逻辑像素）与最大化状态。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,9 +75,27 @@ pub enum WindowKind {
     Viewer,
 }
 
-/// 重置用户数据后抑制退出阶段的窗口尺寸回写，避免重建配置目录。
-pub fn suppress_window_state_save() {
-    SUPPRESS_WINDOW_SAVE.store(true, Ordering::SeqCst);
+/// 当前进程是否已因重置数据而抑制配置与库文件写入。
+pub fn is_config_save_suppressed() -> bool {
+    SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst)
+}
+
+/// 在持有进程内与跨进程配置锁的前提下抑制后续写入并删除 `%USERPROFILE%\.FontFox\`；
+/// 若删除失败则恢复允许写入，避免进程剩余生命周期内无法保存设置。
+pub fn reset_app_dir() -> Result<(), String> {
+    let _guard = SAVE_LOCK
+        .lock()
+        .map_err(|_| "config save lock poisoned".to_string())?;
+    let _xproc = CrossProcessLock::acquire();
+    SUPPRESS_CONFIG_SAVE.store(true, Ordering::SeqCst);
+    let dir = app_dir();
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            SUPPRESS_CONFIG_SAVE.store(false, Ordering::SeqCst);
+            return Err(format!("Failed to delete config directory: {err}"));
+        }
+    }
+    Ok(())
 }
 
 /// 配置目录名。
@@ -223,7 +276,7 @@ fn one_line(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
 }
 
-fn format_config(settings: &Settings, window: &WindowState) -> String {
+fn format_config(settings: &Settings, window: &WindowState, viewer_launch_count: u32) -> String {
     format!(
         "; FontFox 配置\r\n\
          ; 卸载或迁移时直接删除本目录即可\r\n\
@@ -250,6 +303,7 @@ fn format_config(settings: &Settings, window: &WindowState) -> String {
          AutoCheckUpdates={}\r\n\
          UpdateSource={}\r\n\
          OnboardingDone={}\r\n\
+         ViewerLaunchCount={}\r\n\
          \r\n\
          [window]\r\n\
          MainWindowWidth={}\r\n\
@@ -279,6 +333,7 @@ fn format_config(settings: &Settings, window: &WindowState) -> String {
         settings.auto_check_updates,
         one_line(&settings.update_source),
         settings.onboarding_done,
+        viewer_launch_count,
         window.main.width,
         window.main.height,
         window.main.maximized,
@@ -288,47 +343,102 @@ fn format_config(settings: &Settings, window: &WindowState) -> String {
     )
 }
 
+fn read_aux_state(path: &Path) -> (WindowState, u32) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (WindowState::default(), 0);
+    };
+    let entries = parse_ini(&text);
+    (
+        parse_window_state(&entries),
+        parse_u32(&entries, "ViewerLaunchCount"),
+    )
+}
+
 pub fn save(settings: &Settings) -> Result<(), String> {
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "config save lock poisoned".to_string())?;
+    let _xproc = CrossProcessLock::acquire();
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
     let path = dir.join(CONFIG_FILE);
-    let window = std::fs::read_to_string(&path)
-        .map(|text| parse_window_state(&parse_ini(&text)))
-        .unwrap_or_default();
-    let text = format_config(settings, &window);
+    let (window, viewer_launch_count) = read_aux_state(&path);
+    let text = format_config(settings, &window, viewer_launch_count);
     write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }
 
-/// 仅更新 `[window]` 段落中对应窗口的记忆尺寸与最大化状态，保留现有 `[general]` 设置。
+/// 仅更新 `[window]` 段落中对应窗口的记忆尺寸与最大化状态，保留现有 `[general]` 设置与启动计数。
 pub fn save_window_bounds(kind: WindowKind, bounds: WindowBounds) -> Result<(), String> {
-    if SUPPRESS_WINDOW_SAVE.load(Ordering::SeqCst) {
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(());
     }
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "config save lock poisoned".to_string())?;
-    if SUPPRESS_WINDOW_SAVE.load(Ordering::SeqCst) {
+    let _xproc = CrossProcessLock::acquire();
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(());
     }
     let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
     let path = dir.join(CONFIG_FILE);
-    let existing_text = std::fs::read_to_string(&path).ok();
     let settings = load();
-    let mut window = existing_text
-        .as_deref()
-        .map(|text| parse_window_state(&parse_ini(text)))
-        .unwrap_or_default();
+    let (mut window, viewer_launch_count) = read_aux_state(&path);
     match kind {
         WindowKind::Main => window.main = bounds,
         WindowKind::Viewer => window.viewer = bounds,
     }
-    let text = format_config(&settings, &window);
+    let text = format_config(&settings, &window, viewer_launch_count);
     write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }
 
-/// 先写唯一临时文件再替换，调用方已持有 `SAVE_LOCK`，避免并发保存竞态或半截配置。
+/// 原子递增字体查看器启动次数并写回 `config.ini`，返回递增后的计数。
+pub fn increment_viewer_launch_count() -> Result<u32, String> {
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(0);
+    }
+    let _guard = SAVE_LOCK
+        .lock()
+        .map_err(|_| "config save lock poisoned".to_string())?;
+    let _xproc = CrossProcessLock::acquire();
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(0);
+    }
+    let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
+    let path = dir.join(CONFIG_FILE);
+    let settings = load();
+    let (window, current) = read_aux_state(&path);
+    let next = current.saturating_add(1);
+    let text = format_config(&settings, &window, next);
+    write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))?;
+    Ok(next)
+}
+
+/// 将字体查看器启动次数清零并写回 `config.ini`。
+pub fn reset_viewer_launch_count() -> Result<(), String> {
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = SAVE_LOCK
+        .lock()
+        .map_err(|_| "config save lock poisoned".to_string())?;
+    let _xproc = CrossProcessLock::acquire();
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
+    let path = dir.join(CONFIG_FILE);
+    let settings = load();
+    let (window, _) = read_aux_state(&path);
+    let text = format_config(&settings, &window, 0);
+    write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
+}
+
+/// 先写唯一临时文件再替换，调用方已持有进程内与跨进程锁；遇到短时共享冲突时重试，避免轮询读取干扰写回。
 fn write_atomic_unlocked(path: &Path, text: &str) -> std::io::Result<()> {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_file_name(format!("config.{}.{seq}.ini.tmp", std::process::id()));
@@ -336,11 +446,23 @@ fn write_atomic_unlocked(path: &Path, text: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
+    for attempt in 0..6u32 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33))
+                    && attempt + 1 < 6 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(attempt + 1)));
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(err);
+            }
+        }
     }
-    Ok(())
+    let _ = std::fs::remove_file(&tmp);
+    Err(std::io::Error::other("unable to replace config.ini"))
 }
 
 #[cfg(test)]
@@ -387,5 +509,12 @@ mod tests {
                 maximized: false,
             }
         );
+    }
+
+    #[test]
+    fn formats_and_parses_viewer_launch_count() {
+        let text = format_config(&Settings::default(), &WindowState::default(), 3);
+        let entries = parse_ini(&text);
+        assert_eq!(parse_u32(&entries, "ViewerLaunchCount"), 3);
     }
 }

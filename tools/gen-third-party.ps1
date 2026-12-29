@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 羽梦千景 Raku Inkyetta
 #
 # Regenerates THIRD_PARTY_LICENSES.txt from the Windows dependency graph,
@@ -39,11 +39,13 @@ function Add-LicenseText {
     [string]$Label
   )
   $normalized = ($Content -replace "`r`n", "`n").Trim() + "`n"
-  $hash = [Convert]::ToHexString(
-    [System.Security.Cryptography.SHA256]::HashData(
-      [System.Text.Encoding]::UTF8.GetBytes($normalized)
-    )
-  )
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normalized))
+    $hash = [BitConverter]::ToString($hashBytes).Replace("-", "")
+  } finally {
+    $sha.Dispose()
+  }
   if (-not $textByHash.ContainsKey($hash)) {
     $id = "L{0:D3}" -f ($textList.Count + 1)
     $entry = [PSCustomObject]@{ Id = $id; Label = $Label; Content = $normalized }
@@ -105,13 +107,13 @@ foreach ($line in $treeLines) {
     $fallbackPath = $null
     switch ($name) {
       "alloc-stdlib" {
-        $source = $packageByKey["alloc-no-stdlib@3.0.0"]
+        $source = $metadata.packages | Where-Object { $_.name -eq "alloc-no-stdlib" } | Select-Object -First 1
         if ($source) {
           $fallbackPath = Join-Path (Split-Path $source.manifest_path -Parent) "LICENSE"
         }
       }
       "selectors" {
-        $source = $packageByKey["cssparser@0.37.0"]
+        $source = $metadata.packages | Where-Object { $_.name -eq "cssparser" } | Select-Object -First 1
         if ($source) {
           $fallbackPath = Join-Path (Split-Path $source.manifest_path -Parent) "LICENSE"
         }

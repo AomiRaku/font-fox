@@ -12,7 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 
-import { api } from "./api";
+import { api, errorText } from "./api";
 import { openContextMenu, type MenuItem } from "./contextmenu";
 import { icon, mountIcons } from "./icons";
 import { initMarquee } from "./marquee";
@@ -219,10 +219,145 @@ function showAlert(title: string, message: string): void {
 
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modalStack.push({ overlay, onEscape: dismiss, prevFocus });
+  overlay.style.zIndex = String(100 + (modalStack.length - 1) * 2);
   document.body.appendChild(overlay);
   void overlay.offsetWidth;
   requestAnimationFrame(() => overlay.classList.add("modal--in"));
   ok.focus();
+}
+
+function presentViewerModal(
+  title: string,
+  message: string,
+  buildFooter: (
+    footer: HTMLElement,
+    dismiss: () => void,
+    setEscapeGuard: (guard: () => boolean) => void,
+  ) => HTMLElement,
+): void {
+  const overlay = el("div", "modal");
+  const panel = el("div", "modal__panel");
+  const titleId = `viewer-modal-title-${++modalTitleSeq}`;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-labelledby", titleId);
+  const head = el("div", "modal__head");
+  const titleEl = el("span", "modal__title", title);
+  titleEl.id = titleId;
+  head.appendChild(titleEl);
+  panel.appendChild(head);
+
+  const body = el("div", "modal__body");
+  attachOverlayScrollbar(body);
+  body.appendChild(el("p", "modal__lead", message));
+  panel.appendChild(body);
+
+  const footer = el("div", "modal__footer");
+  let canDismiss = (): boolean => true;
+  const dismiss = (): void => dismissModal(overlay);
+  const focusTarget = buildFooter(footer, dismiss, (guard) => {
+    canDismiss = guard;
+  });
+  panel.appendChild(footer);
+
+  overlay.appendChild(panel);
+  const dragRegion = el("div", "modal__drag-region");
+  dragRegion.setAttribute("data-tauri-drag-region", "");
+  overlay.appendChild(dragRegion);
+
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modalStack.push({
+    overlay,
+    onEscape: () => {
+      if (canDismiss()) dismiss();
+    },
+    prevFocus,
+  });
+  overlay.style.zIndex = String(100 + (modalStack.length - 1) * 2);
+  document.body.appendChild(overlay);
+  void overlay.offsetWidth;
+  requestAnimationFrame(() => overlay.classList.add("modal--in"));
+  focusTarget.focus();
+}
+
+function showAssocOverriddenDialog(formats: string[]): void {
+  const message = t("settings.assocOverriddenHint", { formats: formats.join(" ") });
+  presentViewerModal(t("settings.tabFileAssociation"), message, (footer, dismiss) => {
+    const openBtn = el(
+      "button",
+      "btn btn--primary",
+      t("settings.assocOpenSystemButton"),
+    ) as HTMLButtonElement;
+    openBtn.type = "button";
+    openBtn.addEventListener("click", () => {
+      dismiss();
+      void api.openDefaultAppsSettings().catch((err) => {
+        showAlert(t("dialog.errorTitle"), errorText(err));
+      });
+    });
+    footer.appendChild(openBtn);
+    return openBtn;
+  });
+}
+
+function showDefaultViewerPrompt(): void {
+  presentViewerModal(
+    t("viewer.defaultPromptTitle"),
+    t("viewer.defaultPromptBody"),
+    (footer, dismiss, setEscapeGuard) => {
+      let busy = false;
+      setEscapeGuard(() => !busy);
+      const laterBtn = el(
+        "button",
+        "btn btn--soft",
+        t("viewer.defaultPromptLater"),
+      ) as HTMLButtonElement;
+      laterBtn.type = "button";
+      laterBtn.addEventListener("click", () => {
+        if (!busy) dismiss();
+      });
+
+      const setBtn = el(
+        "button",
+        "btn btn--primary",
+        t("viewer.defaultPromptSet"),
+      ) as HTMLButtonElement;
+      setBtn.type = "button";
+      setBtn.addEventListener("click", () => {
+        if (busy) return;
+        busy = true;
+        laterBtn.disabled = true;
+        setBtn.disabled = true;
+        void api
+          .setViewerAssociations(t("viewer.title"))
+          .then((status) => {
+            dismiss();
+            if (status.overriddenExts.length > 0) {
+              showAssocOverriddenDialog(status.overriddenExts);
+            }
+          })
+          .catch((err) => {
+            dismiss();
+            showAlert(t("dialog.errorTitle"), errorText(err));
+          });
+      });
+
+      footer.append(laterBtn, setBtn);
+      return setBtn;
+    },
+  );
+}
+
+async function maybePromptDefaultViewer(): Promise<void> {
+  const count = await api.recordViewerLaunch().catch(() => 0);
+  if (count !== 3) return;
+  const status = await api.viewerAssociationStatus().catch(() => null);
+  if (!status || status.associatedExts.length > 0) return;
+  window.setTimeout(() => {
+    if (modalStack.length === 0) {
+      showDefaultViewerPrompt();
+    }
+  }, 220);
 }
 
 function normalizeLocale(value: string): string {
@@ -316,7 +451,7 @@ function bindInputMenu(input: HTMLInputElement): void {
         },
       },
     ];
-    openContextMenu(items, event.clientX, event.clientY);
+    openContextMenu(items, event.clientX, event.clientY, { anchor: input });
   });
 }
 
@@ -598,6 +733,7 @@ async function boot(): Promise<void> {
       faceIndex: initialLaunch.faceIndex,
     });
   }
+  void maybePromptDefaultViewer();
 }
 
 revealFallbackTimer = window.setTimeout(() => {

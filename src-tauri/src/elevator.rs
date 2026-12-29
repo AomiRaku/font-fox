@@ -176,21 +176,6 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
-/// 从 `FontFox_<version>_x64.exe` 文件名中提取版本号。
-pub fn parse_version_from_installer_path(path: &Path) -> String {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return String::new();
-    };
-    let lower = name.to_ascii_lowercase();
-    if lower.starts_with("fontfox_") && lower.ends_with("_x64.exe") && name.len() > 16 {
-        let ver = &name[8..name.len() - 8];
-        if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
-            return ver.to_string();
-        }
-    }
-    String::new()
-}
-
 fn sanitize_line(value: &str) -> String {
     value.replace(['\r', '\n', '\0'], "")
 }
@@ -264,13 +249,23 @@ pub fn is_valid_pe_exe(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 32
+        && !version.starts_with('.')
+        && !version.ends_with('.')
+        && !version.contains("..")
+        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
 fn is_valid_download_url(url: &str) -> bool {
-    let allowed_scheme = if cfg!(debug_assertions) {
-        url.starts_with("https://") || url.starts_with("http://127.0.0.1:")
-    } else {
-        url.starts_with("https://")
-    };
-    allowed_scheme && url.len() > 12 && !url.chars().any(char::is_whitespace)
+    if url.len() <= 12 || url.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let allowed_origin = url.starts_with("https://github.com/")
+        || url.starts_with("https://gh-proxy.org/https://github.com/")
+        || (cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:"));
+    allowed_origin
 }
 
 /// 读取、校验并立即消费（删除）一次性会话文件。
@@ -350,12 +345,31 @@ pub fn read_and_consume_session(
         return Err(SessionError::Invalid);
     }
     let main_exe = strip_verbatim_prefix(Path::new(&main_exe_raw));
+    let main_name_ok = main_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("fontfox.exe"))
+        .unwrap_or(false);
+    let main_parent_ok = main_exe
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .map(|p| strip_verbatim_prefix(&p).to_string_lossy().eq_ignore_ascii_case(&install_dir.to_string_lossy()))
+        .unwrap_or(false);
+    if !main_name_ok || !main_parent_ok {
+        return Err(SessionError::Invalid);
+    }
 
     let parent_pid: u32 = map
         .remove("parent_pid")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let version = map.remove("version").unwrap_or_default();
+    if !version.is_empty() && !is_valid_version(&version) {
+        return Err(SessionError::Invalid);
+    }
+    if mode == ElevatorMode::Download && version.is_empty() {
+        return Err(SessionError::Invalid);
+    }
     let lang_file = map
         .remove("lang_file")
         .filter(|v| !v.is_empty())
@@ -615,19 +629,19 @@ mod tests {
     }
 
     #[test]
-    fn parses_version_from_installer_filename() {
-        assert_eq!(
-            parse_version_from_installer_path(Path::new(r"C:\tmp\FontFox_1201_x64.exe")),
-            "1201"
-        );
-        assert_eq!(
-            parse_version_from_installer_path(Path::new(r"C:\tmp\FontFox_1201.2_x64.exe")),
-            "1201.2"
-        );
-        assert_eq!(
-            parse_version_from_installer_path(Path::new(r"C:\tmp\other.exe")),
-            ""
-        );
+    fn validates_version_and_download_origins() {
+        assert!(is_valid_version("1201"));
+        assert!(is_valid_version("1201.2.3"));
+        assert!(!is_valid_version(""));
+        assert!(!is_valid_version("../evil"));
+        assert!(!is_valid_version("1201..2"));
+        assert!(is_valid_download_url(
+            "https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe"
+        ));
+        assert!(is_valid_download_url(
+            "https://gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe"
+        ));
+        assert!(!is_valid_download_url("https://evil.example/FontFox.exe"));
     }
 
     #[test]

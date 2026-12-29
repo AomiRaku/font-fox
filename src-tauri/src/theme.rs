@@ -80,6 +80,9 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
             let stamp = config_theme_stamp();
             if stamp != last_stamp {
                 last_stamp = stamp;
+                if stamp.is_none() {
+                    continue;
+                }
                 let cfg = crate::config::load();
                 let now_theme = normalized_theme(&cfg.theme);
                 if now_theme != last_app_theme {

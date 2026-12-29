@@ -290,7 +290,9 @@ export function openContextMenu(
     if (
       menu.contains(target) ||
       openSubmenuEl?.contains(target) ||
-      options.anchor?.contains(target) ||
+      (options.anchor &&
+        !(options.anchor instanceof HTMLInputElement || options.anchor instanceof HTMLTextAreaElement) &&
+        options.anchor.contains(target)) ||
       (target instanceof Element && target.closest(".ovl-scroll"))
     ) {
       return;
@@ -299,7 +301,8 @@ export function openContextMenu(
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
-      event.stopPropagation();
+      event.preventDefault();
+      event.stopImmediatePropagation();
       const anchor = options.anchor;
       closeContextMenu();
       anchor?.focus();
@@ -327,7 +330,5 @@ export function openContextMenu(
     window.removeEventListener("resize", onDismiss);
     document.removeEventListener("scroll", onScroll, true);
   };
-  openMenu = menu;
-  openMenuAnchor = options.anchor ?? null;
   return menu;
 }

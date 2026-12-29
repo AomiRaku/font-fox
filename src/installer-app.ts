@@ -241,6 +241,7 @@ function buildModal(options: {
 function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modalStack.push({ overlay, onEscape, prevFocus });
+  overlay.style.zIndex = String(100 + (modalStack.length - 1) * 2);
   document.body.appendChild(overlay);
   void overlay.offsetWidth;
   requestAnimationFrame(() => overlay.classList.add("modal--in"));
@@ -405,11 +406,11 @@ async function boot(): Promise<void> {
     }
   });
 
-  void listen<string[]>("installer-open-paths", (event) => {
+  await listen<string[]>("installer-open-paths", (event) => {
     if (Array.isArray(event.payload) && event.payload.length > 0) {
       externalPathsHandler?.(event.payload);
     }
-  });
+  }).catch(() => undefined);
 
   mountInstallerApp(dom.stage, {
     buildModal,

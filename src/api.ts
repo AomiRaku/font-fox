@@ -132,6 +132,10 @@ export const api = {
   setViewerSidebarOpen: (open: boolean) =>
     invoke<void>("set_viewer_sidebar_open", { open }),
 
+  recordViewerLaunch: () => invoke<number>("record_viewer_launch"),
+
+  resetViewerLaunchCount: () => invoke<void>("reset_viewer_launch_count"),
+
   about: () => invoke<AboutPayload>("about"),
 
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),

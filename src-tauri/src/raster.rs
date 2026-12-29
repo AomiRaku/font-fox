@@ -373,6 +373,10 @@ fn parse_fnt(data: &[u8]) -> Option<FntStrike> {
     let copyright = read_cstr(slice, 6, 60);
     let df_type = read_u16_le(slice, 66)?;
     let is_vector = (df_type & 1) != 0;
+    // FNT v1.0 光栅字体采用行优先单条带格式，与 v2.0/v3.0 的 4/6 字节字符表不兼容；仅接受 v1.0 矢量字体
+    if version == 0x0100 && !is_vector {
+        return None;
+    }
     let vert_res = read_u16_le(slice, 70)?;
     let horiz_res = read_u16_le(slice, 72)?;
     let dpi = if vert_res > 0 { vert_res } else { horiz_res };

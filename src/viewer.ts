@@ -263,6 +263,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
   let lastClipWidth = 0;
   let hasRenderedFont = false;
   let pendingCommit: (() => void) | null = null;
+  let stagedFont: ViewerFontInfo | null = null;
+  let stagedAxes: Record<string, number> | null = null;
+  const clearPendingRender = (): void => {
+    pendingCommit = null;
+    stagedFont = null;
+    stagedAxes = null;
+  };
   const fontNameCache = new Map<string, string>();
   const fontNamePending = new Set<string>();
 
@@ -552,7 +559,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   };
 
   const renderEmptyCanvas = (): void => {
-    pendingCommit = null;
+    clearPendingRender();
     hideLoadingIndicator();
     hasRenderedFont = false;
     releasePreviewImages(dom.canvas);
@@ -608,10 +615,20 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
   const renderPreviewContent = (
     live = false,
-    options: { resetScroll?: boolean; managedLoading?: boolean; onCommit?: () => void } = {},
+    options: {
+      resetScroll?: boolean;
+      managedLoading?: boolean;
+      onCommit?: () => void;
+      font?: ViewerFontInfo;
+      axes?: Record<string, number>;
+    } = {},
   ): void => {
     if (options.onCommit) pendingCommit = options.onCommit;
-    const font = currentFont;
+    if (options.font) {
+      stagedFont = options.font;
+      stagedAxes = options.axes ? { ...options.axes } : defaultAxes(options.font);
+    }
+    const font = options.font ?? stagedFont ?? currentFont;
     if (!font) {
       renderEmptyCanvas();
       return;
@@ -622,7 +639,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const sampleText = customText || defaultViewerPreviewText();
     const allowFallback = !customText;
     const color = toHexColor(getComputedStyle(document.body).color);
-    const axesSnapshot = { ...axisValues };
+    const axesSnapshot = { ...(options.axes ?? stagedAxes ?? axisValues) };
 
     // 按当前画布可视宽度裁剪单行栅格化范围（加 64px 缓冲供淡出渐变），减少屏外像素与显存占用
     const clipWidth = Math.max(480, Math.ceil((dom.canvas.clientWidth || 800) + 64));
@@ -842,7 +859,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       hideLoadingIndicator();
       hasRenderedFont = true;
       const commit = pendingCommit;
-      pendingCommit = null;
+      clearPendingRender();
       commit?.();
       releasePreviewImages(dom.canvas);
       dom.canvas.replaceChildren(frag);
@@ -1090,26 +1107,29 @@ export function mountViewer(host: ViewerHost): ViewerController {
   };
 
   const applyOpenedResult = (result: ViewerOpenResult): void => {
-    const wasSingle = singleMode;
-    singleMode = result.singleMode;
-    if (singleMode) {
-      activeTab = "detail";
-    } else if (wasSingle) {
-      activeTab = "directory";
-    }
-    directory = result.directory;
-    directoryName = result.directoryName;
-    entries = result.entries;
-    activeIndex = result.activeIndex;
-    committedIndex = result.activeIndex;
-    currentFont = result.font;
+    const nextAxes = defaultAxes(result.font);
     fontNameCache.set(result.font.path, result.font.displayName);
-    axisValues = defaultAxes(result.font);
     closeAxesPopover();
     renderPreviewContent(false, {
       resetScroll: true,
       managedLoading: true,
+      font: result.font,
+      axes: nextAxes,
       onCommit: () => {
+        const wasSingle = singleMode;
+        singleMode = result.singleMode;
+        if (singleMode) {
+          activeTab = "detail";
+        } else if (wasSingle) {
+          activeTab = "directory";
+        }
+        directory = result.directory;
+        directoryName = result.directoryName;
+        entries = result.entries;
+        activeIndex = result.activeIndex;
+        committedIndex = result.activeIndex;
+        currentFont = result.font;
+        axisValues = nextAxes;
         syncTitle();
         syncToolbar();
         renderSidebar(true, true);
@@ -1136,14 +1156,17 @@ export function mountViewer(host: ViewerHost): ViewerController {
     try {
       const info = await api.inspectViewerFont(target.path, 0);
       if (seq !== loadSeq) return;
-      committedIndex = idx;
-      currentFont = info;
+      const nextAxes = defaultAxes(info);
       fontNameCache.set(info.path, info.displayName);
-      axisValues = defaultAxes(info);
       renderPreviewContent(false, {
         resetScroll: true,
         managedLoading: true,
+        font: info,
+        axes: nextAxes,
         onCommit: () => {
+          committedIndex = idx;
+          currentFont = info;
+          axisValues = nextAxes;
           syncTitle();
           syncToolbar();
           renderSidebar(true);
@@ -1151,7 +1174,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       });
     } catch (err) {
       if (seq !== loadSeq) return;
-      pendingCommit = null;
+      clearPendingRender();
       hideLoadingIndicator();
       activeIndex = committedIndex;
       syncToolbar();
@@ -1175,12 +1198,15 @@ export function mountViewer(host: ViewerHost): ViewerController {
     try {
       const info = await api.inspectViewerFont(path, faceIndex);
       if (seq !== loadSeq) return;
-      currentFont = info;
-      axisValues = defaultAxes(info);
+      const nextAxes = defaultAxes(info);
       renderPreviewContent(false, {
         resetScroll: false,
         managedLoading: true,
+        font: info,
+        axes: nextAxes,
         onCommit: () => {
+          currentFont = info;
+          axisValues = nextAxes;
           syncTitle();
           syncToolbar();
           if (activeTab === "detail") renderSidebarDetail();
@@ -1188,7 +1214,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       });
     } catch (err) {
       if (seq !== loadSeq) return;
-      pendingCommit = null;
+      clearPendingRender();
       hideLoadingIndicator();
       syncToolbar();
       if (!hasRenderedFont) {
@@ -1216,7 +1242,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       applyOpenedResult(result);
     } catch (err) {
       if (seq !== loadSeq) return;
-      pendingCommit = null;
+      clearPendingRender();
       hideLoadingIndicator();
       syncToolbar();
       if (!hasRenderedFont) {
@@ -1640,7 +1666,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       closePreviewPopover();
     };
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isContextMenuOpen()) return;
       event.preventDefault();
       event.stopPropagation();
       closePreviewPopover();
