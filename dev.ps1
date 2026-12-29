@@ -60,8 +60,8 @@ if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
 }
 
 Write-Host ""
-Write-Host "[*] 构建独立字体安装与查看模块 (fontfox-installer, fontfox-viewer)……" -ForegroundColor DarkGray
-& cargo build --manifest-path (Join-Path $PSScriptRoot "src-tauri\Cargo.toml") --bin fontfox-installer --bin fontfox-viewer
+Write-Host "[*] 构建独立功能模块 (fontfox-installer, fontfox-viewer, fontfox-elevator)……" -ForegroundColor DarkGray
+& cargo build --manifest-path (Join-Path $PSScriptRoot "src-tauri\Cargo.toml") --bin fontfox-installer --bin fontfox-viewer --bin fontfox-elevator
 if ($LASTEXITCODE -ne 0) { Stop-WithError "独立模块构建失败。" }
 & (Join-Path $PSScriptRoot "tools\apply-viewer-icon.ps1") -Profile debug
 if ($LASTEXITCODE -ne 0) { Stop-WithError "写入字体查看器图标失败。" }

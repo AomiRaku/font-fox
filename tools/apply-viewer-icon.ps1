@@ -3,7 +3,8 @@
 #
 # 将字体查看器图标（32512）、8 个字体格式图标（32520..32527）以及
 # .otc / .woff / .woff2 / .fon / .fnt 的多语言文件类型描述字符串表（101..105）写入
-# `fontfox-viewer.exe` 的 Win32 资源，保留原有版本信息与 app.manifest。
+# `fontfox-viewer.exe`，并将自动更新模块图标（32512）写入 `fontfox-elevator.exe` 的 Win32 资源，
+# 保留各自原有版本信息与 app.manifest。
 
 param(
     [ValidateSet('debug', 'release')]
@@ -13,11 +14,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $exePath = Join-Path $projectRoot "src-tauri\target\$Profile\fontfox-viewer.exe"
+$elevatorExePath = Join-Path $projectRoot "src-tauri\target\$Profile\fontfox-elevator.exe"
 $iconsDir = Join-Path $projectRoot 'src-tauri\icons'
 $formatsDir = Join-Path $iconsDir 'formats'
+$elevatorIconPath = Join-Path $iconsDir 'elevator.ico'
 
 if (-not (Test-Path -LiteralPath $exePath)) {
     throw "Viewer executable not found: $exePath"
+}
+if (-not (Test-Path -LiteralPath $elevatorIconPath)) {
+    throw "Elevator icon file not found: $elevatorIconPath"
 }
 
 $iconSpecs = @(
@@ -283,6 +289,104 @@ public static class PeViewerResourceUpdater
         }
         return iconEntries.Count;
     }
+
+    public static int UpdateIconsOnly(string exePath, ushort[] groupIds, string[] icoPaths)
+    {
+        if (groupIds.Length != icoPaths.Length)
+        {
+            throw new ArgumentException("groupIds and icoPaths length mismatch.");
+        }
+
+        var iconEntries = new List<Tuple<ushort, byte[]>>();
+        var groupEntries = new List<Tuple<ushort, byte[]>>();
+        ushort nextIconId = 1;
+
+        for (int g = 0; g < groupIds.Length; g++)
+        {
+            byte[] ico = File.ReadAllBytes(icoPaths[g]);
+            if (ico.Length < 6) throw new InvalidDataException("Invalid ICO header: " + icoPaths[g]);
+
+            ushort reserved = BitConverter.ToUInt16(ico, 0);
+            ushort type = BitConverter.ToUInt16(ico, 2);
+            ushort count = BitConverter.ToUInt16(ico, 4);
+            if (reserved != 0 || type != 1 || count == 0 || ico.Length < 6 + count * 16)
+            {
+                throw new InvalidDataException("Invalid ICO directory: " + icoPaths[g]);
+            }
+
+            byte[] groupData = new byte[6 + count * 14];
+            Buffer.BlockCopy(ico, 0, groupData, 0, 6);
+
+            for (int i = 0; i < count; i++)
+            {
+                int srcOff = 6 + i * 16;
+                int dstOff = 6 + i * 14;
+                uint size = BitConverter.ToUInt32(ico, srcOff + 8);
+                uint offset = BitConverter.ToUInt32(ico, srcOff + 12);
+                if ((long)offset + size > ico.Length)
+                {
+                    throw new InvalidDataException("ICO frame out of bounds: " + icoPaths[g]);
+                }
+                byte[] frame = new byte[size];
+                Buffer.BlockCopy(ico, (int)offset, frame, 0, (int)size);
+
+                ushort iconId = nextIconId++;
+                iconEntries.Add(Tuple.Create(iconId, frame));
+
+                Buffer.BlockCopy(ico, srcOff, groupData, dstOff, 12);
+                groupData[dstOff + 12] = (byte)(iconId & 0xFF);
+                groupData[dstOff + 13] = (byte)((iconId >> 8) & 0xFF);
+            }
+
+            groupEntries.Add(Tuple.Create(groupIds[g], groupData));
+        }
+
+        var existing = CollectExisting(exePath, new[] { RT_GROUP_ICON, RT_ICON });
+        IntPtr hUpdate = BeginUpdateResourceW(exePath, false);
+        if (hUpdate == IntPtr.Zero)
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "BeginUpdateResourceW failed");
+        }
+
+        bool committed = false;
+        try
+        {
+            foreach (var item in existing)
+            {
+                if (!UpdateResourceW(hUpdate, item.Item1, item.Item2, item.Item3, null, 0))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to clear existing icon resource");
+                }
+            }
+            foreach (var entry in iconEntries)
+            {
+                if (!UpdateResourceW(hUpdate, RT_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_ICON");
+                }
+            }
+            foreach (var entry in groupEntries)
+            {
+                if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_GROUP_ICON");
+                }
+            }
+            if (!EndUpdateResourceW(hUpdate, false))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "EndUpdateResourceW failed");
+            }
+            committed = true;
+        }
+        finally
+        {
+            if (!committed)
+            {
+                EndUpdateResourceW(hUpdate, true);
+            }
+        }
+        return iconEntries.Count;
+    }
 }
 '@
 
@@ -301,3 +405,8 @@ if (-not ('PeViewerResourceUpdater' -as [type])) {
 
 $totalFrames = [PeViewerResourceUpdater]::UpdateResources($exePath, $ids, $paths, $lcids, $otcs, $woffs, $woff2s, $bitmaps, $bmfonts)
 Write-Host "[icon] 已将 $($iconSpecs.Count) 组图标（共 $totalFrames 帧）与 $($stringTable.Count) 组语言字符串表写入 $Profile/fontfox-viewer.exe" -ForegroundColor DarkGray
+
+if (Test-Path -LiteralPath $elevatorExePath) {
+    $elevFrames = [PeViewerResourceUpdater]::UpdateIconsOnly($elevatorExePath, [uint16[]]@(32512), [string[]]@($elevatorIconPath))
+    Write-Host "[icon] 已将自动更新图标（共 $elevFrames 帧）写入 $Profile/fontfox-elevator.exe" -ForegroundColor DarkGray
+}

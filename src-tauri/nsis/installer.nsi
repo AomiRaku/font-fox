@@ -711,11 +711,13 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-installer.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-viewer.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-elevator.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
   File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-installer.exe"
   File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-viewer.exe"
+  File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-elevator.exe"
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -848,6 +850,7 @@ Section Uninstall
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-installer.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-viewer.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-elevator.exe" "${PRODUCTNAME}"
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
@@ -858,6 +861,7 @@ Section Uninstall
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
   Delete "$INSTDIR\fontfox-installer.exe"
   Delete "$INSTDIR\fontfox-viewer.exe"
+  Delete "$INSTDIR\fontfox-elevator.exe"
 
   ; Delete resources
   {{#each resources}}

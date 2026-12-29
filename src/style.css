@@ -4064,12 +4064,7 @@ html[data-theme="dark"] .about__wordmark--dark {
   line-height: 1.65;
 }
 
-.update__progress {
-  white-space: pre-line;
-}
-
-.update__skip,
-.update__browser {
+.update__skip {
   margin-right: auto;
 }
 

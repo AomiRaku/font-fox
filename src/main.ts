@@ -68,7 +68,6 @@ import {
   type DropAction,
   type FileAssociationStatus,
   type UpdateInfo,
-  type UpdateProgress,
   type UpdateSource,
   type MicaMode,
 } from "./types";
@@ -3038,7 +3037,6 @@ function openDeleteDialog(entries: FontEntry[]): void {
 const GITHUB_PROFILE = "https://github.com/AomiRaku";
 const GITHUB_REPO = "https://github.com/AomiRaku/font-fox";
 const GITHUB_CONTRIBUTORS = "https://github.com/AomiRaku/font-fox/graphs/contributors";
-const GITHUB_RELEASES = "https://github.com/AomiRaku/font-fox/releases/latest";
 const GITHUB_ISSUES = "https://github.com/AomiRaku/font-fox/issues";
 
 function openExternal(url: string): void {
@@ -3148,7 +3146,7 @@ function openUpdateDialog1(update: UpdateInfo): void {
   });
   download.addEventListener("click", () => {
     dismiss();
-    void openDownloadDialog(update);
+    void launchUpdateDownload(update);
   });
   close.addEventListener("click", dismiss);
   presentModal(overlay, dismiss);
@@ -3172,7 +3170,7 @@ function openUpdateDialog2(update: UpdateInfo): void {
   const dismiss = (): void => dismissModal(overlay);
   download.addEventListener("click", () => {
     dismiss();
-    void openDownloadDialog(update);
+    void launchUpdateDownload(update);
   });
   close.addEventListener("click", dismiss);
   presentModal(overlay, dismiss);
@@ -3264,130 +3262,15 @@ async function openUpdateLog(version: string): Promise<void> {
   close.focus();
 }
 
-function askCancelDownload(onRegisterDismiss?: (dismiss: () => void) => void): Promise<boolean> {
-  return new Promise((resolve) => {
-    const shell = buildModal({ title: t("update.cancelTitle"), closable: false });
-    const { overlay, body, footer } = shell;
-    body.appendChild(el("p", "modal__lead", t("update.cancelBody")));
-    const keep = el("button", "btn btn--primary", t("update.keepDownloading")) as HTMLButtonElement;
-    keep.type = "button";
-    const stop = el("button", "btn btn--soft", t("update.cancelDownload")) as HTMLButtonElement;
-    stop.type = "button";
-    footer.append(stop, keep);
-    let settled = false;
-    const finish = (result: boolean): void => {
-      if (settled) return;
-      settled = true;
-      dismissModal(overlay);
-      resolve(result);
-    };
-    onRegisterDismiss?.(() => finish(false));
-    keep.addEventListener("click", () => finish(false));
-    stop.addEventListener("click", () => finish(true));
-    presentModal(overlay, () => finish(false));
-    keep.focus();
-  });
-}
-
-async function openDownloadDialog(update: UpdateInfo): Promise<void> {
-  const shell = buildModal({ title: t("update.downloadTitle"), closable: false });
-  const { overlay, body, footer } = shell;
-  const progress = el("p", "modal__lead update__progress");
-  body.appendChild(progress);
-  const browser = el("a", "link update__link update__browser") as HTMLAnchorElement;
-  browser.href = GITHUB_RELEASES;
-  browser.target = "_blank";
-  browser.rel = "noreferrer";
-  browser.textContent = t("update.latestRelease");
-  browser.addEventListener("click", (event) => {
-    event.preventDefault();
-    openExternal(GITHUB_RELEASES);
-  });
-  const cancel = el("button", "btn btn--soft", t("update.cancel")) as HTMLButtonElement;
-  cancel.type = "button";
-  footer.append(browser, cancel);
-
-  let cancelled = false;
-  let finished = false;
-  let unlisten: (() => void) | null = null;
-  let dismissCancelConfirm: (() => void) | null = null;
-  const stopListening = (): void => {
-    if (unlisten) {
-      unlisten();
-      unlisten = null;
-    }
-  };
-  const close = (): void => {
-    dismissCancelConfirm?.();
-    dismissCancelConfirm = null;
-    stopListening();
-    dismissModal(overlay);
-  };
-  const renderProgress = (payload: UpdateProgress): void => {
-    const percent = payload.total > 0
-      ? Math.min(100, Math.round((payload.downloaded / payload.total) * 100))
-      : 0;
-    progress.textContent = t("update.downloadBody", {
-      version: update.latestVersion,
-      percent,
-      speed: Math.round(payload.speedKbps),
-    });
-  };
-  renderProgress({ downloaded: 0, total: 0, speedKbps: 0 });
-
-  const requestCancel = (): void => {
-    if (dismissCancelConfirm || cancelled || finished) return;
-    void (async () => {
-      const confirmed = await askCancelDownload((dismissFn) => {
-        dismissCancelConfirm = dismissFn;
-      });
-      dismissCancelConfirm = null;
-      if (!confirmed || finished) return;
-      cancelled = true;
-      try {
-        await api.cancelUpdateDownload();
-      } catch {
-        /* 取消请求异常时仍关闭下载弹窗 */
-      }
-      close();
-    })();
-  };
-  cancel.addEventListener("click", requestCancel);
-
-  presentModal(overlay, requestCancel);
-  cancel.focus();
-
+async function launchUpdateDownload(update: UpdateInfo): Promise<void> {
   try {
-    const off = await listen<UpdateProgress>("update-download", (event) => {
-      renderProgress(event.payload);
-    });
-    if (cancelled || finished) {
-      off();
-      return;
-    }
-    unlisten = off;
-  } catch {
-    unlisten = null;
-  }
-  if (cancelled || finished) return;
-
-  try {
-    const path = await api.downloadUpdate(state.settings.updateSource, update.latestVersion);
-    finished = true;
-    if (cancelled) return;
-    close();
-    try {
-      await flushPendingSaves();
-      await api.installUpdate(path);
-    } catch {
-      openUpdateFailure();
-    }
-  } catch {
-    if (!cancelled) {
-      finished = true;
-      close();
-      openUpdateFailure();
-    }
+    await flushPendingSaves();
+    await api.startUpdateDownload(state.settings.updateSource, update.latestVersion);
+  } catch (err) {
+    const msg = errorText(err);
+    openUpdateFailure(
+      msg.includes("ELEVATOR_NOT_FOUND") ? t("update.elevatorMissing") : msg,
+    );
   }
 }
 

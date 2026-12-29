@@ -223,15 +223,9 @@ export const api = {
   releaseNotes: (source: string, version: string) =>
     invoke<string>("release_notes", { source, version }),
 
-  /** 下载更新，返回临时安装包路径。 */
-  downloadUpdate: (source: string, version: string) =>
-    invoke<string>("download_update", { source, version }),
-
-  /** 取消当前更新下载。 */
-  cancelUpdateDownload: () => invoke<void>("cancel_update_download"),
-
-  /** 启动下载完成的安装包并退出应用。 */
-  installUpdate: (path: string) => invoke<void>("install_update", { path }),
+  /** 启动 FontFox Elevator 独立窗口下载指定版本更新。 */
+  startUpdateDownload: (source: string, version: string) =>
+    invoke<void>("start_update_download", { source, version }),
 
   /** 读取外挂语言包（`lang/<id>.ini`）。 */
   loadLanguage: (id: string) =>

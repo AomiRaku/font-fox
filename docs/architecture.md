@@ -5,13 +5,14 @@
 
 ## 运行形态
 
-- 三个解耦的 Tauri v2 可执行程序（共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`）：
+- 四个解耦的可执行程序（其中主程序、安装模块与查看器为 Tauri v2 应用，共用核心库 `fontfox_lib`、前端资源与 `lang/*.ini`；自动更新模块为纯 Win32 原生程序，同样读取 `lang/*.ini`）：
   - `fontfox.exe`：主程序，单窗口（`main`，`index.html`），使用可控原生文件拖放目标（按设置项 `DropAction` 切换「无操作 / 安装字体 / 查看字体」，「无操作」或存在模态弹窗时返回 `DROPEFFECT_NONE` 显示系统禁用光标；导航栏字体单排序使用指针事件实现，不与系统文件拖放冲突）；在侧栏已显示时双击字体行会以单文件模式唤起 `fontfox-viewer.exe`；缺少安装程序或查看器时仍可独立运行。
   - `fontfox-installer.exe`：独立字体安装模块，单窗口（`installer`，`installer.html`），启用原生拖放并保持单实例；可由主程序「更多 → 安装字体」、主窗口拖入文件/文件夹或字体查看器「安装」按钮唤起，也可单独运行或将字体文件/文件夹拖到该 exe 上直接启动。重复启动携带路径时通过临时交接文件与命名事件 `Local\FontFoxInstallerOpenPaths` 转发给已有实例并前置窗口。安装完成弹窗关闭后留在主页，并通过命名事件 `Local\FontFoxInstallDone` 即时通知主程序重新扫描。
   - `fontfox-viewer.exe`：独立字体查看器模块，单窗口（`viewer`，`viewer.html`），启用原生拖放且允许独立多窗口运行；可由主程序双击字体行或拖放（当「拖放文件功能」设为「查看字体」时）唤起，也可单独运行、通过系统文件关联或命令行传入字体文件/文件夹路径直接预览。支持 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 以及 `.woff` / `.woff2` 网页字体，结合当前目录（单层）字体浏览与详情侧栏，桌面字体可直接点击「安装」转交 `fontfox-installer.exe`。
+  - `fontfox-elevator.exe`：自动更新模块（FontFox Elevator），纯 Win32 原生窗口，不依赖 WebView2 与 Tauri 运行时，**禁止手动运行**。主程序负责检查更新，用户点击「下载更新」后由主程序以普通权限启动 `fontfox-elevator.exe` 独立窗口执行下载（WinHTTP，遵循系统代理与环境变量代理），下载期间主程序可正常使用；下载完成后提示「更新下载完成，重新启动 FontFox 安装。」并提供「重新启动」按钮；点击「重新启动」后暂存副本到 `%USERPROFILE%\.FontFox\update\` 并写入一次性安装会话，以 `ShellExecuteExW` + `runas` 单次提权接管安装阶段，礼貌关闭主程序、等待安装目录内 FontFox 进程退出、以 `/S /UPDATE /D=<安装目录>` 静默覆盖安装，随后通过桌面外壳令牌以普通用户权限重新启动 `fontfox.exe`。手动直接运行则弹出原生提示框并退出。
 - 前端不直接触达文件系统或注册表，一切系统操作都通过 IPC 命令。
-- 删除系统作用域字体（`fontfox.exe`）或将字体安装为系统字体（`fontfox-installer.exe`）时，各自用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**完成系统目录与 `HKLM` 写入；其余操作全部在普通权限下进行。
-- 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`。
+- 删除系统作用域字体（`fontfox.exe`）或将字体安装为系统字体（`fontfox-installer.exe`）时，各自用 `ShellExecuteExW` + `runas` 拉起自身的一个**无窗口子进程**完成系统目录与 `HKLM` 写入；安装应用更新时由普通权限的 `fontfox-elevator.exe` 在用户点击「重新启动」后提权拉起暂存副本完成静默覆盖安装；其余操作全部在普通权限下进行。
+- 应用清单为 `asInvoker`；安装器是 NSIS 机器级安装，安装与卸载需要管理员权限，同时打包 `fontfox.exe`、`fontfox-installer.exe`、`fontfox-viewer.exe` 与 `fontfox-elevator.exe`。
 
 ## 模块
 
@@ -45,6 +46,8 @@
 | `src-tauri/src/main.rs` | 主程序（`fontfox.exe`）入口；`--restore-fonts` 无窗口模式（卸载前恢复字体） |
 | `src-tauri/src/bin/fontfox-installer.rs` | 独立安装模块（`fontfox-installer.exe`）入口；单实例激活、`--fontfox-elevated-install` 提权工作进程 |
 | `src-tauri/src/bin/fontfox-viewer.rs` | 独立字体查看器（`fontfox-viewer.exe`）入口 |
+| `src-tauri/src/bin/fontfox-elevator.rs` | 自动更新模块（`fontfox-elevator.exe`）纯 Win32 原生入口：禁止手动运行、WinHTTP 独立下载、下载完成重启提示、单次 UAC 提权接管、进程等待、静默安装、失败重试 / 手动安装兜底、普通用户权限重启主程序 |
+| `src-tauri/src/elevator.rs` | FontFox Elevator 一次性交接会话协议（下载 / 安装双模式）、随机令牌生成、校验消费、语言包解析（主程序与 Elevator 共用） |
 | `src-tauri/src/lib.rs` | 主程序、安装程序与查看器的 Tauri 构建、动态窗口创建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
 | `src-tauri/src/commands.rs` | 全部 IPC 命令实现 |
 | `src-tauri/src/model.rs` | 数据模型与序列化 |
@@ -75,7 +78,7 @@
 | `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 共享外观设置（`Theme`、`ViewerTheme`、`ViewerFollowTheme`、`ViewerSidebarOpen`、`RowHover`）变化，分别推送对应事件实现多窗口同步 |
 | `src-tauri/src/mica.rs` | Windows 11 Mica 支持检测与窗口效果控制 |
 | `src-tauri/src/restore_dialog.rs` | 卸载恢复失败时的原生重试对话框 |
-| `src-tauri/src/update.rs` | 版本检查、Release 日志、更新下载与取消 |
+| `src-tauri/src/update.rs` | 版本检查、Release 日志与拉起 FontFox Elevator 下载会话 |
 | `src-tauri/build.rs` | 编译期复制 `langBuild/*.ini` 到 `target/<profile>/lang/`，并删除目标目录中的过期语言文件 |
 
 ## IPC 命令
@@ -133,9 +136,7 @@
 | `system_locale` | — | 当前 Windows 用户区域设置（BCP 47，如 `zh-CN`） |
 | `check_update` | `source` | `UpdateInfo \| null`：最新版本、原始 release 正文 |
 | `release_notes` | `source`, `version` | 指定版本 Release 的原始正文 |
-| `download_update` | `source`, `version` | 下载完成后的临时安装包路径 |
-| `cancel_update_download` | — | 取消当前下载并删除临时文件 |
-| `install_update` | `path` | 启动安装包并退出应用 |
+| `start_update_download` | `source`, `version` | 写入一次性下载会话并以普通权限拉起 `fontfox-elevator.exe`（已有更新窗口时直接激活前置） |
 | `open_devtools` | — | 打开当前窗口 DevTools（需要 tauri `devtools` feature） |
 | `open_url` | `url` | 用系统浏览器打开 GitHub HTTPS 链接 |
 | `restore_all_fonts` | — | 恢复全部已停用字体；失败返回错误 |
@@ -148,8 +149,6 @@
 | `adopt_disabled_files` | `paths` | 收编为禁用记录的数量 |
 | `drop_missing_disabled` | `ids` | 移除失效记录的数量 |
 | `remove_extra_disabled` | `paths` | 删除隔离目录中未登记文件的数量（仅限隔离目录内） |
-
-下载进度通过 Tauri 事件 `update-download` 推送 `{ downloaded, total, speedKbps }`。
 
 错误一律以字符串形式返回，前端 `errorText()` 统一转成可读文案并以「错误」模态弹窗提示。
 
@@ -195,5 +194,5 @@
 ## 构建
 
 - 前端：`vite build` → `dist/`，由 Tauri 打包进应用资源。
-- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe` 与 `fontfox-viewer.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` / `.fon` / `.fnt` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..105`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe` 的 Win32 资源（保留原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
-- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe` 和 `fontfox-viewer.exe`。主程序与安装模块图标来自 `bundle.icon`，字体查看器及 8 个关联格式图标均内嵌于 `fontfox-viewer.exe`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。
+- 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe`、`fontfox-viewer.exe` 与 `fontfox-elevator.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` / `.fon` / `.fnt` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..105`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe`，并将 `src-tauri/icons/elevator.ico`（ID `32512`）写入 `fontfox-elevator.exe` 的 Win32 资源（保留各自原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
+- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe`、`fontfox-viewer.exe` 和 `fontfox-elevator.exe`。主程序与安装模块图标来自 `bundle.icon`，字体查看器及 8 个关联格式图标均内嵌于 `fontfox-viewer.exe`，自动更新模块图标来自 `src-tauri/icons/elevator.ico` 并内嵌于 `fontfox-elevator.exe`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。

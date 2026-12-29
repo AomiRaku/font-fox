@@ -8,6 +8,7 @@ pub mod commands;
 pub mod config;
 pub mod delete;
 pub mod elevation;
+pub mod elevator;
 pub mod enumerate;
 pub mod export;
 pub mod file_assoc;
@@ -139,9 +140,7 @@ pub fn run() {
             commands::system_locale,
             update::check_update,
             update::release_notes,
-            update::download_update,
-            update::cancel_update_download,
-            update::install_update,
+            update::start_update_download,
             commands::restore_all_fonts,
             commands::move_disabled_to_desktop,
             commands::move_quarantined_to_desktop,

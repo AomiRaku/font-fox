@@ -33,6 +33,7 @@ Windows 字体管理器：枚举本机全部字体，可就地停用 / 启用、
 | 删除字体 | 用户字体直接删除；系统作用域字体运行时提权（一次 UAC）；文件锁定则登记待清理 |
 | 安装字体 | 独立可执行模块 `fontfox-installer.exe`，支持拖放多个字体文件或单个文件夹、选择文件/文件夹、确认勾选、重复对比覆盖、异常跳过/重试、取消安装与可选系统字体安装（单次 UAC）；缺少该文件时主程序仍可独立运行 |
 | 字体查看器 | 独立可执行模块 `fontfox-viewer.exe`，支持查看 `.ttf` / `.otf` / `.ttc` / `.otc` / `.fon` / `.fnt` 与 `.woff` / `.woff2` 网页字体；提供多字号不换行瀑布预览、字符样张、可变字体轴调节、TTC/OTC 样式切换、同层目录浏览（上一个/下一个及目录列表）、可隐藏侧栏，以及桌面字体一键转交安装模块 |
+| 自动更新 | 自动更新模块 `fontfox-elevator.exe`（FontFox Elevator），纯 Win32 原生窗口，禁止手动运行；主程序检查更新后拉起普通权限独立窗口下载（不阻塞主程序），下载完成提示点击「重新启动」后单次提权静默安装并以普通用户权限重启主程序 |
 | 导出字体 | 使用 Windows 原生保存文件 / 选择文件夹对话框（默认打开桌面）；单文件默认命名「字体名-样式名」，多文件批量导出至所选文件夹，存在同名文件时先弹一次原生覆盖确认，取消则中止导出 |
 | 注册表残留清理 | 文件已缺失的条目可只清注册表 |
 | 保护判定 | 文件所有权（TrustedInstaller / SYSTEM）为主判据，内置系统字体保护清单与补充清单兜底，另有光栅字体、共享系统文件判定 |
@@ -96,7 +97,7 @@ npx tauri icon path/to/icon.png            # 重新生成 src-tauri/icons/（应
 ```
 src/                前端：主界面入口 main.ts、安装模块入口 installer-app.ts / install.ts、查看器入口 viewer-app.ts / viewer.ts、虚拟列表、行渲染、详情、菜单、i18n、悬浮滚动条
 src/assets/icons/   自绘图标扩展目录
-src-tauri/src/      Rust：主程序、安装模块（bin/fontfox-installer.rs）与查看器（bin/fontfox-viewer.rs）入口、枚举、解析、WOFF/WOFF2 解码、保护判定、停用 / 删除 / 安装 / 查看、提权、设置、字体单、预览栅格化
+src-tauri/src/      Rust：主程序、安装模块（bin/fontfox-installer.rs）、查看器（bin/fontfox-viewer.rs）与自动更新模块（bin/fontfox-elevator.rs）入口、枚举、解析、WOFF/WOFF2 解码、保护判定、停用 / 删除 / 安装 / 查看 / 自动更新、提权、设置、字体单、预览栅格化
 src-tauri/src/data/ 内置字体清单（system_fonts.json / core_fonts.json）
 langBuild/          语言包唯一源文件（构建时复制到 exe 同级 lang/）
 docs/               UI 规范、架构说明、开发文档、截图
@@ -198,7 +199,7 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 - 启动后静默检查（仅「自动检查更新」开关开启时）；关于窗口打开时也自动检查但不弹窗（同样受开关控制）。手动检查才显示「已是最新版本」「更新失败」等结果。
 - 「不提醒此版本」写入 `config.ini` 的 `IgnoredUpdateVersion`；仅忽略相同版本，更高版本会恢复提示。
 - Release 正文只取第一个 `***` 之前的内容，再按 `---` 分为中文 / 英文；当前语言代码为 `zh-*` 时取中文，否则取英文，空段回退另一段。按纯文本展示，不渲染 Markdown。
-- 下载地址为 `https://github.com/AomiRaku/font-fox/releases/download/v[版本号]/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式；安装包写入 `%USERPROFILE%\.FontFox\update\`；进度通过 `update-download` 事件推送。取消或失败会删除临时文件；完成后启动安装包并退出应用。应用启动时会清理 update 目录中遗留的安装包。
+- 下载地址为 `https://github.com/AomiRaku/font-fox/releases/download/v[版本号]/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式。用户在主程序点击「下载更新」后，主程序写入一次性下载会话并以普通权限拉起同目录 `fontfox-elevator.exe` 独立窗口，主程序可继续使用；Elevator 通过 WinHTTP 下载安装包至 `%USERPROFILE%\.FontFox\update\`（取消或失败时删除临时文件），完成后提示点击「重新启动」，随即暂存副本并以 `runas` 单次提权接管安装阶段，礼貌关闭主程序、静默执行安装包（`/S /UPDATE /D=<安装目录>`）并以普通用户权限重启更新后的 `fontfox.exe`。主程序启动时在无更新进程运行的情况下清理 update 目录中遗留文件。
 ## 安装器外观
 
 - 欢迎页 / 完成页左侧插图：`docs/img/install.bmp`（164×314 BMP），由 `bundle.windows.nsis.sidebarImage` 引用。

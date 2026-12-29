@@ -201,12 +201,6 @@ export interface UpdateInfo {
   notes: string;
 }
 
-export interface UpdateProgress {
-  downloaded: number;
-  total: number;
-  speedKbps: number;
-}
-
 
 export interface AboutPayload {
   version: string;

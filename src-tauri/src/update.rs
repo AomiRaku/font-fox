@@ -1,43 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 羽梦千景 Raku Inkyetta
 
-//! 版本检查与更新下载，使用 GitHub Releases API 读取原始日志。
+//! 版本检查、Release 日志读取与拉起 FontFox Elevator 下载更新。
 
 use std::cmp::Ordering;
-use std::fs::File;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
 
 const REPO: &str = "AomiRaku/font-fox";
 const GITHUB_API: &str = "https://api.github.com";
 const MIRROR_PREFIX: &str = "https://gh-proxy.org/";
 const DOWNLOAD_BASE: &str = "https://github.com/AomiRaku/font-fox/releases/download";
-const DOWNLOAD_EVENT: &str = "update-download";
 const RELEASE_NOT_FOUND: &str = "RELEASE_NOT_FOUND";
-
-/// 当前进行中的下载取消标志；取消时立即置位并清空槽位，允许立即换源重试。
-static ACTIVE_DOWNLOAD: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
-static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
+const ELEVATOR_WINDOW_CLASS: &str = "FontFoxElevatorWindow";
+const ELEVATOR_MUTEX_DOWNLOAD: &str = "Local\\FontFoxElevatorDownload";
+const ELEVATOR_MUTEX_INSTALL: &str = "Local\\FontFoxElevatorInstall";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub latest_version: String,
     pub notes: String,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct DownloadProgress {
-    downloaded: u64,
-    total: u64,
-    speed_kbps: f64,
 }
 
 #[derive(Deserialize)]
@@ -188,8 +173,51 @@ pub async fn release_notes(source: String, version: String) -> Result<String, St
         .map_err(|err| format!("Failed to read release notes: {err}"))?
 }
 
-/// 删除上次更新遗留的安装包。启动时调用；正在被安装器占用的文件会跳过。
+fn is_elevator_running() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Threading::OpenMutexW;
+
+    for name in [ELEVATOR_MUTEX_DOWNLOAD, ELEVATOR_MUTEX_INSTALL] {
+        let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe { OpenMutexW(SYNCHRONIZE, FALSE, w.as_ptr()) };
+        if !handle.is_null() {
+            unsafe { CloseHandle(handle) };
+            return true;
+        }
+    }
+    false
+}
+
+fn focus_existing_elevator() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, ASFW_ANY,
+        SW_RESTORE,
+    };
+
+    let cls: Vec<u16> = ELEVATOR_WINDOW_CLASS
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(cls.as_ptr(), std::ptr::null());
+        if hwnd.is_null() {
+            return false;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        AllowSetForegroundWindow(ASFW_ANY);
+        SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+/// 删除上次更新遗留的安装包与暂存文件。启动时调用；若有更新进程正在运行则跳过。
 pub fn cleanup_stale_updates() {
+    if is_elevator_running() {
+        return;
+    }
     let dir = update_dir();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -201,221 +229,92 @@ pub fn cleanup_stale_updates() {
         }
     }
 }
+
 fn update_dir() -> PathBuf {
     crate::config::app_dir().join("update")
 }
 
-fn download_path(version: &str) -> PathBuf {
-    update_dir().join(format!("FontFox_{version}_x64.exe"))
-}
-
-fn emit_progress(app: &AppHandle, downloaded: u64, total: u64, speed_kbps: f64) {
-    let _ = app.emit(
-        DOWNLOAD_EVENT,
-        DownloadProgress {
-            downloaded,
-            total,
-            speed_kbps,
-        },
-    );
-}
-
-fn download_sync(
-    app: &AppHandle,
-    source: &str,
-    version: &str,
-    cancel: &Arc<AtomicBool>,
-) -> Result<String, String> {
-    let version = normalize_version(version)?;
-    let url = download_url(source, &version);
-    let dir = update_dir();
-    std::fs::create_dir_all(&dir)
-        .map_err(|err| format!("Unable to create download directory: {err}"))?;
-    let seq = DOWNLOAD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-    let part_path = dir.join(format!(
-        "FontFox_{version}_x64.{}.{seq}.part",
-        std::process::id()
-    ));
-    let final_path = download_path(&version);
-    let _ = std::fs::remove_file(&part_path);
-
-    let mut response = client()?
-        .get(url)
-        .timeout(Duration::from_secs(300))
-        .send()
-        .map_err(|err| format!("Update download failed: {err}"))?;
-    if cancel.load(AtomicOrdering::SeqCst) {
-        return Err("Download canceled".to_string());
-    }
-    if !response.status().is_success() {
-        return Err(format!(
-            "Update download failed: HTTP {}",
-            response.status()
-        ));
-    }
-    let total = response.content_length().unwrap_or(0);
-    let mut file = File::create(&part_path)
-        .map_err(|err| format!("Unable to create installer package: {err}"))?;
-
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut downloaded = 0u64;
-    let mut last_bytes = 0u64;
-    let mut last_emit = Instant::now();
-
-    emit_progress(app, 0, total, 0.0);
-
-    loop {
-        if cancel.load(AtomicOrdering::SeqCst) {
-            drop(file);
-            let _ = std::fs::remove_file(&part_path);
-            return Err("Download canceled".to_string());
-        }
-        let read = match response.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(err) => {
-                drop(file);
-                let _ = std::fs::remove_file(&part_path);
-                return Err(format!("Update download failed: {err}"));
-            }
-        };
-        if cancel.load(AtomicOrdering::SeqCst) {
-            drop(file);
-            let _ = std::fs::remove_file(&part_path);
-            return Err("Download canceled".to_string());
-        }
-        if let Err(err) = file.write_all(&buffer[..read]) {
-            drop(file);
-            let _ = std::fs::remove_file(&part_path);
-            return Err(format!("Failed to write installer package: {err}"));
-        }
-        downloaded += read as u64;
-
-        if last_emit.elapsed() >= Duration::from_millis(120) {
-            let speed = (downloaded.saturating_sub(last_bytes)) as f64
-                / last_emit.elapsed().as_secs_f64()
-                / 1024.0;
-            emit_progress(app, downloaded, total, speed);
-            last_bytes = downloaded;
-            last_emit = Instant::now();
-        }
-    }
-
-    if cancel.load(AtomicOrdering::SeqCst) {
-        drop(file);
-        let _ = std::fs::remove_file(&part_path);
-        return Err("Download canceled".to_string());
-    }
-    if let Err(err) = file.flush() {
-        drop(file);
-        let _ = std::fs::remove_file(&part_path);
-        return Err(format!("Failed to write installer package: {err}"));
-    }
-    drop(file);
-    if total > 0 && downloaded != total {
-        let _ = std::fs::remove_file(&part_path);
-        return Err("Downloaded installer is incomplete".to_string());
-    }
-    let valid = File::open(&part_path)
-        .and_then(|mut file| {
-            let mut magic = [0u8; 2];
-            file.read_exact(&mut magic).map(|_| &magic == b"MZ")
-        })
-        .unwrap_or(false);
-    if !valid {
-        let _ = std::fs::remove_file(&part_path);
-        return Err("Downloaded installer format is invalid".to_string());
-    }
-    let _ = std::fs::remove_file(&final_path);
-    if let Err(err) = std::fs::rename(&part_path, &final_path) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(format!("Failed to finalize installer package: {err}"));
-    }
-    if let Ok(metadata) = std::fs::metadata(&final_path) {
-        emit_progress(app, downloaded, total.max(metadata.len()), 0.0);
-    }
-    Ok(final_path.to_string_lossy().to_string())
-}
-
-struct DownloadSlotGuard(Arc<AtomicBool>);
-
-impl Drop for DownloadSlotGuard {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = ACTIVE_DOWNLOAD.lock() {
-            if slot
-                .as_ref()
-                .map(|current| Arc::ptr_eq(current, &self.0))
-                .unwrap_or(false)
-            {
-                *slot = None;
-            }
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn download_update(
-    app: AppHandle,
-    source: String,
-    version: String,
-) -> Result<String, String> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut slot = ACTIVE_DOWNLOAD
-            .lock()
-            .map_err(|_| "Download state lock is unavailable".to_string())?;
-        if slot.is_some() {
-            return Err("An update is already being downloaded".to_string());
-        }
-        *slot = Some(cancel.clone());
-    }
-    let _guard = DownloadSlotGuard(cancel.clone());
-    let app_for_task = app.clone();
-    let cancel_for_task = cancel.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        download_sync(&app_for_task, &source, &version, &cancel_for_task)
-    })
-    .await;
-    result.map_err(|err| format!("Update download failed: {err}"))?
-}
-
-#[tauri::command]
-pub fn cancel_update_download() {
-    if let Ok(mut slot) = ACTIVE_DOWNLOAD.lock() {
-        if let Some(flag) = slot.take() {
-            flag.store(true, AtomicOrdering::SeqCst);
-        }
-    }
-}
-
-/// 去除 `canonicalize()` 产生的 `\\?\` verbatim 前缀，避免 Win32 `ShellExecuteExW` 拒绝启动。
+/// 去除 `canonicalize()` 产生的 `\\?\` verbatim 前缀，避免 Win32 拒绝启动。
 fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.as_os_str().to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
+    crate::elevator::strip_verbatim_prefix(path)
 }
 
-fn launch_installer(path: &Path) -> Result<(), String> {
+fn quote_arg(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', ""))
+}
+
+fn launch_elevator_download(source: &str, version: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
 
-    const ERROR_CANCELLED: u32 = 1223;
     const SW_SHOWNORMAL: i32 = 1;
 
-    let clean_path = strip_verbatim_prefix(path);
-    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-    let file: Vec<u16> = clean_path
+    if focus_existing_elevator() {
+        return Ok(());
+    }
+
+    let version = normalize_version(version)?;
+    let url = download_url(source, &version);
+
+    let current_exe = std::env::current_exe()
+        .map(|p| strip_verbatim_prefix(&p))
+        .map_err(|err| format!("Unable to locate current executable: {err}"))?;
+    let install_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Unable to locate application directory".to_string())?
+        .to_path_buf();
+    let elevator_exe = install_dir.join("fontfox-elevator.exe");
+    if !elevator_exe.is_file() {
+        return Err("ELEVATOR_NOT_FOUND".to_string());
+    }
+
+    let dir = update_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("Unable to create update directory: {err}"))?;
+
+    let token = crate::elevator::generate_token();
+    let short = &token[..8];
+    let session_path = dir.join(format!("elevator-dl-{short}.session"));
+
+    let cfg = crate::settings::load();
+    let locale = crate::commands::system_locale();
+    let lang_file =
+        crate::elevator::resolve_lang_file(&install_dir.join("lang"), &cfg.language, &locale);
+
+    let session = crate::elevator::ElevatorSession {
+        mode: crate::elevator::ElevatorMode::Download,
+        token: token.clone(),
+        download_url: url,
+        installer: PathBuf::new(),
+        update_dir: strip_verbatim_prefix(&dir),
+        version,
+        parent_pid: std::process::id(),
+        install_dir,
+        main_exe: current_exe,
+        lang_file,
+        created_at: crate::elevator::now_unix_secs(),
+    };
+    crate::elevator::write_session(&session_path, &session)?;
+
+    let clean_exe = strip_verbatim_prefix(&elevator_exe);
+    let clean_session = strip_verbatim_prefix(&session_path);
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = clean_exe
         .as_os_str()
         .to_string_lossy()
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let params: Vec<u16> = "/UPDATE\0".encode_utf16().collect();
+    let params_str = format!(
+        "--session {} --token {}",
+        quote_arg(&clean_session.to_string_lossy()),
+        token
+    );
+    let params: Vec<u16> = params_str
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.lpVerb = verb.as_ptr();
@@ -426,11 +325,8 @@ fn launch_installer(path: &Path) -> Result<(), String> {
     let ok = unsafe { ShellExecuteExW(&mut info) };
     if ok == 0 {
         let code = unsafe { GetLastError() };
-        return Err(if code == ERROR_CANCELLED {
-            "Administrator authorization was canceled; the installer was not started.".to_string()
-        } else {
-            format!("Unable to start installer (error code {}).", code)
-        });
+        let _ = std::fs::remove_file(&session_path);
+        return Err(format!("Unable to start FontFox Elevator (error code {code})."));
     }
     if !info.hProcess.is_null() {
         unsafe { CloseHandle(info.hProcess) };
@@ -439,33 +335,12 @@ fn launch_installer(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle, path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let dir = update_dir();
-        let canonical_dir = dir
-            .canonicalize()
-            .map_err(|err| format!("Update directory does not exist: {err}"))?;
-        let canonical_path = Path::new(&path)
-            .canonicalize()
-            .map_err(|err| format!("Installer package does not exist: {err}"))?;
-        let is_exe = canonical_path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.eq_ignore_ascii_case("exe"))
-            .unwrap_or(false);
-        if !canonical_path.is_file()
-            || canonical_path.parent() != Some(canonical_dir.as_path())
-            || !is_exe
-        {
-            return Err("Invalid installer path".to_string());
-        }
-        launch_installer(&canonical_path)
-    })
-    .await
-    .map_err(|err| format!("Unable to start installer: {err}"))??;
-    app.exit(0);
-    Ok(())
+pub async fn start_update_download(source: String, version: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || launch_elevator_download(&source, &version))
+        .await
+        .map_err(|err| format!("Unable to start FontFox Elevator: {err}"))?
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
