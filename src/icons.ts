@@ -51,13 +51,13 @@ import folder from "@siemens/ix-icons/svg/folder.svg?raw";
 import folderOpen from "@siemens/ix-icons/svg/folder-open-filled.svg?raw";
 import githubLogo from "@siemens/ix-icons/svg/github-logo.svg?raw";
 import importIcon from "@siemens/ix-icons/svg/import.svg?raw";
+import lightDark from "@siemens/ix-icons/svg/light-dark.svg?raw";
 import lock from "@siemens/ix-icons/svg/lock.svg?raw";
 import minus from "@siemens/ix-icons/svg/minus.svg?raw";
 import moon from "@siemens/ix-icons/svg/moon.svg?raw";
 import mouseClick from "@siemens/ix-icons/svg/mouse-click.svg?raw";
 import workspace from "@siemens/ix-icons/svg/workspace.svg?raw";
 import refresh from "@siemens/ix-icons/svg/refresh.svg?raw";
-import screen from "@siemens/ix-icons/svg/screen.svg?raw";
 import search from "@siemens/ix-icons/svg/search.svg?raw";
 import square from "@siemens/ix-icons/svg/square.svg?raw";
 import sun from "@siemens/ix-icons/svg/sun.svg?raw";
@@ -116,13 +116,13 @@ const SOURCES = {
   tiles,
   "trashcan-filled": trashcan,
   close,
+  "light-dark": lightDark,
   lock,
   minus,
   moon,
   "mouse-click": mouseClick,
   workspace,
   refresh,
-  screen,
   search,
   sun,
   /** 窗口最大化：空心方框 */

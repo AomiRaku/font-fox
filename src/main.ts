@@ -87,7 +87,6 @@ const dom = {
   previewBtn: byId<HTMLButtonElement>("preview-btn"),
   filter: byId<HTMLButtonElement>("filter"),
   titlebarUpdate: byId<HTMLButtonElement>("titlebar-update"),
-  theme: byId<HTMLButtonElement>("theme"),
   viewport: byId<HTMLDivElement>("viewport"),
   spacer: byId<HTMLDivElement>("spacer"),
   rows: byId<HTMLDivElement>("rows"),
@@ -556,6 +555,28 @@ function themeLabel(mode: ThemeMode): string {
   return t(`theme.${mode}`);
 }
 
+function themeIconFor(mode: ThemeMode): IconName {
+  if (mode === "light") return "sun";
+  if (mode === "dark") return "moon";
+  return "light-dark";
+}
+
+function selectThemeMode(mode: ThemeMode): void {
+  if (state.settings.theme === mode) return;
+  state.settings.theme = mode;
+  if (state.settings.viewerFollowTheme) {
+    state.settings.viewerTheme = mode;
+  }
+  applyTheme();
+  if (state.settings.micaMode !== "off") void syncWindowMica();
+  if (!suppressPersistence) {
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+    saveDirty = false;
+    void api.saveSettings(state.settings).catch(() => undefined);
+  }
+}
+
 /** 应用字体列表行悬停设置。 */
 function applyRowHover(): void {
   dom.rows.classList.toggle("rows--hover", state.settings.rowHover);
@@ -564,14 +585,6 @@ function applyRowHover(): void {
 /** 应用字体列表交错行底色设置。 */
 function applyRowStripes(): void {
   document.documentElement.dataset.rowStripes = state.settings.rowStripes ? "on" : "off";
-}
-
-function syncThemeButton(): void {
-  const mode = state.settings.theme;
-  const next = THEME_ORDER[(THEME_ORDER.indexOf(mode) + 1) % THEME_ORDER.length];
-  const label = t("theme.hint", { current: themeLabel(mode), next: themeLabel(next) });
-  dom.theme.title = label;
-  dom.theme.setAttribute("aria-label", label);
 }
 
 type SortKey = "name" | "enabled" | "language" | "size";
@@ -624,7 +637,6 @@ function syncToolbar(): void {
   }
   document.documentElement.dataset.view = state.settings.viewMode;
   syncPreviewButton();
-  syncThemeButton();
   syncSortMarks();
   // 布局完成后才能拿到按钮位置
   requestAnimationFrame(() => syncSegThumb());
@@ -841,7 +853,6 @@ function closeAllPopovers(): void {
   closeDropdown();
   closePreviewPopover(true);
   closeGroupMenu();
-  closeMoreMenu();
   closeContextMenu(undefined, true);
 }
 
@@ -2235,43 +2246,14 @@ function toggleGroupMenu(): void {
 
 /* ───────────────────────────── 「更多」菜单 ───────────────────────────── */
 
-let moreMenu: HTMLDivElement | null = null;
-
-function onMoreOutside(event: PointerEvent): void {
-  if (!moreMenu) return;
-  const target = event.target as Node | null;
-  if (target && (moreMenu.contains(target) || dom.more.contains(target))) return;
-  closeMoreMenu();
-}
-
-function onMoreKey(event: KeyboardEvent): void {
-  if (event.key !== "Escape") return;
-  event.preventDefault();
-  event.stopPropagation();
-  closeMoreMenu();
-  dom.more.focus();
-}
-
-function closeMoreMenu(): void {
-  if (!moreMenu) return;
-  const menu = moreMenu;
-  moreMenu = null;
-  document.removeEventListener("pointerdown", onMoreOutside, true);
-  document.removeEventListener("keydown", onMoreKey, true);
-  dom.more.classList.remove("is-open");
-  menu.remove();
-}
-
 function toggleMoreMenu(): void {
-  if (moreMenu) {
-    closeMoreMenu();
+  if (isContextMenuOpen(dom.more)) {
+    closeContextMenu();
     return;
   }
   closeAllPopovers();
-  const menu = el("div", "more-menu");
-  menu.setAttribute("role", "menu");
-
-  const items: Array<{ label: string; icon: IconName; disabled?: boolean; run?: () => void }> = [
+  const activeMode = state.settings.theme;
+  const items: MenuItem[] = [
     {
       label: t("more.install"),
       icon: "import",
@@ -2285,36 +2267,38 @@ function toggleMoreMenu(): void {
       },
     },
     { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
+    {
+      label: t("viewer.themeMode"),
+      icon: themeIconFor(activeMode),
+      children: [
+        {
+          label: t("theme.dark"),
+          checked: activeMode === "dark",
+          run: () => selectThemeMode("dark"),
+        },
+        {
+          label: t("theme.light"),
+          checked: activeMode === "light",
+          run: () => selectThemeMode("light"),
+        },
+        {
+          label: t("theme.system"),
+          checked: activeMode === "system",
+          run: () => selectThemeMode("system"),
+        },
+      ],
+    },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
   ];
 
-  for (const item of items) {
-    const button = el("button", "more-menu__item") as HTMLButtonElement;
-    button.append(icon(item.icon, "more-menu__icon"), document.createTextNode(item.label));
-    button.type = "button";
-    button.setAttribute("role", "menuitem");
-    if (item.disabled) {
-      button.disabled = true;
-    } else {
-      button.addEventListener("click", () => {
-        closeMoreMenu();
-        item.run?.();
-      });
-    }
-    menu.appendChild(button);
-  }
-
-  document.body.appendChild(menu);
   const anchor = dom.more.getBoundingClientRect();
-  const width = menu.offsetWidth;
-  menu.style.left = `${Math.max(8, Math.round(anchor.left))}px`;
-  menu.style.bottom = `${Math.round(window.innerHeight - anchor.top + 6)}px`;
-  menu.style.minWidth = `${Math.min(280, Math.max(196, Math.round(width)))}px`;
-
-  moreMenu = menu;
   dom.more.classList.add("is-open");
-  document.addEventListener("pointerdown", onMoreOutside, true);
-  document.addEventListener("keydown", onMoreKey, true);
+  openContextMenu(items, Math.max(8, Math.round(anchor.left)), Math.round(anchor.top - 6), {
+    above: true,
+    anchor: dom.more,
+    menuClass: "ctx--more",
+    onClose: () => dom.more.classList.remove("is-open"),
+  });
 }
 /* ───────────────────────────── 详情面板 ───────────────────────────── */
 
@@ -3670,7 +3654,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     (value) => {
       state.settings.theme = value as ThemeMode;
       applyTheme();
-      syncThemeButton();
       scheduleSave();
       if (state.settings.micaMode !== "off") void syncWindowMica();
     },
@@ -5502,7 +5485,6 @@ function bindRowMenu(): void {
         isFilterMenuOpen() ||
         previewPopover !== null ||
         groupMenu !== null ||
-        moreMenu !== null ||
         document.querySelector(".axes-popover") !== null;
     },
     true,
@@ -6152,25 +6134,10 @@ function bindEvents(): void {
     openUpdateDialog2(startupUpdate);
   });
 
-  dom.theme.addEventListener("click", () => {
-    const index = THEME_ORDER.indexOf(state.settings.theme);
-    state.settings.theme = THEME_ORDER[(index + 1) % THEME_ORDER.length] ?? "system";
-    applyTheme();
-    syncThemeButton();
-    if (state.settings.micaMode !== "off") void syncWindowMica();
-    if (!suppressPersistence) {
-      window.clearTimeout(saveTimer);
-      saveTimer = 0;
-      saveDirty = false;
-      void api.saveSettings(state.settings).catch(() => undefined);
-    }
-  });
-
   // 系统深浅色变化时，只有「跟随系统」需要重绘
   const syncSystemTheme = (): void => {
     if (state.settings.theme === "system") {
       applyTheme();
-      syncThemeButton();
       if (state.settings.micaMode !== "off") void syncWindowMica();
     }
   };
@@ -6194,7 +6161,6 @@ function bindEvents(): void {
       state.settings.viewerTheme = next;
     }
     applyTheme();
-    syncThemeButton();
     if (state.settings.micaMode !== "off") void syncWindowMica();
   });
   void listen<string>("app-viewer-theme", (event) => {
@@ -6298,7 +6264,7 @@ function bindEvents(): void {
   // 只有抢在它们之前才能看到仍然打开的浮层，避免同一次 Esc 顺带清空选择。
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (document.querySelector(".modal, .ctx, .more-menu, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover, .sidebar__rename")) {
+    if (document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover, .sidebar__rename")) {
       return;
     }
     if (state.selectedIds.size > 0) {
@@ -6335,7 +6301,7 @@ function bindEvents(): void {
       selectAllVisible();
       return;
     }
-    if (document.querySelector(".modal, .ctx, .more-menu, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")) {
+    if (document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")) {
       return;
     }
     if (editable) return;

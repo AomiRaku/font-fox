@@ -391,6 +391,10 @@ a {
   display: none;
 }
 
+#titlebar-update[hidden] + .window-actions__sep {
+  display: none;
+}
+
 .window-actions__sep {
   width: 1px;
   height: 16px;
@@ -657,9 +661,8 @@ a {
   color: var(--ink);
 }
 
-/* 窗口失去焦点：标题栏的更新提示、主题与窗口按钮变淡 */
+/* 窗口失去焦点：标题栏的更新提示与窗口按钮变淡 */
 html[data-focused="false"] .titlebar__update,
-html[data-focused="false"] #theme,
 html[data-focused="false"] .icon-btn--window {
   opacity: 0.45;
 }
@@ -683,25 +686,6 @@ html[data-focused="false"] .icon-btn--window {
 }
 
 /* 窗口按钮：与图标按钮同尺寸，仅关闭键用红 */
-
-/* 主题按钮三态：跟随系统用显示器图标，浅色用太阳，深色用月亮 */
-.icon-auto {
-  display: none;
-}
-
-html[data-theme-mode="system"] .icon-sun,
-html[data-theme-mode="system"] .icon-moon {
-  display: none;
-}
-
-html[data-theme-mode="system"] .icon-auto {
-  display: block;
-}
-
-html[data-theme-mode="light"] .icon-moon,
-html[data-theme-mode="dark"] .icon-sun {
-  display: none;
-}
 
 .icon-btn--window svg {
   width: 15px;
@@ -1891,50 +1875,29 @@ textarea:disabled {
   color: var(--muted);
 }
 
-/* 「更多」菜单：比通用右键菜单更轻的阴影、字号大一号、只淡入 */
-.more-menu {
-  position: fixed;
-  z-index: 50;
-  min-width: 196px;
+/* 「更多」菜单：沿用统一弹出菜单组件，轻阴影、字号大一号 */
+.ctx--more {
   padding: 6px;
-  background: var(--bg-raised);
-  border: 1px solid var(--popover-line);
-  border-radius: var(--menu-radius);
   box-shadow: var(--shadow-menu-soft);
 }
 
+.ctx--more:not(.ctx--submenu) {
+  min-width: 196px;
+}
 
-
-.more-menu__item {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
+.ctx--more .ctx__item {
   height: 34px;
   padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
   font-size: var(--fs-base);
-  text-align: left;
-  cursor: default;
 }
 
-.more-menu__item:hover:not(:disabled) {
-  background: var(--control-bg-hover);
+.ctx--more .ctx__item--marked {
+  padding-left: var(--sp-2);
 }
 
-.more-menu__item:disabled {
-  color: var(--muted);
-}
-
-.more-menu__icon {
-  flex: none;
+.ctx--more .ctx__icon {
   width: 16px;
   height: 16px;
-  color: var(--muted);
 }
 
 
@@ -3061,8 +3024,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
     transform 50ms ease-out,
     box-shadow 50ms ease-out;
 }
-/* 标题栏主题与窗控按钮：保留 50ms 悬停过渡的同时使用 120ms 失焦淡出 */
-#theme,
+/* 标题栏窗控按钮：保留 50ms 悬停过渡的同时使用 120ms 失焦淡出 */
 .icon-btn--window {
   transition:
     background 50ms ease-out,
@@ -4185,11 +4147,12 @@ html[data-theme="dark"] .about__wordmark--dark {
 
 .settings-group__title {
   margin: 0;
+  padding: 0 var(--sp-4);
   font-family: var(--ui-font);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  line-height: 18px;
-  color: var(--ink-soft);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--muted);
   cursor: default;
   user-select: none;
 }
@@ -4529,6 +4492,7 @@ html[data-theme="dark"] .about__wordmark--dark {
 .settings-advanced__toggle {
   display: inline-flex;
   align-self: flex-start;
+  margin-left: var(--sp-4);
   transition: color 50ms ease-out;
   align-items: center;
   gap: 6px;
@@ -4537,8 +4501,8 @@ html[data-theme="dark"] .about__wordmark--dark {
   background: none;
   border: 0;
   color: var(--muted);
-  font-size: var(--fs-sm);
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: 500;
 }
 
 .settings-advanced__toggle:hover {

@@ -120,6 +120,7 @@ function openSubmenu(parent: HTMLElement, items: MenuItem[]): void {
 
   const menu = document.createElement("div");
   menu.className = "ctx ctx--submenu";
+  if (parent.closest(".ctx--more")) menu.classList.add("ctx--more");
   menu.setAttribute("role", "menu");
   const hasChecks = items.some((item) => item.checked !== undefined);
   for (const item of items) {
@@ -179,13 +180,14 @@ export function openContextMenu(
     onClose?: () => void;
     note?: string;
     anchor?: HTMLElement;
+    menuClass?: string;
   } = {},
 ): void {
   closeContextMenu(undefined, true);
   if (items.length === 0) return;
 
   const menu = document.createElement("div");
-  menu.className = "ctx";
+  menu.className = options.menuClass ? `ctx ${options.menuClass}` : "ctx";
   menu.setAttribute("role", "menu");
 
   if (options.note) {

@@ -1187,7 +1187,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const themeIconFor = (mode: ThemeMode): IconName => {
     if (mode === "light") return "sun";
     if (mode === "dark") return "moon";
-    return "screen";
+    return "light-dark";
   };
 
   const openTopMenu = (): void => {
