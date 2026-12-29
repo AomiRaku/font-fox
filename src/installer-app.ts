@@ -126,14 +126,20 @@ function hideSplash(): void {
   });
 }
 
-function showAlert(title: string, message: string): void {
+function showAlert(title: string, message: string, onClose?: () => void): void {
   const shell = buildModal({ title, closable: false });
   const { overlay, body, footer } = shell;
   body.appendChild(el("p", "modal__lead", message));
 
   const ok = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
   ok.type = "button";
-  const dismiss = (): void => dismissModal(overlay);
+  let dismissed = false;
+  const dismiss = (): void => {
+    if (dismissed) return;
+    dismissed = true;
+    dismissModal(overlay);
+    onClose?.();
+  };
   ok.addEventListener("click", dismiss);
   footer.appendChild(ok);
 

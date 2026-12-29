@@ -41,7 +41,7 @@ export interface InstallerAppHost {
   presentModal: (overlay: HTMLElement, onEscape?: () => void) => void;
   dismissModal: (overlay: HTMLElement) => void;
   hasOpenModal: () => boolean;
-  showAlert: (title: string, message: string) => void;
+  showAlert: (title: string, message: string, onClose?: () => void) => void;
   closeApp: () => void;
   setDragDropHandler: (handler: DragDropHandler | null) => void;
   setExternalPathsHandler: (handler: ((paths: string[]) => void) | null) => void;
@@ -89,6 +89,8 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
   let asSystem = false;
   // 扫描、原生对话框或安装进行中时，不接收外部转发的新路径
   let working = false;
+  // 启动时已携带待安装路径（查看器点安装 / 主程序拖入 / 拖文件到 exe）：结束或取消后直接退出
+  let launchedWithPaths = false;
 
   const clearStage = (): void => {
     for (const listEl of stage.querySelectorAll<HTMLElement>(".modal__list")) {
@@ -119,18 +121,26 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       candidates = await api.scanDroppedPaths(paths);
     } catch (err) {
       const msg = errorText(err);
+      const alertMsg = msg.includes("DROP_MIXED_OR_MULTI_FOLDER") ? t("install.dropInvalid") : msg;
       working = false;
-      showSourceView();
-      host.showAlert(
-        t("dialog.errorTitle"),
-        msg.includes("DROP_MIXED_OR_MULTI_FOLDER") ? t("install.dropInvalid") : msg,
-      );
+      if (launchedWithPaths) {
+        clearStage();
+        host.showAlert(t("dialog.errorTitle"), alertMsg, () => host.closeApp());
+      } else {
+        showSourceView();
+        host.showAlert(t("dialog.errorTitle"), alertMsg);
+      }
       return;
     }
     if (candidates.length === 0) {
       working = false;
-      showSourceView();
-      host.showAlert(t("dialog.errorTitle"), t("install.emptyFound"));
+      if (launchedWithPaths) {
+        clearStage();
+        host.showAlert(t("dialog.errorTitle"), t("install.emptyFound"), () => host.closeApp());
+      } else {
+        showSourceView();
+        host.showAlert(t("dialog.errorTitle"), t("install.emptyFound"));
+      }
       return;
     }
     working = false;
@@ -358,7 +368,11 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       t("install.advanced"),
     ) as HTMLButtonElement;
     advancedLink.type = "button";
-    const backBtn = el("button", "btn btn--soft", t("install.prev")) as HTMLButtonElement;
+    const backBtn = el(
+      "button",
+      "btn btn--soft",
+      t(launchedWithPaths ? "install.cancel" : "install.prev"),
+    ) as HTMLButtonElement;
     backBtn.type = "button";
     const installBtn = el("button", "btn btn--primary", t("install.install")) as HTMLButtonElement;
     installBtn.type = "button";
@@ -429,6 +443,10 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     });
     backBtn.addEventListener("click", () => {
       if (installing) return;
+      if (launchedWithPaths) {
+        host.closeApp();
+        return;
+      }
       showSourceView();
     });
     installBtn.addEventListener("click", () => {
@@ -664,8 +682,12 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       if (closed) return;
       closed = true;
       host.dismissModal(overlay);
-      if (installed.length > 0) {
-        void api.notifyInstallDone().catch(() => undefined);
+      const notify =
+        installed.length > 0
+          ? api.notifyInstallDone().catch(() => undefined)
+          : Promise.resolve();
+      if (launchedWithPaths) {
+        void notify.finally(() => host.closeApp());
       }
     };
 
@@ -973,7 +995,16 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     host.dismissModal(progressOverlay);
     working = false;
     asSystem = false;
-    showSourceView();
+    if (cancelled && launchedWithPaths) {
+      if (installed.length > 0) {
+        await api.notifyInstallDone().catch(() => undefined);
+      }
+      host.closeApp();
+      return true;
+    }
+    if (!launchedWithPaths) {
+      showSourceView();
+    }
     openDoneModal(installed, failed);
     return true;
   }
@@ -983,17 +1014,20 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     void processDroppedPaths(paths);
   });
 
-  // 启动时若通过命令行拖入路径，直接读取；否则进入来源选择主界面
+  // 启动时若携带待安装路径，进入一次性会话；否则进入来源选择主界面
   void api
     .takeInitialInstallPaths()
     .then((initialPaths) => {
       if (initialPaths.length > 0) {
+        launchedWithPaths = true;
         void processDroppedPaths(initialPaths);
       } else {
+        launchedWithPaths = false;
         showSourceView();
       }
     })
     .catch(() => {
+      launchedWithPaths = false;
       showSourceView();
     });
 }
