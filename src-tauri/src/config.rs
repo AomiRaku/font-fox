@@ -95,6 +95,9 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "Language") {
         settings.language = v.to_string();
     }
+    if let Some(v) = entry(&entries, "ShowRasterFonts") {
+        settings.show_raster_fonts = v.eq_ignore_ascii_case("true");
+    }
     if let Some(v) = entry(&entries, "AutoCheckUpdates") {
         settings.auto_check_updates = v.eq_ignore_ascii_case("true");
     }
@@ -165,6 +168,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          ViewerTheme={}\r\n\
          ViewerSidebarOpen={}\r\n\
          Language={}\r\n\
+         ShowRasterFonts={}\r\n\
          DetailOpen={}\r\n\
          AutoDetail={}\r\n\
          DblClickShowDetail={}\r\n\
@@ -184,6 +188,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         one_line(&settings.viewer_theme),
         settings.viewer_sidebar_open,
         one_line(&settings.language),
+        settings.show_raster_fonts,
         settings.detail_open,
         settings.auto_detail,
         settings.dbl_click_show_detail,

@@ -111,22 +111,32 @@ pub fn scan() -> FontListPayload {
                 None
             };
 
-            let family = meta
-                .as_ref()
-                .map(|m| m.family.clone())
-                .filter(|f| !f.is_empty())
-                .unwrap_or_else(|| display_name.clone());
+            // 系统点阵字体（.fon）沿用注册表显示名，不按内部 dfFace 合并字族，避免同族不同 DPI 文件被混为同一字族。
+            let family = if raster {
+                display_name.clone()
+            } else {
+                meta.as_ref()
+                    .map(|m| m.family.clone())
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or_else(|| display_name.clone())
+            };
             let style = meta.as_ref().map(|m| m.style.clone()).unwrap_or_default();
-            let full_name = meta
-                .as_ref()
-                .map(|m| m.full_name.clone())
-                .filter(|f| !f.is_empty())
-                .unwrap_or_else(|| display_name.clone());
-            let families = meta
-                .as_ref()
-                .map(|m| m.families.clone())
-                .filter(|f| !f.is_empty())
-                .unwrap_or_else(|| vec![family.clone()]);
+            let full_name = if raster {
+                display_name.clone()
+            } else {
+                meta.as_ref()
+                    .map(|m| m.full_name.clone())
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or_else(|| display_name.clone())
+            };
+            let families = if raster {
+                vec![family.clone()]
+            } else {
+                meta.as_ref()
+                    .map(|m| m.families.clone())
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or_else(|| vec![family.clone()])
+            };
 
             let shared_system_file =
                 raw.scope == Scope::User && registry::is_in_system_font_dir(&raw.path);

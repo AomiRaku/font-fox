@@ -689,31 +689,39 @@ function byName(a: FontEntry, b: FontEntry): number {
   return NAME_COLLATOR.compare(a.style, b.style);
 }
 
+/** 主程序当前可见的字体池：关闭「显示系统点阵字体」时过滤系统点阵字体（.fon）。 */
+function visibleFonts(): FontEntry[] {
+  return state.settings.showRasterFonts
+    ? state.fonts
+    : state.fonts.filter((entry) => entry.format !== "Raster");
+}
+
 /** 当前视图范围内的字体（全部 / 收藏 / 某个字体单）。 */
 function scopedFonts(): FontEntry[] {
+  const all = visibleFonts();
   const view = state.view;
   if (view.kind === "hidden") {
-    return state.fonts.filter((entry) => entry.hidden);
+    return all.filter((entry) => entry.hidden);
   }
   if (view.kind === "missing") {
-    return state.fonts.filter((entry) => !entry.exists);
+    return all.filter((entry) => !entry.exists);
   }
   if (view.kind === "favorites") {
     const ids = new Set(state.library.favorites);
-    return state.fonts.filter((entry) => ids.has(entry.id));
+    return all.filter((entry) => ids.has(entry.id));
   }
   if (view.kind === "collection") {
     const collection = state.library.collections.find((c) => c.id === view.id);
     const ids = new Set(collection?.fonts ?? []);
-    return state.fonts.filter((entry) => ids.has(entry.id));
+    return all.filter((entry) => ids.has(entry.id));
   }
-  return state.fonts;
+  return all;
 }
 
 /** 每个家族的样式数量，用于「单样式 / 多样式」筛选。 */
 function familyStyleCount(): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const entry of state.fonts) {
+  for (const entry of visibleFonts()) {
     const key = entry.family.trim().toLowerCase();
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -737,7 +745,12 @@ function sizeBuckets(entry: FontEntry): string[] {
 /** 当前筛选条件是否放行该字体。 */
 function passesFilters(
   entry: FontEntry,
-  styleFamilies: { single: Set<string>; multi: Set<string>; variable: Set<string> } | null,
+  styleFamilies: {
+    single: Set<string>;
+    multi: Set<string>;
+    variable: Set<string>;
+    raster: Set<string>;
+  } | null,
 ): boolean {
   const filters = state.filters;
 
@@ -752,7 +765,8 @@ function passesFilters(
     const matched =
       (filters.styles.has("single") && styleFamilies.single.has(key)) ||
       (filters.styles.has("multi") && styleFamilies.multi.has(key)) ||
-      (filters.styles.has("variable") && styleFamilies.variable.has(key));
+      (filters.styles.has("variable") && styleFamilies.variable.has(key)) ||
+      (filters.styles.has("raster") && styleFamilies.raster.has(key));
     if (!matched) return false;
   }
 
@@ -774,7 +788,7 @@ function passesFilters(
 /** 设备上出现过的语言（去重，按中文排序）。 */
 function availableLanguages(): string[] {
   const set = new Set<string>();
-  for (const entry of state.fonts) {
+  for (const entry of visibleFonts()) {
     for (const language of entry.languages ?? []) set.add(language);
   }
   return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
@@ -823,6 +837,7 @@ function toggleFilterMenu(): void {
     filters: state.filters,
     languages: availableLanguages(),
     languageLabel,
+    showRasterFonts: state.settings.showRasterFonts,
     onChange: () => {
       applyFilter();
       rebuild();
@@ -845,14 +860,21 @@ function applyFilter(): void {
     const single = new Set<string>();
     const multi = new Set<string>();
     const variable = new Set<string>();
+    const raster = new Set<string>();
+    for (const entry of visibleFonts()) {
+      const key = entry.family.trim().toLowerCase();
+      if (entry.format === "Raster") {
+        raster.add(key);
+      } else if (entry.variable) {
+        variable.add(key);
+      }
+    }
     for (const [family, count] of styleCounts) {
+      if (raster.has(family)) continue;
       if (count === 1) single.add(family);
       else multi.add(family);
     }
-    for (const entry of state.fonts) {
-      if (entry.variable) variable.add(entry.family.trim().toLowerCase());
-    }
-    return { single, multi, variable };
+    return { single, multi, variable, raster };
   })();
 
   const rows = source.filter(
@@ -891,12 +913,13 @@ function applyFilter(): void {
 
 /** 侧栏各分类的数量：总数 / 收藏 / 已停用 / 缺失。 */
 function updateStats(): void {
+  const poolFonts = visibleFonts();
   const favoriteIds = new Set(state.library.favorites);
-  const hiddenCount = state.fonts.filter((f) => f.hidden).length;
-  const missingCount = state.fonts.filter((f) => !f.exists).length;
-  const favorites = state.fonts.filter((f) => favoriteIds.has(f.id)).length;
+  const hiddenCount = poolFonts.filter((f) => f.hidden).length;
+  const missingCount = poolFonts.filter((f) => !f.exists).length;
+  const favorites = poolFonts.filter((f) => favoriteIds.has(f.id)).length;
 
-  dom.countAll.textContent = String(state.fonts.length);
+  dom.countAll.textContent = String(poolFonts.length);
   dom.countFavorites.textContent = String(favorites);
   dom.countHidden.textContent = String(hiddenCount);
   dom.countMissing.textContent = String(missingCount);
@@ -1265,6 +1288,10 @@ function buildGroups(): GroupSpec[] {
         else add(entry, "enabled", 0, t("groups.enabled"));
         break;
       case "style": {
+        if (entry.format === "Raster") {
+          add(entry, "raster", 3, t("groups.raster"));
+          break;
+        }
         if (entry.variable) {
           add(entry, "variable", 2, t("groups.variable"));
           break;
@@ -1402,7 +1429,7 @@ function rebuild(): void {
   const familyScopeMap = new Map<string, { scopeKey: string; family: string }>();
   // 判断字体所属字族是否本来就有多个样式；即使当前视图只剩一个样式，也要显示样式名。
   const familyStyleCounts = new Map<string, number>();
-  for (const font of state.fonts) {
+  for (const font of visibleFonts()) {
     const familyKey = font.family.trim().toLowerCase() || font.family;
     familyStyleCounts.set(familyKey, (familyStyleCounts.get(familyKey) ?? 0) + 1);
   }
@@ -2400,13 +2427,14 @@ async function refresh(): Promise<boolean> {
       showErrorDialog(payload.lockedFiles.join("\n"));
     }
     applyFilter();
-    const ids = new Set(state.fonts.map((f) => f.id));
+    const ids = new Set(visibleFonts().map((f) => f.id));
     for (const id of Array.from(state.selectedIds)) {
       if (!ids.has(id)) state.selectedIds.delete(id);
     }
 
     if (state.anchorId && !ids.has(state.anchorId)) state.anchorId = null;
     syncAutoDetail();
+    renderSidebar();
     renderAll();
     return true;
   } catch (err) {
@@ -2424,9 +2452,9 @@ async function refresh(): Promise<boolean> {
 
 /** 手动重新扫描字体，完成后弹窗提示数量变化。 */
 async function rescanWithToast(): Promise<void> {
-  const before = state.fonts.length;
+  const before = visibleFonts().length;
   if (!(await refresh())) return;
-  const delta = state.fonts.length - before;
+  const delta = visibleFonts().length - before;
   if (delta === 0) {
     showInfoDialog(t("dialog.reloadDoneTitle"), t("toast.noFontChanges"));
   } else if (delta > 0) {
@@ -3677,7 +3705,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
         }
         scheduleSave();
       },
-      t("settings.viewerFollowThemeHint"),
     ),
   );
 
@@ -4070,6 +4097,34 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   // ── 其他设置 ──
   const otherPane = el("div", "settings-list");
+  otherPane.appendChild(
+    switchRow(
+      t("settings.showRasterFonts"),
+      state.settings.showRasterFonts,
+      (value) => {
+        state.settings.showRasterFonts = value;
+        if (!value) {
+          state.filters.styles.delete("raster");
+          for (const id of Array.from(state.selectedIds)) {
+            const font = state.fonts.find((item) => item.id === id);
+            if (font && font.format === "Raster") state.selectedIds.delete(id);
+          }
+          if (state.anchorId) {
+            const anchor = state.fonts.find((item) => item.id === state.anchorId);
+            if (anchor && anchor.format === "Raster") state.anchorId = null;
+          }
+        }
+        scheduleSave();
+        applyFilter();
+        updateStats();
+        renderSidebar();
+        updateFilterButton();
+        syncAutoDetail();
+        renderAll();
+      },
+      t("settings.showRasterFontsHint"),
+    ),
+  );
   otherPane.appendChild(
     switchRow(
       t("settings.autoCheckUpdates"),
@@ -4919,6 +4974,9 @@ function renderSidebar(): void {
   const collections = state.library.collections;
   dom.collectionsEmpty.hidden = collections.length > 0;
 
+  const visibleIdSet =
+    state.fonts.length > 0 ? new Set(visibleFonts().map((font) => font.id)) : null;
+
   collections.forEach((collection, index) => {
     const item = el("button", "sidebar__item sidebar__item--sub");
     item.type = "button";
@@ -4933,7 +4991,10 @@ function renderSidebar(): void {
     marker.style.setProperty("--marker", `#${color}`);
     item.appendChild(marker);
     item.appendChild(el("span", "sidebar__name", collection.name));
-    item.appendChild(el("span", "sidebar__count sidebar__count--sub", String(collection.fonts.length)));
+    const count = visibleIdSet
+      ? collection.fonts.filter((id) => visibleIdSet.has(id)).length
+      : collection.fonts.length;
+    item.appendChild(el("span", "sidebar__count sidebar__count--sub", String(count)));
     dom.collections.appendChild(item);
   });
   syncSearchPlaceholder();

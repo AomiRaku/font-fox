@@ -212,10 +212,13 @@ pub struct Settings {
     #[serde(default = "default_theme")]
     pub viewer_theme: String,
     /// 字体查看器侧栏上次展开状态。
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub viewer_sidebar_open: bool,
     /// 界面语言：`system` 表示跟随系统，其余为语言文件名（如 `zh-cn`）。
     pub language: String,
+    /// 是否在主程序列表、筛选与分组中显示 Windows 系统点阵字体（`.fon`）。
+    #[serde(default)]
+    pub show_raster_fonts: bool,
     /// 启动与打开关于页时是否自动检查更新。
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
@@ -289,10 +292,11 @@ impl Default for Settings {
             theme: default_theme(),
             viewer_follow_theme: true,
             viewer_theme: default_theme(),
-            viewer_sidebar_open: true,
+            viewer_sidebar_open: false,
             disable_mode: default_disable_mode(),
             disable_mode_next: String::new(),
             language: "system".to_string(),
+            show_raster_fonts: false,
             auto_check_updates: true,
             update_source: default_update_source(),
             ignored_update_version: String::new(),

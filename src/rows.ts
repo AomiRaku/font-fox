@@ -182,7 +182,13 @@ export function buildCompactRow(
   // 名称与样式同一行：样式紧跟在家族名后面，不加粗
   const nameCell = el("div", "cell cell--name");
   nameCell.appendChild(el("span", "name", entry.family));
-  const style = showStyle || entry.variable ? styleLabel(entry) : "";
+  const style = showStyle
+    ? styleLabel(entry)
+    : entry.variable
+      ? styleLabel(entry)
+      : entry.format === "Raster"
+        ? t("list.styleRaster")
+        : "";
   if (style) nameCell.appendChild(el("span", "name__style", style));
   row.appendChild(nameCell);
 
@@ -218,7 +224,13 @@ export function buildPreviewRow(
 
   const title = el("div", "row__title");
   title.appendChild(el("span", "row__family", entry.family));
-  const style = showStyle || entry.variable ? styleLabel(entry) : "";
+  const style = showStyle
+    ? styleLabel(entry)
+    : entry.variable
+      ? styleLabel(entry)
+      : entry.format === "Raster"
+        ? t("list.styleRaster")
+        : "";
   if (style) title.appendChild(el("span", "row__style", style));
   meta.appendChild(title);
   row.appendChild(meta);
@@ -622,6 +634,15 @@ function buildCardVariableBadge(): HTMLElement {
   return badge;
 }
 
+/** 宫格卡片右上角系统点阵字体悬浮标记。 */
+function buildCardRasterBadge(): HTMLElement {
+  const badge = el("span", "card__badge card__badge--raster", t("detail.rasterTag"));
+  const full = t("filters.styleRaster");
+  badge.title = full;
+  badge.setAttribute("aria-label", full);
+  return badge;
+}
+
 /** 宫格单个字体卡片：上样字、下名称/样式/元信息与启用开关；标记浮于卡片角落不挤压布局。 */
 export function buildFontCard(
   entry: FontEntry,
@@ -633,9 +654,10 @@ export function buildFontCard(
   card.dataset.family = entry.family;
   applyRowState(card, entry, ctx, false, false, false, false);
 
-  if (entry.variable) {
+  if (entry.variable || entry.format === "Raster") {
     const badges = el("div", "card__badges");
-    badges.appendChild(buildCardVariableBadge());
+    if (entry.variable) badges.appendChild(buildCardVariableBadge());
+    else badges.appendChild(buildCardRasterBadge());
     card.appendChild(badges);
   }
 

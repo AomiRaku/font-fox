@@ -10,7 +10,7 @@ import {
   refreshOverlayScrollbar,
 } from "./scrollbar";
 
-export type StyleKey = "single" | "multi" | "variable";
+export type StyleKey = "single" | "multi" | "variable" | "raster";
 export type SizeKey = "lt1" | "1to5" | "5to10" | "10to20" | "20to50" | "gt50";
 export type FeatureKey = "monospace" | "ligature";
 
@@ -51,6 +51,8 @@ export interface FilterMenuOptions {
   /** 设备上出现过的语言（去重后按首字母/拼音排序）。 */
   languages: string[];
   languageLabel: (language: string) => string;
+  /** 是否在「样式」分类中展示「系统点阵字体」筛选项。 */
+  showRasterFonts: boolean;
   onChange: () => void;
   onClose: () => void;
 }
@@ -250,6 +252,9 @@ function optionsFor(tab: TabKey, options: FilterMenuOptions): MenuOption[] {
       ["multi", "filters.styleMulti"],
       ["variable", "filters.styleVariable"],
     ];
+    if (options.showRasterFonts) {
+      styles.push(["raster", "filters.styleRaster"]);
+    }
     return styles.map(([key, label]) => ({
       label: t(label),
       checked: filters.styles.has(key),

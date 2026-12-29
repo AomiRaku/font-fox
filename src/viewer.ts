@@ -504,6 +504,8 @@ export function mountViewer(host: ViewerHost): ViewerController {
     );
     if (font.variable) {
       nameRow.appendChild(el("span", "tag viewer-meta__tag", t("detail.variableTag")));
+    } else if (font.format === "Raster") {
+      nameRow.appendChild(el("span", "tag viewer-meta__tag", t("detail.rasterTag")));
     }
     header.appendChild(nameRow);
 

@@ -139,6 +139,8 @@ export const GRID_PREVIEW_FONT_SIZE = 18;
 export interface Settings {
   /** 界面语言：`system` 表示跟随系统，其余为 `lang/<id>.ini` 的 id。 */
   language: string;
+  /** 是否在主程序列表、筛选与分组中显示 Windows 系统点阵字体（`.fon`）。 */
+  showRasterFonts: boolean;
   viewMode: ViewMode;
   previewText: string;
   theme: ThemeMode;
@@ -331,8 +333,9 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   viewerFollowTheme: true,
   viewerTheme: "system",
-  viewerSidebarOpen: true,
+  viewerSidebarOpen: false,
   language: "system",
+  showRasterFonts: false,
   autoCheckUpdates: true,
   updateSource: "github",
   ignoredUpdateVersion: "",

@@ -566,6 +566,8 @@ export function renderDetail(
   titleRow.appendChild(el("h2", "detail__title", entry.family || entry.displayName));
   if (entry.variable) {
     titleRow.appendChild(el("span", "tag detail__tag", t("detail.variableTag")));
+  } else if (entry.format === "Raster") {
+    titleRow.appendChild(el("span", "tag detail__tag", t("detail.rasterTag")));
   }
   head.appendChild(titleRow);
   const sub = el("div", "detail__sub");

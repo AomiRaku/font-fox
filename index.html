@@ -122,22 +122,6 @@
         </header>
 
         <div class="toolbar">
-          <button
-            id="preview-btn"
-            class="icon-btn"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            data-i18n-title="toolbar.previewInput"
-            data-i18n-aria="toolbar.previewLabel"
-            title="输入预览文字"
-            aria-label="预览文本"
-          >
-            <span class="icon-slot" data-icon="control-textbox"></span>
-          </button>
-
-          <span class="toolbar__sep" aria-hidden="true"></span>
-
           <div id="view-cluster" class="cluster cluster--view" role="group" data-active="compact" aria-label="视图模式" data-i18n-aria="toolbar.viewGroup">
             <span id="seg-thumb" class="seg-thumb" aria-hidden="true"></span>
             <button class="seg" data-view="compact" type="button" data-i18n-title="toolbar.compact" data-i18n-aria="toolbar.compact" title="紧凑" aria-label="紧凑">
@@ -165,6 +149,20 @@
           </button>
 
           <span class="toolbar__sep" aria-hidden="true"></span>
+
+          <button
+            id="preview-btn"
+            class="icon-btn"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            data-i18n-title="toolbar.previewInput"
+            data-i18n-aria="toolbar.previewLabel"
+            title="输入预览文字"
+            aria-label="预览文本"
+          >
+            <span class="icon-slot" data-icon="control-textbox"></span>
+          </button>
 
           <button
             id="actions-btn"

@@ -73,6 +73,7 @@ struct FntStrike {
     is_vector: bool,
     pix_height: u16,
     internal_leading: u16,
+    dpi: u16,
     weight: u16,
     italic: bool,
     charset: u8,
@@ -94,17 +95,22 @@ impl FntStrike {
 
     fn style_name(&self) -> String {
         let bold = self.weight >= 650;
-        match (bold, self.italic) {
-            (true, true) => "Bold Italic".to_string(),
-            (true, false) => "Bold".to_string(),
-            (false, true) => "Italic".to_string(),
+        let base = match (bold, self.italic) {
+            (true, true) => "Bold Italic",
+            (true, false) => "Bold",
+            (false, true) => "Italic",
             (false, false) => {
                 if self.weight > 0 && self.weight <= 300 {
-                    "Light".to_string()
+                    "Light"
                 } else {
-                    "Regular".to_string()
+                    "Regular"
                 }
             }
+        };
+        if self.dpi > 0 {
+            format!("{base} ({} DPI)", self.dpi)
+        } else {
+            base.to_string()
         }
     }
 
@@ -163,6 +169,7 @@ struct RasterFace {
     style: String,
     weight: u16,
     italic: bool,
+    dpi: u16,
     strikes: Vec<FntStrike>,
 }
 
@@ -366,6 +373,9 @@ fn parse_fnt(data: &[u8]) -> Option<FntStrike> {
     let copyright = read_cstr(slice, 6, 60);
     let df_type = read_u16_le(slice, 66)?;
     let is_vector = (df_type & 1) != 0;
+    let vert_res = read_u16_le(slice, 70)?;
+    let horiz_res = read_u16_le(slice, 72)?;
+    let dpi = if vert_res > 0 { vert_res } else { horiz_res };
     let internal_leading = read_u16_le(slice, 76)?;
     let italic = *slice.get(80)? != 0;
     let weight = read_u16_le(slice, 83)?;
@@ -470,6 +480,7 @@ fn parse_fnt(data: &[u8]) -> Option<FntStrike> {
         is_vector,
         pix_height,
         internal_leading: internal_leading.min(pix_height.saturating_sub(1)),
+        dpi,
         weight,
         italic,
         charset,
@@ -681,6 +692,7 @@ pub fn parse_bytes(data: &[u8]) -> Result<RasterFontFile, String> {
             face.family.to_ascii_lowercase() == key_family
                 && face.weight == strike.weight
                 && face.italic == strike.italic
+                && face.dpi == strike.dpi
         }) {
             existing.strikes.push(strike);
         } else {
@@ -689,6 +701,7 @@ pub fn parse_bytes(data: &[u8]) -> Result<RasterFontFile, String> {
                 style,
                 weight: strike.weight,
                 italic: strike.italic,
+                dpi: strike.dpi,
                 strikes: vec![strike],
             });
         }
