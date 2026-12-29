@@ -5,9 +5,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    // 卸载程序调用：清理当前用户的文件关联后退出（不创建窗口）
+    // 卸载程序调用：清理当前用户的文件关联与缩略图覆写后退出（不创建窗口）
     if std::env::args().any(|arg| arg == "--clear-associations") {
         let _ = fontfox_lib::file_assoc::clear_viewer_associations();
+        let _ = fontfox_lib::file_assoc::set_font_thumbnails_disabled(false);
         return;
     }
     // 卸载程序调用：恢复所有停用字体后直接退出（不创建窗口）

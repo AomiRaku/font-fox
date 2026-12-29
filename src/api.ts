@@ -68,6 +68,9 @@ export const api = {
   clearViewerAssociation: (ext: string) =>
     invoke<FileAssociationStatus>("clear_viewer_association", { ext }),
 
+  setFontThumbnailsDisabled: (disabled: boolean) =>
+    invoke<void>("set_font_thumbnails_disabled", { disabled }),
+
   openDefaultAppsSettings: () => invoke<void>("open_default_apps_settings"),
 
   launchMainApp: () => invoke<void>("launch_main_app"),

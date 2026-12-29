@@ -209,6 +209,9 @@ pub struct Settings {
     /// 是否在主程序列表、筛选与分组中显示 Windows 系统点阵字体（`.fon`）。
     #[serde(default)]
     pub show_raster_fonts: bool,
+    /// 是否禁用 Windows 资源管理器的字体文件图标缩略图。
+    #[serde(default)]
+    pub disable_font_thumbnails: bool,
     /// 启动与打开关于页时是否自动检查更新。
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
@@ -287,6 +290,7 @@ impl Default for Settings {
             disable_mode_next: String::new(),
             language: "system".to_string(),
             show_raster_fonts: false,
+            disable_font_thumbnails: false,
             auto_check_updates: true,
             update_source: default_update_source(),
             ignored_update_version: String::new(),

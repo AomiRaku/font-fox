@@ -106,6 +106,7 @@
 | `set_viewer_association` | `ext, appName` | （主程序）将单个受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并保留系统缩略图预览，返回最新状态 |
 | `clear_viewer_associations` | — | （主程序）取消全部由 FontFox 写入的字体查看器文件关联并恢复系统默认，返回最新状态 |
 | `clear_viewer_association` | `ext` | （主程序）取消单个受支持字体格式由 FontFox 写入的文件关联并恢复系统默认（若已无任何格式关联，同步清理应用注册项），返回最新状态 |
+| `set_font_thumbnails_disabled` | `disabled` | （主程序）启用或禁用 Windows 字体文件图标缩略图（同步维护 `FontFox.Viewer.*` 与系统内置字体 ProgID 的 `IExtractImage` 缩略图处理器并写入 `DisableFontThumbnails`），触发 `SHChangeNotify` 即时生效 |
 | `open_default_apps_settings` | — | （主程序）通过 `ms-settings:defaultapps` 打开 Windows 默认应用设置页（已注册时直达 FontFox 字体查看器条目） |
 | `launch_main_app` | — | （查看器）激活已运行的 `fontfox.exe` 主窗口至前台，未运行时启动同目录 `fontfox.exe` |
 | `notify_install_done` | — | （安装程序）触发命名事件 `Local\FontFoxInstallDone`，通知正在运行的主程序刷新字体列表 |
@@ -176,7 +177,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
+- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
   （预览文字只在会话内，不写入配置）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。

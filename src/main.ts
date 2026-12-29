@@ -3948,7 +3948,43 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   assocOverriddenHint.append(assocOverriddenText, document.createTextNode(" "), assocOpenSystemBtn);
   assocOverriddenHint.hidden = true;
   assocRow.append(assocDesc, assocGrid, assocActions, assocOverriddenHint);
-  fileAssociationPane.appendChild(section(undefined, [assocRow]));
+
+  const disableThumbnailsSwitch = el("button", "switch") as HTMLButtonElement;
+  disableThumbnailsSwitch.type = "button";
+  disableThumbnailsSwitch.setAttribute("role", "switch");
+  disableThumbnailsSwitch.setAttribute("aria-checked", String(state.settings.disableFontThumbnails));
+  disableThumbnailsSwitch.setAttribute("aria-label", t("settings.disableFontThumbnails"));
+  disableThumbnailsSwitch.title = t("settings.disableFontThumbnails");
+  disableThumbnailsSwitch.appendChild(el("span", "switch__knob"));
+  disableThumbnailsSwitch.addEventListener("click", () => {
+    if (disableThumbnailsSwitch.disabled) return;
+    const prev = state.settings.disableFontThumbnails;
+    const next = !prev;
+    state.settings.disableFontThumbnails = next;
+    disableThumbnailsSwitch.setAttribute("aria-checked", String(next));
+    disableThumbnailsSwitch.disabled = true;
+    void api
+      .setFontThumbnailsDisabled(next)
+      .then(() => {
+        disableThumbnailsSwitch.disabled = false;
+      })
+      .catch((err) => {
+        disableThumbnailsSwitch.disabled = false;
+        state.settings.disableFontThumbnails = prev;
+        disableThumbnailsSwitch.setAttribute("aria-checked", String(prev));
+        showErrorDialog(errorText(err));
+      });
+  });
+  const disableThumbnailsRow = row(
+    t("settings.disableFontThumbnails"),
+    disableThumbnailsSwitch,
+    t("settings.disableFontThumbnailsHint"),
+  );
+
+  fileAssociationPane.append(
+    section(undefined, [assocRow]),
+    section(undefined, [disableThumbnailsRow]),
+  );
 
   let assocBusy = false;
   let assocAllLinked = false;

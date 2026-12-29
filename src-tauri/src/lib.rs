@@ -118,6 +118,7 @@ pub fn run() {
             commands::set_viewer_association,
             commands::clear_viewer_associations,
             commands::clear_viewer_association,
+            commands::set_font_thumbnails_disabled,
             commands::open_default_apps_settings,
             commands::reveal_window,
             mica::mica_supported,

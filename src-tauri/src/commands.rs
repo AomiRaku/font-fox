@@ -600,6 +600,14 @@ pub fn clear_viewer_association(
 }
 
 #[tauri::command]
+pub fn set_font_thumbnails_disabled(disabled: bool) -> Result<(), String> {
+    crate::file_assoc::set_font_thumbnails_disabled(disabled)?;
+    let mut settings = crate::settings::load();
+    settings.disable_font_thumbnails = disabled;
+    crate::settings::save(&settings)
+}
+
+#[tauri::command]
 pub fn open_default_apps_settings() -> Result<(), String> {
     crate::file_assoc::open_default_apps_settings()
 }
@@ -1224,12 +1232,13 @@ pub async fn move_quarantined_to_desktop() -> Result<usize, String> {
     .map_err(|err| format!("Failed to move fonts: {err}"))?
 }
 
-/// 删除 `%USERPROFILE%\.FontFox\` 下的全部内容。
+/// 删除 `%USERPROFILE%\.FontFox\` 下的全部内容并恢复系统字体缩略图默认设置。
 #[tauri::command]
 pub async fn reset_user_data() -> Result<(), String> {
     crate::preview::clear_caches();
     tauri::async_runtime::spawn_blocking(|| {
         let _guard = crate::mode::lock_state()?;
+        let _ = crate::file_assoc::set_font_thumbnails_disabled(false);
         let dir = crate::config::app_dir();
         if dir.exists() {
             std::fs::remove_dir_all(&dir)

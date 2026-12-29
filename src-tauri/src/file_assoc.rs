@@ -21,6 +21,8 @@ const DEFAULT_PRINT_COMMAND: &str = r"%SystemRoot%\System32\fontview.exe /p %1";
 /// Windows 资源管理器字体缩略图提取器（`IExtractImage`）。
 const SHELLEX_THUMBNAIL_IID: &str = "{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}";
 const SHELLEX_THUMBNAIL_CLSID: &str = "{B8BE1E19-B9E4-4ebb-B7F6-A8FE1B3871E0}";
+/// Windows 内置桌面字体 ProgID（供当前用户层覆写 / 恢复字体图标缩略图）。
+const SYSTEM_THUMBNAIL_PROGIDS: &[&str] = &["ttffile", "otffile", "ttcfile", "otcfile", "fonfile"];
 /// Windows 资源管理器字体预览窗格处理器（`IPreviewHandler`）。
 const SHELLEX_PREVIEW_IID: &str = "{8895b1c6-b41f-4c1c-a562-0d564250836f}";
 const SHELLEX_PREVIEW_CLSID: &str = "{8a7cae0e-5951-49cb-bf20-ab3fa1e44b01}";
@@ -392,6 +394,7 @@ fn register_format_spec(
     supported_types: &RegKey,
     file_assocs: &RegKey,
     spec: &FormatSpec,
+    disable_thumbnails: bool,
 ) -> Result<(), String> {
     let dot_ext = format!(".{}", spec.ext);
     let progid = progid_for(spec.ext);
@@ -429,7 +432,9 @@ fn register_format_spec(
         .map_err(|e| format!("Unable to write open command for {progid}: {e}"))?;
 
     if spec.desktop_shellex {
-        if let Ok((thumb_key, _)) =
+        if disable_thumbnails {
+            let _ = prog_key.delete_subkey_all(format!(r"shellex\{SHELLEX_THUMBNAIL_IID}"));
+        } else if let Ok((thumb_key, _)) =
             prog_key.create_subkey(format!(r"shellex\{SHELLEX_THUMBNAIL_IID}"))
         {
             let _ = thumb_key.set_value("", &SHELLEX_THUMBNAIL_CLSID);
@@ -530,7 +535,7 @@ fn cleanup_app_registration(hkcu: &RegKey) {
     }
 }
 
-/// 将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并保留系统缩略图预览。
+/// 将全部受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并按当前设置处理缩略图。
 pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, String> {
     let viewer_exe = crate::viewer::viewer_exe_path()?;
     let cmd = open_command_for(&viewer_exe);
@@ -539,18 +544,27 @@ pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, 
     } else {
         app_name.trim()
     };
+    let disable_thumbnails = crate::settings::load().disable_font_thumbnails;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (supported_types, file_assocs) = ensure_app_registration(&hkcu, &cmd, display_name)?;
     for spec in FORMAT_SPECS {
-        register_format_spec(&hkcu, &viewer_exe, &cmd, &supported_types, &file_assocs, spec)?;
+        register_format_spec(
+            &hkcu,
+            &viewer_exe,
+            &cmd,
+            &supported_types,
+            &file_assocs,
+            spec,
+            disable_thumbnails,
+        )?;
     }
 
     notify_shell_assoc_changed();
     Ok(status())
 }
 
-/// 将单个受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并保留系统缩略图预览。
+/// 将单个受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并按当前设置处理缩略图。
 pub fn set_viewer_association(ext: &str, app_name: &str) -> Result<FileAssociationStatus, String> {
     let spec = find_format_spec(ext)?;
     let viewer_exe = crate::viewer::viewer_exe_path()?;
@@ -560,13 +574,72 @@ pub fn set_viewer_association(ext: &str, app_name: &str) -> Result<FileAssociati
     } else {
         app_name.trim()
     };
+    let disable_thumbnails = crate::settings::load().disable_font_thumbnails;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (supported_types, file_assocs) = ensure_app_registration(&hkcu, &cmd, display_name)?;
-    register_format_spec(&hkcu, &viewer_exe, &cmd, &supported_types, &file_assocs, spec)?;
+    register_format_spec(
+        &hkcu,
+        &viewer_exe,
+        &cmd,
+        &supported_types,
+        &file_assocs,
+        spec,
+        disable_thumbnails,
+    )?;
 
     notify_shell_assoc_changed();
     Ok(status())
+}
+
+/// 启用或禁用当前用户的 Windows 字体文件图标缩略图（同步维护 FontFox ProgID 与系统内置字体 ProgID）。
+pub fn set_font_thumbnails_disabled(disabled: bool) -> Result<(), String> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let classes = hkcu
+        .open_subkey_with_flags(r"Software\Classes", KEY_READ | KEY_WRITE)
+        .or_else(|_| hkcu.create_subkey(r"Software\Classes").map(|(k, _)| k))
+        .map_err(|e| format!("Unable to open Software\\Classes: {e}"))?;
+
+    // 1. 同步已注册的 FontFox 桌面字体 ProgID
+    for spec in FORMAT_SPECS.iter().filter(|s| s.desktop_shellex) {
+        let progid = progid_for(spec.ext);
+        let Ok(prog_key) = classes.open_subkey_with_flags(&progid, KEY_READ | KEY_WRITE) else {
+            continue;
+        };
+        let thumb_rel = format!(r"shellex\{SHELLEX_THUMBNAIL_IID}");
+        if disabled {
+            let _ = prog_key.delete_subkey_all(&thumb_rel);
+        } else {
+            let (thumb_key, _) = prog_key
+                .create_subkey(&thumb_rel)
+                .map_err(|e| format!("Unable to restore thumbnail handler for {progid}: {e}"))?;
+            thumb_key
+                .set_value("", &SHELLEX_THUMBNAIL_CLSID)
+                .map_err(|e| format!("Unable to write thumbnail CLSID for {progid}: {e}"))?;
+        }
+    }
+
+    // 2. 在当前用户层覆写或恢复 Windows 内置字体 ProgID 的缩略图处理器
+    for progid in SYSTEM_THUMBNAIL_PROGIDS {
+        let thumb_path = format!(r"{progid}\shellex\{SHELLEX_THUMBNAIL_IID}");
+        if disabled {
+            let (thumb_key, _) = classes
+                .create_subkey(&thumb_path)
+                .map_err(|e| format!("Unable to override thumbnail handler for {progid}: {e}"))?;
+            thumb_key
+                .set_value("", &"")
+                .map_err(|e| format!("Unable to disable thumbnail handler for {progid}: {e}"))?;
+        } else {
+            let _ = classes.delete_subkey_all(&thumb_path);
+            if let Ok(prog_key) = classes.open_subkey_with_flags(progid, KEY_READ | KEY_WRITE) {
+                delete_subkey_if_empty(&prog_key, "shellex");
+            }
+            delete_subkey_if_empty(&classes, progid);
+        }
+    }
+
+    notify_shell_assoc_changed();
+    Ok(())
 }
 
 /// 取消全部由 FontFox 写入的字体查看器文件关联并恢复系统默认。

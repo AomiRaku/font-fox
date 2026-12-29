@@ -141,6 +141,8 @@ export interface Settings {
   language: string;
   /** 是否在主程序列表、筛选与分组中显示 Windows 系统点阵字体（`.fon`）。 */
   showRasterFonts: boolean;
+  /** 是否禁用 Windows 资源管理器的字体文件图标缩略图。 */
+  disableFontThumbnails: boolean;
   viewMode: ViewMode;
   previewText: string;
   theme: ThemeMode;
@@ -336,6 +338,7 @@ export const DEFAULT_SETTINGS: Settings = {
   viewerSidebarOpen: false,
   language: "system",
   showRasterFonts: false,
+  disableFontThumbnails: false,
   autoCheckUpdates: true,
   updateSource: "github",
   ignoredUpdateVersion: "",
