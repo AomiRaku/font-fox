@@ -9,7 +9,7 @@ import {
   defaultPreviewText,
   GRID_PREVIEW_FONT_SIZE,
   PREVIEW_FONT_SIZE,
-  protectionLabel,
+  protectedTooltip,
   type FontEntry,
   type Settings,
 } from "./types";
@@ -84,11 +84,7 @@ function buildSwitch(entry: FontEntry, ctx: RowContext): HTMLElement {
   }
   if (entry.protected) {
     const holder = el("span", "cell__lock");
-    holder.appendChild(
-      lockIcon(
-        t("switch.protectedTitle", { protection: protectionLabel(entry.protection) || t("detail.protected") }),
-      ),
-    );
+    holder.appendChild(lockIcon(protectedTooltip(entry.protection)));
     return holder;
   }
   const hidden = ctx.effectiveHidden ? ctx.effectiveHidden(entry) : entry.hidden;
@@ -101,11 +97,7 @@ function buildSwitch(entry: FontEntry, ctx: RowContext): HTMLElement {
   button.setAttribute("aria-checked", String(on));
   button.appendChild(el("span", "switch__knob"));
   {
-    button.title = on
-      ? entry.scope === "system"
-        ? t("switch.onPerUser")
-        : t("switch.on")
-      : t("switch.off");
+    button.title = on ? t("switch.on") : t("switch.off");
     button.addEventListener("click", (event) => {
       event.stopPropagation();
       ctx.handlers.toggleHidden(entry);
@@ -152,6 +144,7 @@ function applyRowState(
   node.prepend(selectionGutter());
   if (ctx.favoriteIds.has(entry.id)) node.appendChild(favoriteMark());
   node.addEventListener("click", (event) => {
+    if ((event.target as HTMLElement).closest(".switch")) return;
     if ((event.target as HTMLElement).closest(".row__gutter")) {
       ctx.handlers.select(entry, {
         ctrlKey: true,
@@ -515,9 +508,7 @@ export function buildFamilyRow(
         switchCell.appendChild(el("span", "cell__dash", "—"));
       } else if (options.lockedLabel) {
         const holder = el("span", "cell__lock");
-        holder.appendChild(
-          lockIcon(t("switch.protectedTitle", { protection: options.lockedLabel })),
-        );
+        holder.appendChild(lockIcon(options.lockedLabel));
         switchCell.appendChild(holder);
       } else {
         const enabledNow = options.isEnabled ? options.isEnabled() : options.enabled;
@@ -743,9 +734,7 @@ export function buildFamilyCard(
     sw.appendChild(el("span", "cell__dash", "—"));
   } else if (options.lockedLabel) {
     const holder = el("span", "cell__lock");
-    holder.appendChild(
-      lockIcon(t("switch.protectedTitle", { protection: options.lockedLabel })),
-    );
+    holder.appendChild(lockIcon(options.lockedLabel));
     sw.appendChild(holder);
   } else {
     const enabledNow = options.isEnabled ? options.isEnabled() : options.enabled;

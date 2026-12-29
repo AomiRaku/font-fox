@@ -79,6 +79,7 @@ const SIZE_LABEL_SUFFIX: Record<SizeKey, string> = {
 };
 
 let menuEl: HTMLElement | null = null;
+let anchorEl: HTMLElement | null = null;
 let activeTab: TabKey = "language";
 let current: FilterMenuOptions | null = null;
 
@@ -86,6 +87,7 @@ export function isFilterMenuOpen(): boolean {
   // 菜单若已被移出文档（比如被别处清空），不能算作打开，否则按钮会卡在打开态
   if (menuEl && !menuEl.isConnected) {
     menuEl = null;
+    anchorEl = null;
     current = null;
   }
   return menuEl !== null;
@@ -95,13 +97,22 @@ export function closeFilterMenu(): void {
   if (!menuEl) return;
   const menu = menuEl;
   menuEl = null;
+  anchorEl = null;
   current = null;
   document.removeEventListener("pointerdown", onOutside, true);
   document.removeEventListener("keydown", onKey, true);
+  window.removeEventListener("resize", onWindowDismiss);
+  window.removeEventListener("blur", onWindowDismiss);
   // 先播退场动画再移除
   detachOverlayScrollbar(menu.querySelector<HTMLElement>(".fmenu__panel"));
   menu.classList.add("is-closing");
-  window.setTimeout(() => menu.remove(), 90);
+  window.setTimeout(() => menu.remove(), 60);
+}
+
+function onWindowDismiss(): void {
+  const options = current;
+  closeFilterMenu();
+  options?.onClose();
 }
 
 function onOutside(event: PointerEvent): void {
@@ -121,9 +132,12 @@ function onOutside(event: PointerEvent): void {
 function onKey(event: KeyboardEvent): void {
   if (event.key !== "Escape") return;
   event.preventDefault();
+  event.stopPropagation();
   const options = current;
+  const anchor = anchorEl;
   closeFilterMenu();
   options?.onClose();
+  anchor?.focus();
 }
 
 export function openFilterMenu(
@@ -202,6 +216,15 @@ export function openFilterMenu(
     // 内容变化后重新计算悬浮滚动条长度
     window.requestAnimationFrame(() => refreshOverlayScrollbar(panel));
     for (const option of optionsFor(activeTab, options)) {
+      if (option.disabled) {
+        panel.appendChild(
+          Object.assign(document.createElement("div"), {
+            className: "fmenu__empty",
+            textContent: option.label,
+          }),
+        );
+        continue;
+      }
       panel.appendChild(
         optionRow(option.label, option.checked, () => {
           option.toggle();
@@ -221,13 +244,17 @@ export function openFilterMenu(
   position(menu, anchor);
 
   menuEl = menu;
+  anchorEl = anchor;
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
+  window.addEventListener("resize", onWindowDismiss);
+  window.addEventListener("blur", onWindowDismiss);
 }
 
 interface MenuOption {
   label: string;
   checked: boolean;
+  disabled?: boolean;
   toggle: () => void;
 }
 
@@ -235,7 +262,7 @@ function optionsFor(tab: TabKey, options: FilterMenuOptions): MenuOption[] {
   const { filters } = options;
   if (tab === "language") {
     if (options.languages.length === 0) {
-      return [{ label: t("filters.noLanguage"), checked: false, toggle: () => undefined }];
+      return [{ label: t("filters.noLanguage"), checked: false, disabled: true, toggle: () => undefined }];
     }
     return options.languages.map((language) => ({
       label: options.languageLabel(language),

@@ -16,10 +16,8 @@ use tauri::{AppHandle, Emitter};
 
 const REPO: &str = "AomiRaku/font-fox";
 const GITHUB_API: &str = "https://api.github.com";
-const MIRROR1_PREFIX: &str = "https://github.chenc.dev/";
-const MIRROR1_API_PREFIX: &str = "https://github.chenc.dev/https:/api.github.com";
-const MIRROR2_PREFIX: &str = "https://gh-proxy.org/";
-const DOWNLOAD_BASE: &str = "https://github.com/AomiRaku/font-fox/releases/latest/download";
+const MIRROR_PREFIX: &str = "https://gh-proxy.org/";
+const DOWNLOAD_BASE: &str = "https://github.com/AomiRaku/font-fox/releases/download";
 const DOWNLOAD_EVENT: &str = "update-download";
 const RELEASE_NOT_FOUND: &str = "RELEASE_NOT_FOUND";
 
@@ -106,16 +104,14 @@ fn normalize_version(raw: &str) -> Result<String, String> {
 
 fn mirror_prefix(source: &str) -> Option<&'static str> {
     match source {
-        "mirror1" => Some(MIRROR1_PREFIX),
-        "mirror2" => Some(MIRROR2_PREFIX),
+        "mirror2" => Some(MIRROR_PREFIX),
         _ => None,
     }
 }
 
 fn api_url(source: &str, tag: Option<&str>) -> String {
     let base = match source {
-        "mirror1" => MIRROR1_API_PREFIX.to_string(),
-        "mirror2" => format!("{MIRROR2_PREFIX}{GITHUB_API}"),
+        "mirror2" => format!("{MIRROR_PREFIX}{GITHUB_API}"),
         _ => GITHUB_API.to_string(),
     };
     match tag {
@@ -126,7 +122,7 @@ fn api_url(source: &str, tag: Option<&str>) -> String {
 
 fn download_url(source: &str, version: &str) -> String {
     let file = format!("FontFox_{version}_x64.exe");
-    let url = format!("{DOWNLOAD_BASE}/{file}");
+    let url = format!("{DOWNLOAD_BASE}/v{version}/{file}");
     mirror_prefix(source)
         .map(|prefix| format!("{prefix}{url}"))
         .unwrap_or(url)
@@ -496,16 +492,12 @@ mod tests {
     #[test]
     fn builds_mirror_urls() {
         assert_eq!(
-            download_url("mirror1", "1000.3"),
-            "https://github.chenc.dev/https://github.com/AomiRaku/font-fox/releases/latest/download/FontFox_1000.3_x64.exe"
-        );
-        assert_eq!(
             download_url("mirror2", "1000.3"),
-            "https://gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/latest/download/FontFox_1000.3_x64.exe"
+            "https://gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/download/v1000.3/FontFox_1000.3_x64.exe"
         );
         assert_eq!(
-            api_url("mirror1", None),
-            "https://github.chenc.dev/https:/api.github.com/repos/AomiRaku/font-fox/releases/latest"
+            api_url("mirror2", None),
+            "https://gh-proxy.org/https://api.github.com/repos/AomiRaku/font-fox/releases/latest"
         );
         assert_eq!(
             api_url("github", Some("v1000.3")),

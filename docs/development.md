@@ -193,12 +193,12 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 
 ## 软件更新
 
-- 更新检查通过 GitHub Releases API 读取最新 `tag_name` 与原始 `body`；GitHub 源直连 `api.github.com`；镜像源1 的 API 前缀为 `https://github.chenc.dev/https:/api.github.com`（单个斜杠），下载前缀为 `https://github.chenc.dev/`；镜像源2 加 `https://gh-proxy.org/` 前缀。网络请求跟随 Windows 系统代理，并支持 `HTTP(S)_PROXY` / `NO_PROXY` 环境变量。
+- 更新检查通过 GitHub Releases API 读取最新 `tag_name` 与原始 `body`；GitHub 直接下载源直连 `api.github.com`，镜像源加 `https://gh-proxy.org/` 前缀。网络请求跟随 Windows 系统代理，并支持 `HTTP(S)_PROXY` / `NO_PROXY` 环境变量。
 - 版本比较按 `tag` 去掉 `v` 后的数字段补零后比较，只有更高版本才视为更新。
 - 启动后静默检查（仅「自动检查更新」开关开启时）；关于窗口打开时也自动检查但不弹窗（同样受开关控制）。手动检查才显示「已是最新版本」「更新失败」等结果。
 - 「不提醒此版本」写入 `config.ini` 的 `IgnoredUpdateVersion`；仅忽略相同版本，更高版本会恢复提示。
 - Release 正文只取第一个 `***` 之前的内容，再按 `---` 分为中文 / 英文；当前语言代码为 `zh-*` 时取中文，否则取英文，空段回退另一段。按纯文本展示，不渲染 Markdown。
-- 下载地址为 `https://github.com/AomiRaku/font-fox/releases/latest/download/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式；安装包写入 `%USERPROFILE%\.FontFox\update\`；进度通过 `update-download` 事件推送。取消或失败会删除临时文件；完成后启动安装包并退出应用。应用启动时会清理 update 目录中遗留的安装包。
+- 下载地址为 `https://github.com/AomiRaku/font-fox/releases/download/v[版本号]/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式；安装包写入 `%USERPROFILE%\.FontFox\update\`；进度通过 `update-download` 事件推送。取消或失败会删除临时文件；完成后启动安装包并退出应用。应用启动时会清理 update 目录中遗留的安装包。
 ## 安装器外观
 
 - 欢迎页 / 完成页左侧插图：`docs/img/install.bmp`（164×314 BMP），由 `bundle.windows.nsis.sidebarImage` 引用。

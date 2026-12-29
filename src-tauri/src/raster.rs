@@ -532,6 +532,9 @@ fn extract_ne_fonts(data: &[u8], ne_off: usize) -> Vec<&[u8]> {
                 let len = (len_units as usize) << align_shift;
                 if let Some(slice) = data.get(start..start.saturating_add(len)) {
                     out.push(slice);
+                    if out.len() >= 128 {
+                        return out;
+                    }
                 }
             }
         }
@@ -983,21 +986,22 @@ fn draw_bitmap_glyph(
     let dst_h = ((src_h as f32 * scale).ceil() as i32).max(1);
     let ox = origin_x.round() as i32;
     let oy = origin_y.round() as i32;
+    let dy_start = (-oy).max(0);
+    let dy_end = (buf_h - oy).min(dst_h);
+    let dx_start = (-ox).max(0);
+    let dx_end = (buf_w - ox).min(dst_w);
+    if dy_start >= dy_end || dx_start >= dx_end {
+        return;
+    }
     let stride = buf_w as usize * 4;
 
     if scale >= 1.0 {
         // 放大与 1:1 保持锐利像素风最近邻采样
-        for dy in 0..dst_h {
+        for dy in dy_start..dy_end {
             let py = oy + dy;
-            if py < 0 || py >= buf_h {
-                continue;
-            }
             let sy = (((dy as f32 + 0.5) / scale).floor() as usize).min(src_h - 1);
-            for dx in 0..dst_w {
+            for dx in dx_start..dx_end {
                 let px = ox + dx;
-                if px < 0 || px >= buf_w {
-                    continue;
-                }
                 let sx = (((dx as f32 + 0.5) / scale).floor() as usize).min(src_w - 1);
                 if bitmap_pixel_set(bytes, src_h, sx, sy) {
                     let off = py as usize * stride + px as usize * 4;
@@ -1011,20 +1015,14 @@ fn draw_bitmap_glyph(
     } else {
         // 缩小按区域覆盖率抗锯齿，防止 1px 细笔画消失
         let inv = 1.0 / scale;
-        for dy in 0..dst_h {
+        for dy in dy_start..dy_end {
             let py = oy + dy;
-            if py < 0 || py >= buf_h {
-                continue;
-            }
             let sy0 = dy as f32 * inv;
             let sy1 = (dy + 1) as f32 * inv;
             let iy0 = (sy0.floor() as usize).min(src_h - 1);
             let iy1 = (sy1.ceil() as usize).min(src_h);
-            for dx in 0..dst_w {
+            for dx in dx_start..dx_end {
                 let px = ox + dx;
-                if px < 0 || px >= buf_w {
-                    continue;
-                }
                 let sx0 = dx as f32 * inv;
                 let sx1 = (dx + 1) as f32 * inv;
                 let ix0 = (sx0.floor() as usize).min(src_w - 1);

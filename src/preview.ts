@@ -83,6 +83,8 @@ export class PreviewPool {
   private readonly retryAt = new Map<string, number>();
   /** 预览文字在该字体里「完全不存在对应字符」的 key：结果确定，后续直接提示 */
   private readonly noGlyphsKeys = new Set<string>();
+  /** 缓存代次：resetBitmaps() 递增，丢弃重置前发出的在途渲染回写。 */
+  private epoch = 0;
   /** 实时预览槽：只保留一张，切字体时清掉（不写缓存） */
   private liveSeq = 0;
   private liveUrl: string | null = null;
@@ -97,8 +99,10 @@ export class PreviewPool {
 
   /** 主题 / 缩放变化后清空缓存（颜色或像素密度变了，旧图作废）。 */
   resetBitmaps(): void {
+    this.epoch += 1;
     this.cache.clear();
     this.order.length = 0;
+    this.waiters.clear();
     this.retryAt.clear();
     this.noGlyphsKeys.clear();
   }
@@ -140,9 +144,11 @@ export class PreviewPool {
       return;
     }
     this.waiters.set(key, [done]);
+    const epoch = this.epoch;
 
     void this.render(request, false)
       .then((url) => {
+        if (epoch !== this.epoch) return;
         const waiting = this.waiters.get(key) ?? [];
         this.waiters.delete(key);
         this.retryAt.delete(key);
@@ -150,6 +156,7 @@ export class PreviewPool {
         for (const callback of waiting) callback(url);
       })
       .catch((error: unknown) => {
+        if (epoch !== this.epoch) return;
         const waiting = this.waiters.get(key) ?? [];
         this.waiters.delete(key);
         const noGlyphs = String(error).includes("NO_GLYPHS");

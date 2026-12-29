@@ -81,6 +81,26 @@ pub fn pending_items() -> Vec<PendingDelete> {
     load_pending()
 }
 
+fn remove_gdi_font(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceW;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        RemoveFontResourceW(wide.as_ptr());
+    }
+}
+
+fn schedule_delete_on_reboot(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
 fn try_remove_file(path: &Path) -> FileDeleteOutcome {
     if !path.exists() {
         return FileDeleteOutcome::Missing;
@@ -169,15 +189,17 @@ fn delete_entries_inner(entries: &[FontEntry], elevated: bool, subproc: bool) ->
             }
         }
 
-        // 2. 文件
+        // 2. 文件：先从 GDI 卸载释放句柄再删除，系统字体锁定则登记重启后删除
         if entry.exists {
+            remove_gdi_font(path);
             match try_remove_file(path) {
                 FileDeleteOutcome::Removed | FileDeleteOutcome::Missing => item.file_removed = true,
                 FileDeleteOutcome::Locked | FileDeleteOutcome::Denied => {
                     item.file_locked = true;
-                    // 提权子进程不写待清理清单（普通权限的 retry_pending 无权删除系统目录文件）
                     if !subproc && entry.scope == Scope::User {
                         register_pending(path, &entry.family);
+                    } else if entry.scope == Scope::System {
+                        schedule_delete_on_reboot(path);
                     }
                 }
             }
@@ -205,6 +227,10 @@ fn delete_entries_inner(entries: &[FontEntry], elevated: bool, subproc: bool) ->
 
 /// 只清理注册表残留（文件已经不存在的条目）。
 pub fn clean_missing(entries: &[FontEntry]) -> DeleteReport {
+    clean_missing_inner(entries, false)
+}
+
+fn clean_missing_inner(entries: &[FontEntry], subproc: bool) -> DeleteReport {
     let mut report = DeleteReport::default();
     let mut to_purge: Vec<FontEntry> = Vec::new();
 
@@ -236,7 +262,7 @@ pub fn clean_missing(entries: &[FontEntry]) -> DeleteReport {
         report.items.push(item);
     }
 
-    if !to_purge.is_empty() {
+    if !to_purge.is_empty() && !subproc {
         inactive::purge(&to_purge);
     }
     report
@@ -317,7 +343,7 @@ pub fn run_elevated_request(request_path: &Path) -> i32 {
             return Err("No font entries to delete were found.".to_string());
         }
         if request.registry_only {
-            Ok(clean_missing(&entries))
+            Ok(clean_missing_inner(&entries, true))
         } else {
             Ok(delete_entries_inner(&entries, true, true))
         }

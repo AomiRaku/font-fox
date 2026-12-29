@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' asset: http://asset.localhost data:; img-src 'self' asset: http://asset.localhost data:; script-src 'self'"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; script-src 'self'"
     />
     <title>FontFox</title>
     <script src="/theme-boot.js"></script>
@@ -33,10 +33,10 @@
   <body>
     <div id="splash" aria-hidden="true"></div>
     <div id="app" class="app">
-      <aside class="sidebar" aria-label="字体库" data-i18n-aria="sidebar.label">
+      <aside class="sidebar" aria-label="字体" data-i18n-aria="sidebar.label">
         <div class="sidebar__brand" data-tauri-drag-region>
           <svg class="brand__logo" viewBox="0 0 3591.68 800.94" role="img" aria-label="FontFox" data-tauri-drag-region>
-<g id="_图层_1-2" data-name="图层 1">
+<g>
     <g>
       <path class="logo-paper" d="M410.2,796.45c143.74-47.66,232.76-184.04,203.95-324.96-27.59-103.54-20.94-140.24,31.25-170.34,0,0-78.48-26.29-111.87,34.03,0,0,6.79-126.22,144.34-141.12,0,0-264.43-156.61-431.28,36.91-38.59,44.75-62.18,105.32-66.97,145.79-6.88,58.1-24.69,118.25-69.78,159.37-23.94,23.63-60.27,42.53-96.37,54.26,46.72-10.08,152.11-28.91,209.17-178.97,31.88,49.53,52.93,122.26,11.52,189.16,4.37-6.95,40.51-60.1,127.36-65.09,0,0-52.57,56.38-33.9,126.67,0,0,62.1,25.71,107.81-47.43,0,0,62.22,114.67-25.24,181.71Z"/>
       <path class="logo-mark" d="M55.24,0C24.73,0,0,24.73,0,55.24v690.46c0,30.57,24.83,55.33,55.39,55.24l343.52-.94h345.85c30.51,0,55.24-24.73,55.24-55.24V55.24c0-30.51-24.73-55.24-55.24-55.24H55.24ZM645.4,301.16c-52.19,30.1-58.84,66.8-31.25,170.34,28.81,140.92-60.21,277.3-203.95,324.96,87.46-67.04,25.24-181.71,25.24-181.71-45.71,73.14-107.81,47.43-107.81,47.43-18.67-70.29,33.9-126.67,33.9-126.67-86.86,4.98-123,58.14-127.37,65.09,41.41-66.9,20.36-139.64-11.52-189.16-57.06,150.05-162.44,168.89-209.17,178.97,36.1-11.73,72.43-30.64,96.37-54.26,45.09-41.12,62.9-101.27,69.78-159.37,4.79-40.47,28.39-101.03,66.97-145.79,166.86-193.52,431.28-36.91,431.28-36.91-137.55,14.9-144.34,141.12-144.34,141.12,33.39-60.31,111.87-34.03,111.87-34.03Z"/>
@@ -78,13 +78,13 @@
         </div>
 
         <div class="sidebar__section">
-          <span class="sidebar__section-head sidebar__section-head--static" data-i18n="sidebar.collections">字体单</span>
+          <span class="sidebar__section-head" data-i18n="sidebar.collections">字体单</span>
           <button id="collection-add" class="icon-btn sidebar__add" type="button" title="新建字体单" aria-label="新建字体单" data-i18n-title="sidebar.addCollection" data-i18n-aria="sidebar.addCollection">
             <span class="icon-slot" data-icon="add"></span>
           </button>
         </div>
 
-        <div id="collections-empty" class="sidebar__hint" data-i18n="sidebar.emptyCollections" hidden>还未创建字体单</div>
+        <div id="collections-empty" class="sidebar__hint" data-i18n="sidebar.emptyCollections" hidden>没有字体单</div>
         <div id="collections" class="sidebar__collections"></div>
 
         <div class="sidebar__bottom">
@@ -100,7 +100,7 @@
           <div class="titlebar__spacer" data-tauri-drag-region></div>
 
           <div class="window-actions">
-            <button id="theme" class="icon-btn" type="button" data-i18n-title="window.toggleTheme" data-i18n-aria="window.toggleTheme" title="切换深浅色" aria-label="切换深浅色">
+            <button id="theme" class="icon-btn" type="button" data-i18n-title="window.toggleTheme" data-i18n-aria="window.toggleTheme" title="切换主题颜色" aria-label="切换主题颜色">
               <span class="icon-slot icon-sun" data-icon="sun"></span>
               <span class="icon-slot icon-moon" data-icon="moon"></span>
               <span class="icon-slot icon-auto" data-icon="screen"></span>
@@ -122,7 +122,7 @@
         </header>
 
         <div class="toolbar">
-          <div id="view-cluster" class="cluster cluster--view" role="group" data-active="compact" aria-label="视图模式" data-i18n-aria="toolbar.viewGroup">
+          <div id="view-cluster" class="cluster cluster--view" role="group" data-active="compact" aria-label="显示方式" data-i18n-aria="toolbar.viewGroup">
             <span id="seg-thumb" class="seg-thumb" aria-hidden="true"></span>
             <button class="seg" data-view="compact" type="button" data-i18n-title="toolbar.compact" data-i18n-aria="toolbar.compact" title="紧凑" aria-label="紧凑">
               <span class="icon-slot" data-icon="table-rows"></span>
@@ -159,7 +159,7 @@
             data-i18n-title="toolbar.previewInput"
             data-i18n-aria="toolbar.previewLabel"
             title="输入预览文字"
-            aria-label="预览文本"
+            aria-label="预览文字"
           >
             <span class="icon-slot" data-icon="control-textbox"></span>
           </button>
@@ -215,7 +215,7 @@
                 <span data-i18n="list.colName">字体名称</span><span class="col__mark" aria-hidden="true"></span>
               </button>
   
-              <button class="col col--lang col--sort" type="button" data-sort="language" data-i18n-aria="list.sortByLanguage" aria-label="按语言排序">
+              <button class="col col--sort" type="button" data-sort="language" data-i18n-aria="list.sortByLanguage" aria-label="按语言排序">
                 <span data-i18n="list.colLanguage">语言</span><span class="col__mark" aria-hidden="true"></span>
               </button>
               <button class="col col--size col--sort" type="button" data-sort="size" data-i18n-aria="list.sortBySize" aria-label="按大小排序">
@@ -230,7 +230,7 @@
               <button class="col col--name col--sort" type="button" data-sort="name" data-i18n-aria="list.sortByName" aria-label="按字体名称排序">
                 <span data-i18n="list.colName">字体名称</span><span class="col__mark" aria-hidden="true"></span>
               </button>
-              <span class="col col--preview" data-i18n="list.colPreview">预览</span>
+              <span class="col" data-i18n="list.colPreview">预览</span>
               <button class="col col--switch col--sort" type="button" data-sort="enabled" data-i18n-aria="list.sortByEnabled" aria-label="按启用状态排序">
                 <span data-i18n="list.colEnabled">状态</span><span class="col__mark" aria-hidden="true"></span>
               </button>
@@ -260,7 +260,7 @@
               <div id="empty" class="empty" hidden>
                 <div id="empty-art" class="empty__art" aria-hidden="true">
                   <svg viewBox="0 0 677.85 677.85" role="presentation">
-<g id="_图层_1-2" data-name="图层 1">
+<g>
     <g>
       <path d="M525.73,468.25c1.57-10.73,2.37-21.67,2.37-32.5,0-.7,0-1.41-.01-2.11-.05-4.94-4.07-8.92-9-8.92h-.09c-4.97.05-8.96,4.11-8.92,9.08,0,.65,0,1.29,0,1.94,0,9.97-.73,20.02-2.18,29.89-.72,4.92,2.68,9.49,7.6,10.21.44.07.88.1,1.32.1,4.39,0,8.24-3.22,8.89-7.69Z"/>
       <path d="M491.16,542.72c1.3.66,2.69.97,4.05.97,3.29,0,6.45-1.81,8.04-4.94,5.23-10.34,9.71-21.1,13.32-31.97,1.56-4.72-.99-9.81-5.71-11.38-4.72-1.57-9.81.99-11.38,5.71-3.33,10.04-7.46,19.97-12.3,29.52-2.24,4.44-.47,9.85,3.97,12.09Z"/>
@@ -332,15 +332,14 @@
                   </svg>
                 </div>
                 <div id="empty-title" class="empty__title" data-i18n="list.emptyNoMatch">没有匹配的字体</div>
-                <div id="empty-hint" class="empty__hint" data-i18n="list.emptyEsc">按 Esc 清空搜索条件</div>
+                <div id="empty-hint" class="empty__hint"></div>
               </div>
             </div>
           </section>
 
           <aside id="detail" class="pane pane--detail" aria-label="字体详情" data-i18n-aria="list.detailLabel">
             <div class="detail__empty">
-              <div class="detail__empty-title" data-i18n="list.detailEmpty">未选择字体</div>
-              <div class="detail__empty-hint" data-i18n="list.detailEmptyHint">在左侧点选任意字体查看详情</div>
+              <div class="detail__empty-hint" data-i18n="list.detailEmptyHint">选中字体查看详情</div>
             </div>
           </aside>
         </main>

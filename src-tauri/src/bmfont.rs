@@ -240,22 +240,17 @@ fn resolve_page_path(base_dir: &Path, page_file: &str) -> Option<PathBuf> {
     if trimmed.is_empty() {
         return None;
     }
-    // 防止路径穿越：仅允许当前目录或子目录内的相对路径
+    // 防止路径穿越：仅允许当前目录或子目录内的纯相对路径（排除 Windows 盘符与根路径）
     let rel = Path::new(trimmed);
-    let safe_rel = if !rel.is_absolute()
-        && !rel
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+    if rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
     {
         let candidate = base_dir.join(rel);
         if candidate.is_file() {
             return Some(candidate);
         }
-        true
-    } else {
-        false
-    };
-    let _ = safe_rel;
+    }
     // 回退到同目录同名文件
     let file_name = rel.file_name()?;
     let candidate = base_dir.join(file_name);
@@ -746,6 +741,10 @@ pub fn load_file(path: &Path) -> Result<Arc<BmFontFile>, String> {
 
 /// 轻量读取 BMFont 展示名称（不解码 PNG）。
 pub fn peek_display_name(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > MAX_FNT_BYTES as u64 {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
     let base_dir = path
         .parent()
@@ -835,7 +834,7 @@ fn glyph_advance(font: &BmFontFile, ch: char, scale: f32) -> f32 {
     }
     font.glyphs
         .get(&(ch as u32))
-        .map(|g| g.xadvance.max(g.width as i16).max(0) as f32 * scale)
+        .map(|g| (g.xadvance as i32).max(g.width as i32).max(0) as f32 * scale)
         .unwrap_or(0.0)
 }
 
@@ -962,8 +961,12 @@ fn draw_bm_glyph(
     scale: f32,
     rgb: (u8, u8, u8),
 ) {
-    let src_w = glyph.width as usize;
-    let src_h = glyph.height as usize;
+    let gx = glyph.x as usize;
+    let gy = glyph.y as usize;
+    let max_src_w = (page.width as usize).saturating_sub(gx);
+    let max_src_h = (page.height as usize).saturating_sub(gy);
+    let src_w = (glyph.width as usize).min(max_src_w);
+    let src_h = (glyph.height as usize).min(max_src_h);
     if src_w == 0 || src_h == 0 {
         return;
     }
@@ -971,23 +974,22 @@ fn draw_bm_glyph(
     let dst_h = ((src_h as f32 * scale).ceil() as i32).max(1);
     let ox = origin_x.round() as i32;
     let oy = origin_y.round() as i32;
+    let dy_start = (-oy).max(0);
+    let dy_end = (buf_h - oy).min(dst_h);
+    let dx_start = (-ox).max(0);
+    let dx_end = (buf_w - ox).min(dst_w);
+    if dy_start >= dy_end || dx_start >= dx_end {
+        return;
+    }
     let stride = buf_w as usize * 4;
-    let gx = glyph.x as usize;
-    let gy = glyph.y as usize;
 
     if scale >= 1.0 {
         // 放大与 1:1 保持锐利像素风最近邻采样
-        for dy in 0..dst_h {
+        for dy in dy_start..dy_end {
             let py = oy + dy;
-            if py < 0 || py >= buf_h {
-                continue;
-            }
             let sy = (((dy as f32 + 0.5) / scale).floor() as usize).min(src_h - 1);
-            for dx in 0..dst_w {
+            for dx in dx_start..dx_end {
                 let px = ox + dx;
-                if px < 0 || px >= buf_w {
-                    continue;
-                }
                 let sx = (((dx as f32 + 0.5) / scale).floor() as usize).min(src_w - 1);
                 let src_px = sample_page_pixel(page, gx + sx, gy + sy, glyph.chnl, rgb);
                 if src_px[3] > 0 {
@@ -999,20 +1001,14 @@ fn draw_bm_glyph(
     } else {
         // 缩小按区域预乘平均抗锯齿
         let inv = 1.0 / scale;
-        for dy in 0..dst_h {
+        for dy in dy_start..dy_end {
             let py = oy + dy;
-            if py < 0 || py >= buf_h {
-                continue;
-            }
             let sy0 = dy as f32 * inv;
             let sy1 = (dy + 1) as f32 * inv;
             let iy0 = (sy0.floor() as usize).min(src_h - 1);
             let iy1 = (sy1.ceil() as usize).min(src_h);
-            for dx in 0..dst_w {
+            for dx in dx_start..dx_end {
                 let px = ox + dx;
-                if px < 0 || px >= buf_w {
-                    continue;
-                }
                 let sx0 = dx as f32 * inv;
                 let sx1 = (dx + 1) as f32 * inv;
                 let ix0 = (sx0.floor() as usize).min(src_w - 1);

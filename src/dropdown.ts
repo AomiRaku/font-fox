@@ -24,6 +24,14 @@ export interface DropdownHandle {
 
 let closeOpen: (() => void) | null = null;
 
+export function isDropdownOpen(): boolean {
+  return closeOpen !== null;
+}
+
+export function closeDropdown(): void {
+  closeOpen?.();
+}
+
 export function createDropdown(
   options: DropdownOption[],
   initial: string,
@@ -189,6 +197,10 @@ export function createDropdown(
         current = items[0].value;
       }
       syncLabel();
+      if (menu) {
+        close();
+        open();
+      }
     },
     setValue(value: string): void {
       current = value;

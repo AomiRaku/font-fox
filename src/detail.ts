@@ -15,7 +15,7 @@ import {
   type FontEntry,
   type FontAxis,
   type Settings,
-  protectionLabel,
+  protectedTooltip,
 } from "./types";
 import type { PreviewPool } from "./preview";
 import { el, formatBytes } from "./rows";
@@ -47,9 +47,7 @@ function protectedLock(entry: FontEntry): HTMLElement {
   const lock = el("span", "cell__lock detail__lock");
   const lockSvg = icon("lock", "lock");
   const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-  title.textContent = t("switch.protectedTitle", {
-    protection: protectionLabel(entry.protection) || t("detail.protected"),
-  });
+  title.textContent = protectedTooltip(entry.protection);
   lockSvg.appendChild(title);
   lock.appendChild(lockSvg);
   return lock;
@@ -313,6 +311,7 @@ function axisControl(
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
+        if (!slider.isConnected) return;
         apply({ ...values }, true);
       });
     } else {
@@ -320,6 +319,7 @@ function axisControl(
         cancelAnimationFrame(frame);
         frame = 0;
       }
+      if (!slider.isConnected) return;
       apply({ ...values }, false);
     }
   };
@@ -348,6 +348,7 @@ function axisControl(
       cancelAnimationFrame(frame);
       frame = 0;
     }
+    if (!slider.isConnected) return;
     apply({ ...values }, false);
   };
 
@@ -586,9 +587,12 @@ export function renderDetail(
   const trailing = el("div", "detail__actions-end");
 
   if (!entry.exists) {
-    const clean = el("button", "btn btn--solid btn--danger", t("detail.cleanMissing"));
+    const clean = el("button", "btn btn--solid btn--danger", t("detail.cleanMissing")) as HTMLButtonElement;
     clean.type = "button";
-    clean.addEventListener("click", () => handlers.cleanMissing(entry));
+    clean.addEventListener("click", () => {
+      clean.disabled = true;
+      handlers.cleanMissing(entry);
+    });
     actions.appendChild(clean);
   } else {
     const open = actionButton("open-external", t("ctx.open"), "btn btn--solid");

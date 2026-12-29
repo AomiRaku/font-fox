@@ -368,9 +368,15 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
     if &flavor.to_be_bytes() == b"ttcf" {
         let ttc_version = reader.read_u32()?;
         let num_fonts = reader.read_255_uint16()? as usize;
+        if num_fonts == 0 || num_fonts > MAX_TABLES {
+            return Err("Invalid WOFF2 collection font count".to_string());
+        }
         let mut fonts = Vec::with_capacity(num_fonts);
         for _ in 0..num_fonts {
             let font_tables = reader.read_255_uint16()? as usize;
+            if font_tables == 0 || font_tables > MAX_TABLES {
+                return Err("Invalid WOFF2 collection table count".to_string());
+            }
             let font_flavor = reader.read_u32()?;
             let mut indices = Vec::with_capacity(font_tables);
             for _ in 0..font_tables {
@@ -419,6 +425,7 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
     }
 
     let mut decoded_tables: Vec<Option<Vec<u8>>> = vec![None; num_tables];
+    let mut loca_by_glyf: Vec<Option<Vec<u8>>> = vec![None; num_tables];
     let mut x_mins_by_glyf: Vec<Option<Vec<i16>>> = vec![None; num_tables];
     let mut index_format_by_glyf: Vec<Option<u16>> = vec![None; num_tables];
 
@@ -445,9 +452,14 @@ pub fn decode_woff2(data: &[u8]) -> Result<Vec<u8>, String> {
                     let (glyf_bytes, loca_bytes, x_mins, actual_index_format) =
                         reconstruct_glyf_loca(slices[gi])?;
                     decoded_tables[gi] = Some(glyf_bytes);
+                    loca_by_glyf[gi] = Some(loca_bytes.clone());
                     decoded_tables[li] = Some(loca_bytes);
                     x_mins_by_glyf[gi] = Some(x_mins);
                     index_format_by_glyf[gi] = Some(actual_index_format);
+                } else if decoded_tables[li].is_none() {
+                    if let Some(loca_bytes) = loca_by_glyf[gi].as_ref() {
+                        decoded_tables[li] = Some(loca_bytes.clone());
+                    }
                 }
                 // 为所有共享该 glyf/loca 的 face 同步各自的 head.indexToLocFormat
                 if let Some(actual_index_format) = index_format_by_glyf[gi] {

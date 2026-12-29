@@ -41,16 +41,6 @@ pub enum Protection {
 }
 
 impl Protection {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Protection::None => "none",
-            Protection::System => "system",
-            Protection::Core => "core",
-            Protection::Raster => "raster",
-            Protection::SharedSystemFile => "shared-system-file",
-        }
-    }
-
     pub fn is_protected(self) -> bool {
         !matches!(self, Protection::None)
     }
@@ -222,7 +212,7 @@ pub struct Settings {
     /// 启动与打开关于页时是否自动检查更新。
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
-    /// 软件更新源：`github`、`mirror1` 或 `mirror2`。
+    /// 软件更新源：`github` 或 `mirror2`。
     #[serde(default = "default_update_source")]
     pub update_source: String,
     /// 已选择「不提醒此版本」的版本号；空串表示没有。

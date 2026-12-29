@@ -190,7 +190,7 @@ export interface FontAxis {
 
 export type DisableMode = "windows" | "dynamic";
 
-export type UpdateSource = "github" | "mirror1" | "mirror2";
+export type UpdateSource = "github" | "mirror2";
 
 export type MicaMode = "off" | "sidebar" | "full";
 
@@ -363,6 +363,14 @@ const PROTECTION_KEYS: Record<Protection, string> = {
 export function protectionLabel(kind: Protection): string {
   const key = PROTECTION_KEYS[kind];
   return key ? t(key) : "";
+}
+
+/** 锁图标的悬停提示：共享系统目录的用户字体显示对应说明，其余系统字体显示统一受保护提示。 */
+export function protectedTooltip(kind: Protection): string {
+  if (kind === "shared-system-file") {
+    return protectionLabel(kind) || t("switch.protectedTitle");
+  }
+  return t("switch.protectedTitle");
 }
 
 function fileExtensionTag(fileName: string): string {

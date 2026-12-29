@@ -141,9 +141,38 @@ function showAlert(title: string, message: string): void {
   ok.focus();
 }
 
-const modalStack: Array<{ overlay: HTMLElement; onEscape?: () => void }> = [];
+const modalStack: Array<{ overlay: HTMLElement; onEscape?: () => void; prevFocus: HTMLElement | null }> = [];
+let modalTitleSeq = 0;
+
+function trapModalTab(event: KeyboardEvent, overlay: HTMLElement): void {
+  const focusable = Array.from(
+    overlay.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((node) => node.offsetParent !== null);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (event.shiftKey) {
+    if (!active || !overlay.contains(active) || active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!active || !overlay.contains(active) || active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Tab" && modalStack.length > 0) {
+    trapModalTab(event, modalStack[modalStack.length - 1].overlay);
+    return;
+  }
   if (event.key !== "Escape") return;
   if (modalStack.length > 0) {
     event.preventDefault();
@@ -169,9 +198,15 @@ function buildModal(options: {
       ? "modal__panel modal__panel--narrow"
       : "modal__panel";
   const panel = el("div", panelClass);
+  const titleId = `installer-modal-title-${++modalTitleSeq}`;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-labelledby", titleId);
 
   const head = el("div", "modal__head");
-  head.appendChild(el("span", "modal__title", options.title));
+  const titleEl = el("span", "modal__title", options.title);
+  titleEl.id = titleId;
+  head.appendChild(titleEl);
   head.appendChild(el("span", "modal__spacer"));
   let close: HTMLButtonElement | null = null;
   if (options.closable !== false) {
@@ -198,7 +233,8 @@ function buildModal(options: {
 }
 
 function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
-  modalStack.push({ overlay, onEscape });
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modalStack.push({ overlay, onEscape, prevFocus });
   document.body.appendChild(overlay);
   void overlay.offsetWidth;
   requestAnimationFrame(() => overlay.classList.add("modal--in"));
@@ -206,13 +242,14 @@ function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
 
 function dismissModal(overlay: HTMLElement): void {
   const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
-  if (idx >= 0) modalStack.splice(idx, 1);
+  const removed = idx >= 0 ? modalStack.splice(idx, 1)[0] : null;
   detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
   for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
     detachOverlayScrollbar(listEl);
   }
   overlay.classList.remove("modal--in");
   window.setTimeout(() => overlay.remove(), 140);
+  if (removed?.prevFocus?.isConnected) removed.prevFocus.focus();
 }
 
 function normalizeLocale(value: string): string {

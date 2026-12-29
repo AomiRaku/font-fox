@@ -9,7 +9,7 @@ use crate::model::Settings;
 const VIEW_MODES: [&str; 3] = ["compact", "preview", "grid"];
 const THEMES: [&str; 3] = ["system", "dark", "light"];
 const DISABLE_MODES: [&str; 2] = ["windows", "dynamic"];
-const UPDATE_SOURCES: [&str; 3] = ["github", "mirror1", "mirror2"];
+const UPDATE_SOURCES: [&str; 2] = ["github", "mirror2"];
 const MICA_MODES: [&str; 3] = ["off", "sidebar", "full"];
 const DROP_ACTIONS: [&str; 3] = ["none", "install", "view"];
 
@@ -23,7 +23,10 @@ fn pick_optional_mode(value: &str, current: &str) -> String {
 }
 
 fn normalize_update_source(value: &str, fallback: &str) -> String {
-    let value = if value == "mirror" { "mirror2" } else { value };
+    let value = match value {
+        "mirror" | "mirror1" => "mirror2",
+        other => other,
+    };
     pick(value, &UPDATE_SOURCES, fallback)
 }
 
@@ -116,7 +119,7 @@ mod tests {
     #[test]
     fn migrates_legacy_mirror_source() {
         assert_eq!(normalize_update_source("mirror", "github"), "mirror2");
-        assert_eq!(normalize_update_source("mirror1", "github"), "mirror1");
+        assert_eq!(normalize_update_source("mirror1", "github"), "mirror2");
         assert_eq!(normalize_update_source("mirror2", "github"), "mirror2");
         assert_eq!(normalize_update_source("other", "github"), "github");
     }

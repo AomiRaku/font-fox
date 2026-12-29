@@ -13,7 +13,7 @@ import {
   type MenuItem,
   openContextMenu,
 } from "./contextmenu";
-import { createDropdown } from "./dropdown";
+import { closeDropdown, createDropdown } from "./dropdown";
 import logoUrl from "../docs/img/Logo.svg?url";
 import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
@@ -26,7 +26,7 @@ import {
   renderFamilyDetail,
   syncFamilyExpandButton,
 } from "./detail";
-import { protectionLabel } from "./types";
+import { protectedTooltip } from "./types";
 import {
   closeFilterMenu,
   createFilters,
@@ -806,7 +806,10 @@ function updateFilterButton(): void {
   }
   dom.filter.classList.toggle("is-active", active);
   const tip = active
-    ? `${t("toolbar.filter")}（${t("filters.label", { count: state.filtered.length })}）`
+    ? t("toolbar.filterActive", {
+        label: t("toolbar.filter"),
+        count: t("filters.label", { count: state.filtered.length }),
+      })
     : t("toolbar.filter");
   dom.filter.title = tip;
   dom.filter.setAttribute("aria-label", tip);
@@ -817,6 +820,7 @@ const LIST_FOOTER_H = 48;
 
 function closeAllPopovers(): void {
   if (isFilterMenuOpen()) closeFilterMenu();
+  closeDropdown();
   closePreviewPopover(true);
   closeGroupMenu();
   closeMoreMenu();
@@ -840,7 +844,10 @@ function toggleFilterMenu(): void {
     showRasterFonts: state.settings.showRasterFonts,
     onChange: () => {
       applyFilter();
+      pruneSelectionToFiltered();
+      syncAutoDetail();
       rebuild();
+      renderDetailPane();
       updateFilterButton();
     },
     onClose: () => {
@@ -1500,7 +1507,7 @@ function rebuild(): void {
       lockedLabel: (() => {
         if (members.some((item) => item.exists && !item.protected)) return undefined;
         const sample = members.find((item) => item.protected);
-        return sample ? protectionLabel(sample.protection) || t("detail.protected") : undefined;
+        return sample ? protectedTooltip(sample.protection) : undefined;
       })(),
       rowKey,
       onSelect: (event: MouseEvent) => selectFamily(displayName, event, members, rowKey),
@@ -1807,12 +1814,12 @@ function updateEmptyState(empty: boolean): void {
   }
   if (state.view.kind === "missing") {
     dom.emptyTitle.textContent = t("list.emptyMissing");
-    dom.emptyHint.textContent = t("list.emptyMissingHint");
+    dom.emptyHint.textContent = "";
     return;
   }
   if (state.view.kind === "favorites") {
     dom.emptyTitle.textContent = t("list.emptyFavorites");
-    dom.emptyHint.textContent = t("list.emptyFavoritesHint");
+    dom.emptyHint.textContent = "";
     return;
   }
   if (state.view.kind === "hidden") {
@@ -2008,7 +2015,10 @@ function syncGroupButton(): void {
   dom.groupButton.setAttribute("aria-pressed", String(active));
   dom.groupLabel.hidden = !active;
   dom.groupLabel.textContent = active && current ? current.label : "";
-  const tip = active && current ? `${t("toolbar.group")}：${current.label}` : t("toolbar.group");
+  const tip =
+    active && current
+      ? t("toolbar.groupActive", { label: t("toolbar.group"), value: current.label })
+      : t("toolbar.group");
   dom.groupButton.title = tip;
   dom.groupButton.setAttribute("aria-label", tip);
 }
@@ -2139,7 +2149,11 @@ function onGroupMenuOutside(event: PointerEvent): void {
 }
 
 function onGroupMenuKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") closeGroupMenu();
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeGroupMenu();
+  dom.groupButton.focus();
 }
 
 function closeGroupMenu(): void {
@@ -2213,7 +2227,11 @@ function onMoreOutside(event: PointerEvent): void {
 }
 
 function onMoreKey(event: KeyboardEvent): void {
-  if (event.key === "Escape") closeMoreMenu();
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeMoreMenu();
+  dom.more.focus();
 }
 
 function closeMoreMenu(): void {
@@ -2290,9 +2308,11 @@ function requestExtras(entries: FontEntry[]): void {
   const ids = entries.filter((entry) => !extrasFetched.has(entry.id)).map((entry) => entry.id);
   if (ids.length === 0) return;
   for (const id of ids) extrasFetched.add(id);
+  const seq = refreshSeq;
   void api
     .fontExtras(ids)
     .then((list) => {
+      if (seq !== refreshSeq) return;
       for (const extra of list) {
         const entry = state.fonts.find((font) => font.id === extra.id);
         if (!entry) continue;
@@ -2305,6 +2325,7 @@ function requestExtras(entries: FontEntry[]): void {
       }
     })
     .catch(() => {
+      if (seq !== refreshSeq) return;
       // 拉取失败时移除标记，下次打开详情可以重试
       for (const id of ids) extrasFetched.delete(id);
     });
@@ -2485,10 +2506,6 @@ function fontLabel(entry: FontEntry): string {
   return entry.style ? `${entry.family} ${entry.style}` : entry.family;
 }
 
-/** 正在写入的开关操作数量；切换禁用方式前要等它归零。 */
-let inflightToggles = 0;
-let toggleSeq = 0;
-const toggleVersions = new Map<string, number>();
 /** 正在等待后台写入完成的字体 id：对应行的开关保持禁用，防止重复点击。 */
 const pendingToggleIds = new Set<string>();
 /** 后台写入完成前，开关先显示的预期状态；名称样式仍保持旧状态。 */
@@ -2523,7 +2540,9 @@ function syncSwitchPending(): void {
     if (id) {
       const entry = state.fonts.find((font) => font.id === id);
       if (entry) {
-        switchEl.setAttribute("aria-checked", String(!effectiveHidden(entry)));
+        const on = !effectiveHidden(entry);
+        switchEl.setAttribute("aria-checked", String(on));
+        switchEl.title = on ? t("switch.on") : t("switch.off");
       }
     } else {
       const key = node.dataset.familyKey;
@@ -2531,10 +2550,9 @@ function syncSwitchPending(): void {
         ? familyMembersOfKey(key)
         : familyMembers(node.dataset.family ?? "");
       if (members.length > 0) {
-        switchEl.setAttribute(
-          "aria-checked",
-          String(members.some((entry) => !effectiveHidden(entry))),
-        );
+        const on = members.some((entry) => !effectiveHidden(entry));
+        switchEl.setAttribute("aria-checked", String(on));
+        switchEl.title = on ? t("switch.on") : t("switch.off");
       }
     }
   }
@@ -2551,15 +2569,11 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
   // 后台写入通常只要几毫秒；保留一个最短禁用窗口，避免“看起来没禁用”而被连续点击
   const startedAt = performance.now();
   const minPendingMs = 800;
-  const version = ++toggleSeq;
   for (const target of targets) {
-    toggleVersions.set(target.id, version);
     pendingToggleIds.add(target.id);
     // 开关先切到目标状态；名称样式等写入完成后再生效。
     pendingHiddenStates.set(target.id, nextHidden);
   }
-  const superseded = (): boolean =>
-    targetIds.some((id) => toggleVersions.get(id) !== version);
 
   // 开关立即响应，名称和「已停用」归属保持旧状态，直到加载圈消失；详情面板按钮同步禁用。
   for (const target of targets) syncRowSwitch(target);
@@ -2567,26 +2581,17 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
   syncSwitchPending();
   renderDetailPane();
 
-  inflightToggles += 1;
-  let outcome: "ok" | "error" | "ignore" = "ok";
+  let outcome: "ok" | "error" = "ok";
+  let partialChanged = false;
   let message = "";
+  let pathChanges: Array<{ id: string; path: string; fileName: string; exists: boolean; size: number }> = [];
   try {
     const report = await api.setFontsHidden(targetIds, nextHidden);
-    if (superseded()) {
-      outcome = "ignore";
-      return;
-    }
-    for (const change of report.paths ?? []) {
-      const entry = state.fonts.find((font) => font.id === change.id);
-      if (!entry) continue;
-      entry.path = change.path;
-      entry.fileName = change.fileName;
-      entry.exists = change.exists;
-      entry.size = change.size;
-    }
+    pathChanges = report.paths ?? [];
     if (report.errors.length > 0) {
       outcome = "error";
-      message = report.errors.join("；");
+      partialChanged = report.changed > 0 || pathChanges.length > 0;
+      message = report.errors.join("\n");
     } else {
       message =
         targets.length === 1
@@ -2598,35 +2603,30 @@ async function toggleHidden(entries: FontEntry[]): Promise<void> {
             : t("hidden.manyOff", { count: targets.length });
     }
   } catch (err) {
-    if (!superseded()) {
-      outcome = "error";
-      message = errorText(err);
-    } else {
-      outcome = "ignore";
-    }
+    outcome = "error";
+    message = errorText(err);
   } finally {
     const remaining = minPendingMs - (performance.now() - startedAt);
     if (remaining > 0) {
       await new Promise((resolve) => window.setTimeout(resolve, remaining));
     }
     for (const id of targetIds) {
-      if (toggleVersions.get(id) === version) {
-        pendingToggleIds.delete(id);
-        pendingHiddenStates.delete(id);
-      }
+      pendingToggleIds.delete(id);
+      pendingHiddenStates.delete(id);
     }
     // 加载圈消失、名称状态生效、Toast 出现在同一轮更新里。
-    if (outcome === "ok" && !superseded()) {
-      applyHiddenState(targetIds, nextHidden);
+    if (outcome === "ok") {
+      applyHiddenState(targetIds, nextHidden, pathChanges);
+    } else if (partialChanged) {
+      void refresh();
     }
     syncSwitchPending();
     syncFamilyRowState();
     renderDetailPane();
-    inflightToggles -= 1;
   }
   // 等开关恢复可点、后台写入彻底结束后再弹提示，避免和禁用态重叠
   if (outcome === "ok") toast(message);
-  else if (outcome === "error") showErrorDialog(message);
+  else showErrorDialog(message);
 }
 
 /** 清理已不在当前筛选结果中的选中项，避免视图切换/移除后残留幽灵选中。 */
@@ -2644,11 +2644,23 @@ function pruneSelectionToFiltered(): void {
   }
 }
 
-/** 把隐藏状态落到模型并就地刷新界面（不重建整表，保留开关动画）。 */
-function applyHiddenState(targetIds: string[], hidden: boolean): void {
+/** 把隐藏状态与最新路径落到模型并就地刷新界面（不重建整表，保留开关动画）。 */
+function applyHiddenState(
+  targetIds: string[],
+  hidden: boolean,
+  pathChanges: Array<{ id: string; path: string; fileName: string; exists: boolean; size: number }> = [],
+): void {
   const idSet = new Set(targetIds);
   const currentTargets = state.fonts.filter((entry) => idSet.has(entry.id));
   for (const entry of currentTargets) entry.hidden = hidden;
+  for (const change of pathChanges) {
+    const entry = state.fonts.find((font) => font.id === change.id);
+    if (!entry) continue;
+    entry.path = change.path;
+    entry.fileName = change.fileName;
+    entry.exists = change.exists;
+    entry.size = change.size;
+  }
 
   if (
     state.sort.key === "enabled" ||
@@ -2693,11 +2705,7 @@ function syncRowSwitch(entry: FontEntry): void {
   if (!sw) return;
   const on = !effectiveHidden(entry);
   sw.setAttribute("aria-checked", String(on));
-  sw.title = on
-    ? entry.scope === "system"
-      ? t("switch.onPerUser")
-      : t("switch.on")
-    : t("switch.off");
+  sw.title = on ? t("switch.on") : t("switch.off");
 }
 
 /** 删除后仍有文件被占用：提示用户重启电脑并再次打开 FontFox 时自动清理。 */
@@ -2752,7 +2760,11 @@ async function performDelete(entries: FontEntry[]): Promise<void> {
   }
 }
 
+const cleaningMissingIds = new Set<string>();
+
 async function cleanMissing(entry: FontEntry): Promise<void> {
+  if (cleaningMissingIds.has(entry.id)) return;
+  cleaningMissingIds.add(entry.id);
   try {
     const report = await api.cleanMissing([entry.id]);
     if (report.errors.length > 0) {
@@ -2763,6 +2775,7 @@ async function cleanMissing(entry: FontEntry): Promise<void> {
   } catch (err) {
     showErrorDialog(errorText(err));
   } finally {
+    cleaningMissingIds.delete(entry.id);
     await refresh();
   }
 }
@@ -2849,6 +2862,32 @@ interface ModalShell {
   close: HTMLButtonElement | null;
 }
 
+let modalTitleSeq = 0;
+
+function trapModalTab(event: KeyboardEvent, overlay: HTMLElement): void {
+  const focusable = Array.from(
+    overlay.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((node) => node.offsetParent !== null);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (event.shiftKey) {
+    if (!active || !overlay.contains(active) || active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!active || !overlay.contains(active) || active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 function buildModal(options: {
   title: string;
   wide?: boolean;
@@ -2862,9 +2901,15 @@ function buildModal(options: {
       ? "modal__panel modal__panel--narrow"
       : "modal__panel";
   const panel = el("div", panelClass);
+  const titleId = `modal-title-${++modalTitleSeq}`;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-labelledby", titleId);
 
   const head = el("div", "modal__head");
-  head.appendChild(el("span", "modal__title", options.title));
+  const titleEl = el("span", "modal__title", options.title);
+  titleEl.id = titleId;
+  head.appendChild(titleEl);
   head.appendChild(el("span", "modal__spacer"));
   let close: HTMLButtonElement | null = null;
   if (options.closable !== false) {
@@ -2895,12 +2940,17 @@ function buildModal(options: {
   return { overlay, panel, body, head, footer, close };
 }
 
-/** 模态弹窗栈：统一按最顶层弹窗响应 Escape，避免底层弹窗被穿透关闭。 */
-const modalStack: Array<{ overlay: HTMLElement; onEscape?: () => void }> = [];
+/** 模态弹窗栈：统一按最顶层弹窗响应 Escape 与 Tab 焦点循环，避免穿透到底层。 */
+const modalStack: Array<{ overlay: HTMLElement; onEscape?: () => void; prevFocus: HTMLElement | null }> = [];
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || modalStack.length === 0) return;
+  if (modalStack.length === 0) return;
   const top = modalStack[modalStack.length - 1];
+  if (event.key === "Tab") {
+    trapModalTab(event, top.overlay);
+    return;
+  }
+  if (event.key !== "Escape") return;
   event.preventDefault();
   top.onEscape?.();
 });
@@ -2908,7 +2958,8 @@ document.addEventListener("keydown", (event) => {
 /** 弹窗入场：先挂载再加类，让过渡真的跑起来。 */
 function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
   hideFileDropOverlay();
-  modalStack.push({ overlay, onEscape });
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modalStack.push({ overlay, onEscape, prevFocus });
   syncMainDropEnabled();
   document.body.appendChild(overlay);
   // 先让初始状态真正参与一次布局，否则同一帧里加类不会触发过渡
@@ -2918,8 +2969,9 @@ function presentModal(overlay: HTMLElement, onEscape?: () => void): void {
 
 /** 关闭弹窗：面板淡出与背景压暗都是 0.1s，等动画结束再移除节点。 */
 function dismissModal(overlay: HTMLElement): void {
+  closeDropdown();
   const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
-  if (idx >= 0) modalStack.splice(idx, 1);
+  const removed = idx >= 0 ? modalStack.splice(idx, 1)[0] : null;
   syncMainDropEnabled();
   detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
   for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
@@ -2927,6 +2979,7 @@ function dismissModal(overlay: HTMLElement): void {
   }
   overlay.classList.remove("modal--in");
   window.setTimeout(() => overlay.remove(), 140);
+  if (removed?.prevFocus?.isConnected) removed.prevFocus.focus();
 }
 
 /* ───────────────────────────── 删除确认弹窗 ───────────────────────────── */
@@ -3349,13 +3402,19 @@ async function checkStartupUpdate(): Promise<void> {
     /* 启动检查失败不提示 */
   }
 }
+let openingAbout = false;
+
 async function openAbout(): Promise<void> {
+  if (openingAbout) return;
+  openingAbout = true;
   let payload;
   try {
     payload = await api.about();
   } catch (err) {
     showErrorDialog(errorText(err));
     return;
+  } finally {
+    openingAbout = false;
   }
 
   cachedAppVersion = payload.version;
@@ -3363,6 +3422,8 @@ async function openAbout(): Promise<void> {
   const { overlay, panel, body, footer, head } = shell;
   panel.classList.add("modal__panel--about");
   head.remove();
+  panel.removeAttribute("aria-labelledby");
+  panel.setAttribute("aria-label", t("settings.tabAbout"));
   body.classList.add("about__body");
 
   const main = el("div", "about");
@@ -3460,10 +3521,11 @@ async function openAbout(): Promise<void> {
     }
     requestAnimationFrame(() => updateStatus.classList.add("is-visible"));
   };
+  let aboutClosed = false;
   const performUpdateCheck = (manual: boolean): Promise<void> =>
     runUpdateCheck({
       manual,
-      isOpen: () => document.body.contains(panel),
+      isOpen: () => !aboutClosed,
       onChecking: () => applyUpdateState("checking"),
       onIdle: () => applyUpdateState("idle"),
       onAvailable: (info) => {
@@ -3484,7 +3546,11 @@ async function openAbout(): Promise<void> {
   footer.classList.add("about__footer");
   footer.append(github, updateStatus, check, close);
 
-  const dismiss = (): void => dismissModal(overlay);
+  const dismiss = (): void => {
+    if (aboutClosed) return;
+    aboutClosed = true;
+    dismissModal(overlay);
+  };
   close.addEventListener("click", dismiss);
   openSource.addEventListener("click", () => {
     dismiss();
@@ -3601,10 +3667,10 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
-    { id: "appearance", label: t("settings.tabAppearance"), icon: "palette" },
+    { id: "appearance", label: t("settings.tabAppearance"), icon: "workspace" },
     { id: "behavior", label: t("settings.tabBehavior"), icon: "mouse-click" },
     { id: "fileAssociation", label: t("settings.tabFileAssociation"), icon: "document-link" },
-    { id: "other", label: t("settings.tabOther"), icon: "cogwheel" },
+    { id: "other", label: t("settings.tabOther"), icon: "more-menu" },
   ];
 
   // 左侧分类栏 + 右侧主列（复用原 head / body / footer）
@@ -3630,11 +3696,18 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   mainCol.append(head, body, footer);
   panel.replaceChildren(sidebar, mainCol);
 
-  const row = (labelText: string, control: HTMLElement, desc?: string): HTMLElement => {
+  const row = (
+    labelText: string,
+    control: HTMLElement,
+    desc?: string,
+    extra?: HTMLElement,
+  ): HTMLElement => {
     const item = el("div", "settings-row");
-    item.appendChild(el("div", "settings-row__label", labelText));
-    item.appendChild(control);
-    if (desc) item.appendChild(el("p", "settings-row__desc", desc));
+    const info = el("div", "settings-row__info");
+    info.appendChild(el("div", "settings-row__label", labelText));
+    if (desc) info.appendChild(el("p", "settings-row__desc", desc));
+    if (extra) info.appendChild(extra);
+    item.append(info, control);
     return item;
   };
 
@@ -3659,6 +3732,15 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     return row(label, control, desc);
   };
 
+  const section = (title: string | undefined, items: HTMLElement[]): HTMLElement => {
+    const group = el("section", "settings-group");
+    if (title) group.appendChild(el("h4", "settings-group__title", title));
+    const card = el("div", "settings-group__card");
+    card.append(...items);
+    group.appendChild(card);
+    return group;
+  };
+
   // ── 界面 ──
   const appearancePane = el("div", "settings-list");
   const languageSelect = createDropdown(
@@ -3673,7 +3755,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   languageRow.querySelector(".settings-row__label")?.append(
     icon("earth-filled", "settings-row__icon"),
   );
-  appearancePane.appendChild(languageRow);
 
   const themeSelect = createDropdown(
     THEME_ORDER.map((mode) => ({ value: mode, label: themeLabel(mode) })),
@@ -3687,25 +3768,23 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     },
   );
   themeSelect.el.classList.add("settings-row__control", "dropdown--sm");
-  appearancePane.appendChild(row(t("settings.theme"), themeSelect.el));
+  const themeRow = row(t("settings.theme"), themeSelect.el);
 
-  appearancePane.appendChild(
-    switchRow(
-      t("settings.viewerFollowTheme"),
-      state.settings.viewerFollowTheme,
-      (value) => {
-        state.settings.viewerFollowTheme = value;
-        try {
-          localStorage.setItem(
-            "fontfox.viewerThemeMode",
-            value ? state.settings.theme : state.settings.viewerTheme,
-          );
-        } catch {
-          /* localStorage 不可用时不影响设置保存 */
-        }
-        scheduleSave();
-      },
-    ),
+  const viewerFollowThemeRow = switchRow(
+    t("settings.viewerFollowTheme"),
+    state.settings.viewerFollowTheme,
+    (value) => {
+      state.settings.viewerFollowTheme = value;
+      try {
+        localStorage.setItem(
+          "fontfox.viewerThemeMode",
+          value ? state.settings.theme : state.settings.viewerTheme,
+        );
+      } catch {
+        /* localStorage 不可用时不影响设置保存 */
+      }
+      scheduleSave();
+    },
   );
 
   const micaSelect = createDropdown(
@@ -3729,7 +3808,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     micaSelect.el,
     t("settings.sidebarMicaHint"),
   );
-  appearancePane.appendChild(micaRow);
   void api
     .micaSupported()
     .then((supported) => {
@@ -3743,58 +3821,56 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     })
     .catch(() => undefined);
 
-  appearancePane.appendChild(
-    switchRow(
-      t("settings.rowHover"),
-      state.settings.rowHover,
-      (value) => {
-        state.settings.rowHover = value;
-        applyRowHover();
-        scheduleSave();
-      },
-      t("settings.rowHoverHint"),
-    ),
+  const rowHoverRow = switchRow(
+    t("settings.rowHover"),
+    state.settings.rowHover,
+    (value) => {
+      state.settings.rowHover = value;
+      applyRowHover();
+      scheduleSave();
+    },
+    t("settings.rowHoverHint"),
   );
 
-  appearancePane.appendChild(
-    switchRow(
-      t("settings.rowStripes"),
-      state.settings.rowStripes,
-      (value) => {
-        state.settings.rowStripes = value;
-        applyRowStripes();
-        scheduleSave();
-      },
-      t("settings.rowStripesHint"),
-    ),
+  const rowStripesRow = switchRow(
+    t("settings.rowStripes"),
+    state.settings.rowStripes,
+    (value) => {
+      state.settings.rowStripes = value;
+      applyRowStripes();
+      scheduleSave();
+    },
+    t("settings.rowStripesHint"),
+  );
+
+  appearancePane.append(
+    section(t("settings.groupLanguage"), [languageRow]),
+    section(t("settings.groupTheme"), [themeRow, viewerFollowThemeRow, micaRow]),
+    section(t("settings.groupList"), [rowHoverRow, rowStripesRow]),
   );
 
   // ── 操作 ──
   const behaviorPane = el("div", "settings-list");
-  behaviorPane.appendChild(
-    switchRow(
-      t("settings.autoDetail"),
-      state.settings.autoDetail,
-      (value) => {
-        state.settings.autoDetail = value;
-        if (!value) detailAutoOpened = false;
-        scheduleSave();
-        if (value) syncAutoDetail();
-      },
-      t("settings.autoDetailHint"),
-    ),
+  const autoDetailRow = switchRow(
+    t("settings.autoDetail"),
+    state.settings.autoDetail,
+    (value) => {
+      state.settings.autoDetail = value;
+      if (!value) detailAutoOpened = false;
+      scheduleSave();
+      if (value) syncAutoDetail();
+    },
+    t("settings.autoDetailHint"),
   );
 
-  behaviorPane.appendChild(
-    switchRow(
-      t("settings.dblClickShowDetail"),
-      state.settings.dblClickShowDetail,
-      (value) => {
-        state.settings.dblClickShowDetail = value;
-        scheduleSave();
-      },
-      t("settings.dblClickShowDetailHint"),
-    ),
+  const dblClickRow = switchRow(
+    t("settings.dblClickShowDetail"),
+    state.settings.dblClickShowDetail,
+    (value) => {
+      state.settings.dblClickShowDetail = value;
+      scheduleSave();
+    },
+    t("settings.dblClickShowDetailHint"),
   );
 
   const dropActionSelect = createDropdown(
@@ -3811,12 +3887,14 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     },
   );
   dropActionSelect.el.classList.add("settings-row__control", "dropdown--sm");
-  behaviorPane.appendChild(
-    row(
-      t("settings.dropAction"),
-      dropActionSelect.el,
-      t("settings.dropActionHint"),
-    ),
+  const dropActionRow = row(
+    t("settings.dropAction"),
+    dropActionSelect.el,
+    t("settings.dropActionHint"),
+  );
+  behaviorPane.append(
+    section(t("settings.groupInteraction"), [autoDetailRow, dblClickRow]),
+    section(t("settings.groupDragDrop"), [dropActionRow]),
   );
 
   // ── 文件关联 ──
@@ -3870,7 +3948,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   assocOverriddenHint.append(assocOverriddenText, document.createTextNode(" "), assocOpenSystemBtn);
   assocOverriddenHint.hidden = true;
   assocRow.append(assocDesc, assocGrid, assocActions, assocOverriddenHint);
-  fileAssociationPane.appendChild(assocRow);
+  fileAssociationPane.appendChild(section(undefined, [assocRow]));
 
   let assocBusy = false;
   let assocAllLinked = false;
@@ -3893,31 +3971,27 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const showAssocOverriddenDialog = (formats: string[]): void => {
     const infoShell = buildModal({ title: t("settings.tabFileAssociation"), closable: false });
     const { overlay: infoOverlay, body: infoBody, footer: infoFooter } = infoShell;
-    const lead = el("p", "modal__lead");
-    const link = el(
+    const message =
+      formats.length === 1
+        ? t("settings.assocOverriddenSingle", { ext: formats[0] })
+        : t("settings.assocOverriddenHint", { formats: formats.join(" ") });
+    infoBody.appendChild(el("p", "modal__lead", message));
+    const closeInfo = (): void => dismissModal(infoOverlay);
+    const openBtn = el(
       "button",
-      "link settings-assoc__link",
-      t("settings.assocOpenSystem"),
+      "btn btn--primary",
+      t("settings.assocOpenSystemButton"),
     ) as HTMLButtonElement;
-    link.type = "button";
-    link.addEventListener("click", () => {
+    openBtn.type = "button";
+    openBtn.addEventListener("click", () => {
+      closeInfo();
       void api.openDefaultAppsSettings().catch((err) => {
         showErrorDialog(errorText(err));
       });
     });
-    lead.append(
-      document.createTextNode(t("settings.assocOverriddenHint", { formats: formats.join(" ") })),
-      document.createTextNode(" "),
-      link,
-    );
-    infoBody.appendChild(lead);
-    const okBtn = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
-    okBtn.type = "button";
-    const closeInfo = (): void => dismissModal(infoOverlay);
-    okBtn.addEventListener("click", closeInfo);
-    infoFooter.appendChild(okBtn);
+    infoFooter.appendChild(openBtn);
     presentModal(infoOverlay, closeInfo);
-    okBtn.focus();
+    openBtn.focus();
   };
 
   const confirmClearAssociation = (message: string, onConfirm: () => void): void => {
@@ -3943,17 +4017,20 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     cancelBtn.focus();
   };
 
+  let assocSeq = 0;
+
   const handleAssocChipClick = (ext: string, chip: HTMLButtonElement): void => {
     if (assocBusy) return;
     if (chip.classList.contains("is-associated")) {
       confirmClearAssociation(t("settings.assocClearSingleConfirm", { ext }), () => {
         if (closed || assocBusy) return;
+        const seq = ++assocSeq;
         setAssocBusy(true);
         void api
           .clearViewerAssociation(ext)
           .then((status) => {
             setAssocBusy(false);
-            if (!closed) applyAssocStatus(status);
+            if (!closed && seq === assocSeq) applyAssocStatus(status);
           })
           .catch((err) => {
             setAssocBusy(false);
@@ -3963,12 +4040,13 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       return;
     }
 
+    const seq = ++assocSeq;
     setAssocBusy(true);
     void api
       .setViewerAssociation(ext, t("viewer.title"))
       .then((status) => {
         setAssocBusy(false);
-        if (closed) return;
+        if (closed || seq !== assocSeq) return;
         applyAssocStatus(status);
         if (status.overriddenExts.some((item) => item.toLowerCase() === ext)) {
           showAssocOverriddenDialog([ext]);
@@ -4039,10 +4117,11 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   };
   const refreshAssocStatus = (): void => {
     if (closed || assocBusy) return;
+    const seq = ++assocSeq;
     void api
       .viewerAssociationStatus()
       .then((status) => {
-        if (!closed) applyAssocStatus(status);
+        if (!closed && !assocBusy && seq === assocSeq) applyAssocStatus(status);
       })
       .catch(() => undefined);
   };
@@ -4057,12 +4136,13 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   assocSetBtn.addEventListener("click", () => {
     if (assocBusy) return;
+    const seq = ++assocSeq;
     setAssocBusy(true);
     void api
       .setViewerAssociations(t("viewer.title"))
       .then((status) => {
         setAssocBusy(false);
-        if (closed) return;
+        if (closed || seq !== assocSeq) return;
         applyAssocStatus(status);
         if (status.overriddenExts.length > 0) {
           showAssocOverriddenDialog(status.overriddenExts);
@@ -4081,12 +4161,13 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     if (assocBusy) return;
     confirmClearAssociation(t("settings.assocClearAllConfirm"), () => {
       if (closed || assocBusy) return;
+      const seq = ++assocSeq;
       setAssocBusy(true);
       void api
         .clearViewerAssociations()
         .then((status) => {
           setAssocBusy(false);
-          if (!closed) applyAssocStatus(status);
+          if (!closed && seq === assocSeq) applyAssocStatus(status);
         })
         .catch((err) => {
           setAssocBusy(false);
@@ -4097,44 +4178,37 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   // ── 其他设置 ──
   const otherPane = el("div", "settings-list");
-  otherPane.appendChild(
-    switchRow(
-      t("settings.showRasterFonts"),
-      state.settings.showRasterFonts,
-      (value) => {
-        state.settings.showRasterFonts = value;
-        if (!value) {
-          state.filters.styles.delete("raster");
-          for (const id of Array.from(state.selectedIds)) {
-            const font = state.fonts.find((item) => item.id === id);
-            if (font && font.format === "Raster") state.selectedIds.delete(id);
-          }
-          if (state.anchorId) {
-            const anchor = state.fonts.find((item) => item.id === state.anchorId);
-            if (anchor && anchor.format === "Raster") state.anchorId = null;
-          }
+  const showRasterRow = switchRow(
+    t("settings.showRasterFonts"),
+    state.settings.showRasterFonts,
+    (value) => {
+      state.settings.showRasterFonts = value;
+      if (!value) {
+        state.filters.styles.delete("raster");
+        const allowedLangs = new Set(availableLanguages());
+        for (const lang of Array.from(state.filters.languages)) {
+          if (!allowedLangs.has(lang)) state.filters.languages.delete(lang);
         }
-        scheduleSave();
-        applyFilter();
-        updateStats();
-        renderSidebar();
-        updateFilterButton();
-        syncAutoDetail();
-        renderAll();
-      },
-      t("settings.showRasterFontsHint"),
-    ),
+      }
+      scheduleSave();
+      applyFilter();
+      pruneSelectionToFiltered();
+      updateStats();
+      renderSidebar();
+      updateFilterButton();
+      syncAutoDetail();
+      renderAll();
+    },
+    t("settings.showRasterFontsHint"),
   );
-  otherPane.appendChild(
-    switchRow(
-      t("settings.autoCheckUpdates"),
-      state.settings.autoCheckUpdates,
-      (value) => {
-        state.settings.autoCheckUpdates = value;
-        scheduleSave();
-      },
-      t("settings.autoCheckHint"),
-    ),
+  const autoCheckRow = switchRow(
+    t("settings.autoCheckUpdates"),
+    state.settings.autoCheckUpdates,
+    (value) => {
+      state.settings.autoCheckUpdates = value;
+      scheduleSave();
+    },
+    t("settings.autoCheckHint"),
   );
 
   const checkButton = el("button", "btn btn--soft btn--sm", t("settings.checkUpdate")) as HTMLButtonElement;
@@ -4171,7 +4245,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     }
     void runUpdateCheck({
       manual: true,
-      isOpen: () => document.body.contains(panel),
+      isOpen: () => !closed,
       onChecking: () => setCheckState("checking"),
       onIdle: () => setCheckState("idle"),
       onAvailable: (info) => {
@@ -4180,7 +4254,11 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       },
     });
   });
-  otherPane.appendChild(row(t("settings.checkUpdate"), checkControl));
+  const checkUpdateRow = row(t("settings.checkUpdate"), checkControl);
+  otherPane.append(
+    section(t("settings.groupList"), [showRasterRow]),
+    section(t("settings.groupUpdate"), [autoCheckRow, checkUpdateRow]),
+  );
 
   void api
     .listLanguages()
@@ -4202,9 +4280,12 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   async function changeLanguage(id: string): Promise<void> {
     if (id === state.settings.language) return;
+    const seq = ++languageChangeSeq;
     try {
       const target = await resolveLanguageId(id);
+      if (seq !== languageChangeSeq) return;
       const pack = await api.loadLanguage(target);
+      if (seq !== languageChangeSeq) return;
       setLanguagePack(pack);
       state.settings.language = id;
       scheduleSave();
@@ -4218,10 +4299,13 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       updateFilterButton();
       syncGroupButton();
       renderAll();
-      // 用新语言重建设置窗口并保持当前分类
-      dismiss();
-      openSettings(activeTab);
+      // 用新语言重建设置窗口并保持当前分类（仅在设置仍处于打开状态时）
+      if (!closed) {
+        dismiss();
+        openSettings(activeTab);
+      }
     } catch (err) {
+      if (seq !== languageChangeSeq) return;
       showErrorDialog(errorText(err));
       languageSelect.setValue(state.settings.language);
     }
@@ -4239,12 +4323,12 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 
   const advancedBody = el("div", "settings-advanced__body");
   const advancedInner = el("div", "settings-advanced__inner");
+  const advancedCard = el("div", "settings-group__card");
 
   const updateSourceSelect = createDropdown(
     [
       { value: "github", label: t("settings.updateSourceGithub") },
-      { value: "mirror1", label: t("settings.updateSourceMirror1") },
-      { value: "mirror2", label: t("settings.updateSourceMirror2") },
+      { value: "mirror2", label: t("settings.updateSourceMirror") },
     ],
     state.settings.updateSource,
     (value) => {
@@ -4253,7 +4337,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     },
   );
   updateSourceSelect.el.classList.add("settings-row__control", "dropdown--sm");
-  advancedInner.appendChild(
+  advancedCard.appendChild(
     row(
       t("settings.updateSource"),
       updateSourceSelect.el,
@@ -4287,9 +4371,8 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   );
   select.el.classList.add("settings-row__control", "dropdown--sm");
 
-  const disableRow = row(t("settings.disableMode"), select.el, t("settings.disableHint"));
-  disableRow.appendChild(hint);
-  advancedInner.appendChild(disableRow);
+  const disableRow = row(t("settings.disableMode"), select.el, t("settings.disableHint"), hint);
+  advancedCard.appendChild(disableRow);
 
   const devSwitch = el("button", "switch") as HTMLButtonElement;
   devSwitch.type = "button";
@@ -4303,7 +4386,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     devSwitch.setAttribute("aria-checked", String(state.settings.devTools));
     scheduleSave();
   });
-  advancedInner.appendChild(
+  advancedCard.appendChild(
     row(t("settings.devtools"), devSwitch, t("settings.devtoolsHint")),
   );
 
@@ -4313,9 +4396,10 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     t("settings.reset"),
   ) as HTMLButtonElement;
   resetButton.type = "button";
-  resetButton.addEventListener("click", () => openResetDialog());
-  advancedInner.appendChild(row(t("settings.resetFontFox"), resetButton));
+  resetButton.addEventListener("click", () => openResetDialog(dismiss));
+  advancedCard.appendChild(row(t("settings.resetFontFox"), resetButton));
 
+  advancedInner.appendChild(advancedCard);
   advancedBody.appendChild(advancedInner);
   advanced.append(advancedToggle, advancedBody);
   advancedToggle.addEventListener("click", () => {
@@ -4377,7 +4461,11 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
 }
 /* ───────────────────────────── 重置 FontFox ───────────────────────────── */
 
-function openResetDialog(): void {
+let languageChangeSeq = 0;
+let resetting = false;
+
+function openResetDialog(onConfirmStart?: () => void): void {
+  if (resetting) return;
   const shell = buildModal({ title: t("settings.resetFontFox"), closable: false });
   const { overlay, body, footer } = shell;
   body.appendChild(el("p", "modal__lead", t("settings.resetConfirm")));
@@ -4397,6 +4485,7 @@ function openResetDialog(): void {
   cancel.addEventListener("click", dismiss);
   reset.addEventListener("click", () => {
     dismiss();
+    onConfirmStart?.();
     void runReset();
   });
 
@@ -4405,6 +4494,8 @@ function openResetDialog(): void {
 }
 
 async function runReset(): Promise<void> {
+  if (resetting) return;
+  resetting = true;
   try {
     const report = await api.reconcileDisabledForReset();
     if (report.extra.length > 0) {
@@ -4431,6 +4522,8 @@ async function runReset(): Promise<void> {
   } catch (err) {
     suppressPersistence = false;
     showErrorDialog(errorText(err));
+  } finally {
+    resetting = false;
   }
 }
 
@@ -4601,6 +4694,7 @@ function showResetDone(): Promise<void> {
   return new Promise((resolve) => {
     const shell = buildModal({ title: t("settings.resetDone"), closable: false });
     const { overlay, body, footer } = shell;
+    detachOverlayScrollbar(body);
     body.remove();
     const restart = el("button", "btn btn--primary", t("settings.restart")) as HTMLButtonElement;
     restart.type = "button";
@@ -4868,10 +4962,11 @@ function bindInputMenu(input: HTMLInputElement): void {
   const insert = (text: string): void => {
     const from = input.selectionStart ?? input.value.length;
     const to = input.selectionEnd ?? from;
-    input.value = input.value.slice(0, from) + text + input.value.slice(to);
-    const caret = from + text.length;
+    const max = input.maxLength;
+    const allowed =
+      max > 0 ? text.slice(0, Math.max(0, max - (input.value.length - (to - from)))) : text;
     input.focus();
-    input.setSelectionRange(caret, caret);
+    input.setRangeText(allowed, from, to, "end");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
 
@@ -5821,8 +5916,17 @@ function bindSidebar(): void {
     };
   });
 
+  window.addEventListener("blur", () => {
+    if (pendingCollectionDrag) clearCollectionDropState();
+  });
+
   window.addEventListener("pointermove", (event) => {
     if (!pendingCollectionDrag || event.pointerId !== pendingCollectionDrag.pointerId) return;
+    // 鼠标在窗口外松开时收不到 pointerup，回到窗口内检测到左键已松即中止拖拽
+    if ((event.buttons & 1) === 0) {
+      clearCollectionDropState();
+      return;
+    }
     if (!collectionDragId) {
       if (Math.abs(event.clientY - pendingCollectionDrag.startY) < 4) return;
       collectionDragId = pendingCollectionDrag.id;
@@ -6054,7 +6158,10 @@ function bindEvents(): void {
     // 查询变化时展开所有分组，之后的点击折叠照常生效
     if (changed) state.collapsed.clear();
     applyFilter();
+    pruneSelectionToFiltered();
+    syncAutoDetail();
     rebuild();
+    renderDetailPane();
     scheduleMarqueeSync();
   });
 
@@ -6231,7 +6338,10 @@ function bindEvents(): void {
     dom.search.value = "";
     dom.searchClear.hidden = true;
     applyFilter();
+    pruneSelectionToFiltered();
+    syncAutoDetail();
     rebuild();
+    renderDetailPane();
     scheduleMarqueeSync();
   }, true);
 

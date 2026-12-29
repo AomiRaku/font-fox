@@ -10,10 +10,9 @@ use crate::model::{FontEntry, HiddenReport};
 use crate::registry::{read_inactive_fonts, write_inactive_fonts};
 use crate::system_fonts::normalize;
 
-/// `Inactive Fonts` 的当前内容 + 归一化后的查找集合。
+/// `Inactive Fonts` 归一化后的查找集合。
 #[derive(Debug, Clone, Default)]
 pub struct InactiveSet {
-    raw: Vec<String>,
     keys: HashSet<String>,
 }
 
@@ -25,15 +24,7 @@ impl InactiveSet {
             .map(|s| normalize(s))
             .filter(|s| !s.is_empty())
             .collect();
-        Self { raw, keys }
-    }
-
-    pub fn raw(&self) -> &[String] {
-        &self.raw
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.raw.is_empty()
+        Self { keys }
     }
 
     /// 仅匹配单个样式的候选键（排除纯家族名，避免牵连同族其他样式）。
@@ -243,7 +234,6 @@ mod tests {
     #[test]
     fn matches_on_any_identifier() {
         let set = InactiveSet {
-            raw: vec!["Arial Unicode MS".to_string()],
             keys: ["arial unicode ms".to_string()].into_iter().collect(),
         };
         assert!(set.contains(&entry(

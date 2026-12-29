@@ -55,7 +55,7 @@ import lock from "@siemens/ix-icons/svg/lock.svg?raw";
 import minus from "@siemens/ix-icons/svg/minus.svg?raw";
 import moon from "@siemens/ix-icons/svg/moon.svg?raw";
 import mouseClick from "@siemens/ix-icons/svg/mouse-click.svg?raw";
-import palette from "@siemens/ix-icons/svg/palette.svg?raw";
+import workspace from "@siemens/ix-icons/svg/workspace.svg?raw";
 import refresh from "@siemens/ix-icons/svg/refresh.svg?raw";
 import screen from "@siemens/ix-icons/svg/screen.svg?raw";
 import search from "@siemens/ix-icons/svg/search.svg?raw";
@@ -120,7 +120,7 @@ const SOURCES = {
   minus,
   moon,
   "mouse-click": mouseClick,
-  palette,
+  workspace,
   refresh,
   screen,
   search,

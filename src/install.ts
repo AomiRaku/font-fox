@@ -329,6 +329,7 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
   }
 
   function showConfirmView(candidates: InstallCandidate[]): void {
+    working = false;
     host.setDragDropHandler(null);
     clearStage();
 

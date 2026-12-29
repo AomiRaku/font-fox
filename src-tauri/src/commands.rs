@@ -174,70 +174,82 @@ pub async fn set_fonts_hidden(
     if dynamic {
         let ids_clone = ids.clone();
         let entries_clone = entries.clone();
-        let report = tauri::async_runtime::spawn_blocking(move || -> Result<HiddenReport, String> {
-            let _guard = crate::mode::lock_state()?;
-            let mut report = HiddenReport::default();
+        let (report, succeeded_ids) =
+            tauri::async_runtime::spawn_blocking(move || -> Result<(HiddenReport, Vec<String>), String> {
+                let _guard = crate::mode::lock_state()?;
+                let mut report = HiddenReport::default();
+                let mut succeeded_ids = Vec::new();
 
-            // 启用时兼容从 Windows 基础模式带入的 Inactive Fonts 系统字体
-            if !hidden {
-                let records = crate::mode::records();
-                let (isolated, legacy_inactive): (Vec<FontEntry>, Vec<FontEntry>) = entries_clone
-                    .into_iter()
-                    .partition(|entry| records.iter().any(|r| r.id == entry.id));
+                // 启用时兼容从 Windows 基础模式带入的 Inactive Fonts 系统字体
+                if !hidden {
+                    let records = crate::mode::read_records_checked()?;
+                    let (isolated, legacy_inactive): (Vec<FontEntry>, Vec<FontEntry>) = entries_clone
+                        .into_iter()
+                        .partition(|entry| records.iter().any(|r| r.id == entry.id));
 
-                if !isolated.is_empty() {
-                    let isolated_ids: Vec<String> = isolated.iter().map(|e| e.id.clone()).collect();
-                    match crate::mode::enable(&isolated_ids) {
-                        Ok(count) => {
-                            report.changed += count;
-                            for id in &isolated_ids {
-                                if let Some(record) = records.iter().find(|r| &r.id == id) {
-                                    report.paths.push(hidden_path(
-                                        id.clone(),
-                                        record.source_path.clone(),
-                                    ));
+                    if !isolated.is_empty() {
+                        let isolated_ids: Vec<String> = isolated.iter().map(|e| e.id.clone()).collect();
+                        match crate::mode::enable(&isolated_ids) {
+                            Ok(count) => {
+                                report.changed += count;
+                                for id in &isolated_ids {
+                                    succeeded_ids.push(id.clone());
+                                    if let Some(record) = records.iter().find(|r| &r.id == id) {
+                                        report.paths.push(hidden_path(
+                                            id.clone(),
+                                            record.source_path.clone(),
+                                        ));
+                                    }
                                 }
                             }
-                        }
-                        Err(err) => {
-                            report.errors.push(err);
-                            return Ok(report);
+                            Err(err) => {
+                                report.errors.push(err);
+                                return Ok((report, succeeded_ids));
+                            }
                         }
                     }
+                    if !legacy_inactive.is_empty() {
+                        let inactive_report = inactive::set_hidden(&legacy_inactive, false);
+                        report.changed += inactive_report.changed;
+                        if inactive_report.errors.is_empty() {
+                            succeeded_ids.extend(legacy_inactive.into_iter().map(|e| e.id));
+                        } else {
+                            report.errors.extend(inactive_report.errors);
+                        }
+                    }
+                    return Ok((report, succeeded_ids));
                 }
-                if !legacy_inactive.is_empty() {
-                    let inactive_report = inactive::set_hidden(&legacy_inactive, false);
-                    report.changed += inactive_report.changed;
-                    report.errors.extend(inactive_report.errors);
-                }
-                return Ok(report);
-            }
 
-            match crate::mode::disable(&entries_clone) {
-                Ok(count) => {
-                    report.changed = count;
-                    let after_records = crate::mode::records();
-                    report.paths = ids_clone
-                        .iter()
-                        .filter_map(|id| {
-                            let path = after_records
-                                .iter()
-                                .find(|record| &record.id == id)
-                                .map(|record| record.quarantine_path.clone())?;
-                            Some(hidden_path(id.clone(), path))
-                        })
-                        .collect();
+                match crate::mode::disable(&entries_clone) {
+                    Ok(count) => {
+                        report.changed = count;
+                        succeeded_ids.extend(ids_clone.iter().cloned());
+                        let after_records = crate::mode::read_records_checked()?;
+                        report.paths = ids_clone
+                            .iter()
+                            .filter_map(|id| {
+                                let path = after_records
+                                    .iter()
+                                    .find(|record| &record.id == id)
+                                    .map(|record| record.quarantine_path.clone())?;
+                                Some(hidden_path(id.clone(), path))
+                            })
+                            .collect();
+                    }
+                    Err(err) => report.errors.push(err),
                 }
-                Err(err) => report.errors.push(err),
-            }
-            Ok(report)
-        })
-        .await
-        .map_err(|e| format!("Font file operation failed: {}", e))??;
+                Ok((report, succeeded_ids))
+            })
+            .await
+            .map_err(|e| format!("Font file operation failed: {}", e))??;
 
-        if report.errors.is_empty() {
+        if !report.paths.is_empty() {
             state.set_paths(&report.paths);
-            state.set_hidden_flags(&ids, hidden);
+        }
+        if !succeeded_ids.is_empty() {
+            state.set_hidden_flags(&succeeded_ids, hidden);
+        }
+        if report.changed > 0 || (report.errors.is_empty() && !succeeded_ids.is_empty()) {
             std::thread::spawn(crate::fontchange::broadcast);
         }
         return Ok(report);
@@ -814,7 +826,7 @@ fn reveal_path_sync(path: &str) -> Result<(), String> {
     // C:\Windows\Fonts 是 Shell 虚拟文件夹：
     // 路径无法用 ILCreateFromPathW 解析，`explorer /select` 也会落到默认位置，
     // 所以系统字体直接打开「字体」文件夹。
-    if is_system_fonts_dir(target) {
+    if crate::registry::is_in_system_font_dir(target) {
         std::process::Command::new("explorer")
             .arg("shell:Fonts")
             .spawn()
@@ -842,18 +854,6 @@ fn reveal_path_sync(path: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// 是否位于系统字体目录（`%WINDIR%\Fonts`）。
-fn is_system_fonts_dir(path: &std::path::Path) -> bool {
-    let Some(windir) = std::env::var_os("WINDIR") else {
-        return false;
-    };
-    let fonts = std::path::Path::new(&windir).join("Fonts");
-    match (path.canonicalize(), fonts.canonicalize()) {
-        (Ok(file), Ok(dir)) => file.starts_with(&dir),
-        _ => false,
-    }
 }
 
 /// 在资源管理器中选中文件；使用独立 STA 线程调用 Shell 接口。
@@ -1056,10 +1056,8 @@ fn set_disable_mode_sync(mode: String) -> Result<ModeSwitchReport, String> {
             .collect()
     };
 
-    // 1. 恢复当前模式已停用的字体；失败则中止切换，保持当前模式不变
+    // 1. 恢复当前模式已停用的字体；失败则回滚并中止切换，保持当前模式不变
     if current == "dynamic" {
-        crate::mode::restore_all()
-            .map_err(|err| format!("Failed to restore isolated fonts: {}", err))?;
         let hidden_systems: Vec<FontEntry> = payload
             .fonts
             .iter()
@@ -1071,9 +1069,15 @@ fn set_disable_mode_sync(mode: String) -> Result<ModeSwitchReport, String> {
             if !report.errors.is_empty() {
                 return Err(format!(
                     "Failed to restore Inactive Fonts: {}",
-                    report.errors.join("；")
+                    report.errors.join("; ")
                 ));
             }
+        }
+        if let Err(err) = crate::mode::restore_all() {
+            if !hidden_systems.is_empty() {
+                let _ = inactive::set_hidden(&hidden_systems, true);
+            }
+            return Err(format!("Failed to restore isolated fonts: {}", err));
         }
     } else {
         let hidden: Vec<FontEntry> = payload
@@ -1086,7 +1090,7 @@ fn set_disable_mode_sync(mode: String) -> Result<ModeSwitchReport, String> {
         if !report.errors.is_empty() {
             return Err(format!(
                 "Failed to restore Inactive Fonts: {}",
-                report.errors.join("；")
+                report.errors.join("; ")
             ));
         }
     }

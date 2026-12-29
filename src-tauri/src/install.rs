@@ -29,8 +29,6 @@ pub const ELEVATION_CANCELLED: &str = "ELEVATION_CANCELLED";
 pub const DROP_MIXED_OR_MULTI_FOLDER: &str = "DROP_MIXED_OR_MULTI_FOLDER";
 /// 主程序找不到独立安装程序时的统一错误码。
 pub const INSTALLER_NOT_FOUND: &str = "INSTALLER_NOT_FOUND";
-/// 独立安装程序至少安装了 1 个字体时的退出码，主程序据此触发重新扫描。
-pub const EXIT_CODE_INSTALLED: i32 = 10;
 /// 独立安装程序可执行文件名（与主程序同目录）。
 pub const INSTALLER_EXE_NAME: &str = "fontfox-installer.exe";
 
@@ -135,9 +133,12 @@ fn installer_hwnd_file() -> PathBuf {
     std::env::temp_dir().join("fontfox-installer.hwnd")
 }
 
-/// 记录主窗口 HWND，供二次启动时前置已有实例。
+/// 记录主窗口 PID 与 HWND，供二次启动时安全前置已有实例。
 pub fn record_installer_hwnd(hwnd: isize) {
-    let _ = fs::write(installer_hwnd_file(), hwnd.to_string());
+    let _ = fs::write(
+        installer_hwnd_file(),
+        format!("{}:{}", std::process::id(), hwnd),
+    );
 }
 
 /// 退出时清理 HWND 记录。
@@ -147,20 +148,31 @@ pub fn clear_installer_hwnd() {
 
 fn focus_existing_installer() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
     let Ok(text) = fs::read_to_string(installer_hwnd_file()) else {
         return;
     };
-    let Ok(raw) = text.trim().parse::<isize>() else {
+    let Some((pid_text, hwnd_text)) = text.trim().split_once(':') else {
+        return;
+    };
+    let (Ok(expected_pid), Ok(raw)) = (pid_text.parse::<u32>(), hwnd_text.parse::<isize>()) else {
         return;
     };
     let hwnd = raw as *mut c_void;
     unsafe {
-        if IsWindow(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
+        if IsWindow(hwnd) == 0 {
+            return;
         }
+        let mut actual_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut actual_pid);
+        if actual_pid != expected_pid {
+            return;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
     }
 }
 
@@ -241,7 +253,7 @@ fn signal_open_paths() {
 /// 独立安装程序监听外部传入路径事件，转发到前端直接开始扫描。
 pub fn spawn_open_paths_watcher(app: tauri::AppHandle) {
     use tauri::Emitter;
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
     std::thread::spawn(move || {
@@ -249,6 +261,11 @@ pub fn spawn_open_paths_watcher(app: tauri::AppHandle) {
         let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
         if handle.is_null() {
             return;
+        }
+        // 启动窗口期内若已有二次启动写入交接文件，立即取出并转发，避免遗漏
+        let pending = take_handoff_paths();
+        if !pending.is_empty() {
+            let _ = app.emit("installer-open-paths", pending);
         }
         loop {
             let status = unsafe { WaitForSingleObject(handle, INFINITE) };
@@ -260,6 +277,7 @@ pub fn spawn_open_paths_watcher(app: tauri::AppHandle) {
                 let _ = app.emit("installer-open-paths", paths);
             }
         }
+        unsafe { CloseHandle(handle) };
     });
 }
 
@@ -295,7 +313,7 @@ const INSTALL_DONE_EVENT: &str = "Local\\FontFoxInstallDone\0";
 /// 主程序启动后台监听线程：安装程序每完成一批安装触发事件时立即向主窗口发送刷新通知。
 pub fn spawn_install_done_watcher(app: tauri::AppHandle) {
     use tauri::Emitter;
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
     std::thread::spawn(move || {
@@ -311,6 +329,7 @@ pub fn spawn_install_done_watcher(app: tauri::AppHandle) {
             }
             let _ = app.emit("installer-finished", true);
         }
+        unsafe { CloseHandle(handle) };
     });
 }
 
@@ -459,9 +478,9 @@ enum WorkerCommand {
         file_name: String,
         value_name: String,
         old_value_name: Option<String>,
+        old_file_name: Option<String>,
         overwrite: bool,
     },
-    Quit,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -672,7 +691,7 @@ fn parse_candidate(path: &Path) -> Option<InstallCandidate> {
 
     let raster = is_raster_ext(path);
     let meta = if raster {
-        None
+        Some(crate::raster::read_meta(path, 0).ok()?.0)
     } else {
         Some(parse::read_meta(path, &stem)?)
     };
@@ -831,6 +850,7 @@ fn remove_font_resource(path: &Path) {
 struct ExistingMatch {
     info: DuplicateInfo,
     old_value_name: Option<String>,
+    old_file_name: Option<String>,
     quarantine_id: Option<String>,
     quarantine_path: Option<PathBuf>,
 }
@@ -841,10 +861,10 @@ fn inspect_existing_file(path: &Path, fallback_name: &str) -> DuplicateInfo {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let meta = if !is_raster_ext(path) {
-        parse::read_meta(path, fallback_name)
+    let meta = if is_raster_ext(path) {
+        crate::raster::read_meta(path, 0).ok().map(|(m, _)| m)
     } else {
-        None
+        parse::read_meta(path, fallback_name)
     };
     let name = meta
         .as_ref()
@@ -896,9 +916,16 @@ fn find_existing(candidate: &InstallCandidate, scope: Scope) -> Option<ExistingM
             }
             if resolved.is_file() {
                 let info = inspect_existing_file(&resolved, &existing_stripped);
+                let old_file_name = resolved
+                    .parent()
+                    .filter(|p| paths_equal(p, &target_dir))
+                    .and_then(|_| resolved.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|n| !n.eq_ignore_ascii_case(&candidate.file_name));
                 return Some(ExistingMatch {
                     info,
                     old_value_name: Some(value.name),
+                    old_file_name,
                     quarantine_id: None,
                     quarantine_path: None,
                 });
@@ -912,6 +939,7 @@ fn find_existing(candidate: &InstallCandidate, scope: Scope) -> Option<ExistingM
         return Some(ExistingMatch {
             info,
             old_value_name: None,
+            old_file_name: None,
             quarantine_id: None,
             quarantine_path: None,
         });
@@ -937,6 +965,7 @@ fn find_existing(candidate: &InstallCandidate, scope: Scope) -> Option<ExistingM
                 return Some(ExistingMatch {
                     info,
                     old_value_name: Some(record.value_name),
+                    old_file_name: None,
                     quarantine_id: Some(record.id),
                     quarantine_path: Some(qpath),
                 });
@@ -958,13 +987,16 @@ fn friendly_io_error(err: &std::io::Error) -> String {
 }
 
 /// 实际执行单文件复制与注册表写入（供普通用户模式、已提权系统模式及提权工作子进程共用）。
+#[allow(clippy::too_many_arguments)]
 fn apply_font_install(
     source: &Path,
     file_name: &str,
     value_name: &str,
     old_value_name: Option<&str>,
+    old_file_name: Option<&str>,
     scope: Scope,
     overwrite: bool,
+    register_gdi: bool,
 ) -> Result<PathBuf, String> {
     validate_font_file_name(file_name)?;
     if !source.is_file() {
@@ -1038,7 +1070,29 @@ fn apply_font_install(
         return Err(err);
     }
 
-    add_font_resource(&target_path);
+    if register_gdi {
+        add_font_resource(&target_path);
+    }
+
+    // 覆盖同名注册项且新旧文件名不同时，若旧文件已不再被其他注册表项引用则顺手清理，避免孤儿文件
+    if let Some(old_name) = old_file_name {
+        if !old_name.eq_ignore_ascii_case(file_name) && validate_font_file_name(old_name).is_ok() {
+            let old_path = target_dir.join(old_name);
+            let still_referenced = registry::read_font_values(scope)
+                .map(|values| {
+                    values.iter().any(|v| {
+                        let resolved = registry::resolve_font_path(scope, &v.data);
+                        paths_equal(&resolved, &old_path)
+                    })
+                })
+                .unwrap_or(true);
+            if !still_referenced && old_path.is_file() {
+                remove_font_resource(&old_path);
+                let _ = fs::remove_file(&old_path);
+            }
+        }
+    }
+
     Ok(target_path)
 }
 
@@ -1214,6 +1268,7 @@ pub fn install_item(
     }
 
     let old_value_name = existing.as_ref().and_then(|e| e.old_value_name.clone());
+    let old_file_name = existing.as_ref().and_then(|e| e.old_file_name.clone());
     let quarantine_cleanup = existing.as_ref().and_then(|e| {
         Some((e.quarantine_id.clone()?, e.quarantine_path.clone()?))
     });
@@ -1237,6 +1292,7 @@ pub fn install_item(
             file_name: candidate.file_name.clone(),
             value_name: candidate.value_name.clone(),
             old_value_name,
+            old_file_name,
             overwrite,
         };
         match worker.send(&command) {
@@ -1259,8 +1315,10 @@ pub fn install_item(
             &candidate.file_name,
             &candidate.value_name,
             old_value_name.as_deref(),
+            old_file_name.as_deref(),
             scope,
             overwrite,
+            true,
         ) {
             Ok(_) => {
                 if let Some((qid, qpath)) = quarantine_cleanup {
@@ -1319,6 +1377,7 @@ pub fn run_elevated_worker(session_dir: &Path) -> i32 {
                     file_name,
                     value_name,
                     old_value_name,
+                    old_file_name,
                     overwrite,
                 }) => {
                     let outcome = apply_font_install(
@@ -1326,8 +1385,10 @@ pub fn run_elevated_worker(session_dir: &Path) -> i32 {
                         &file_name,
                         &value_name,
                         old_value_name.as_deref(),
+                        old_file_name.as_deref(),
                         Scope::System,
                         overwrite,
+                        false,
                     );
                     match outcome {
                         Ok(_) => WorkerResponse {
@@ -1339,10 +1400,6 @@ pub fn run_elevated_worker(session_dir: &Path) -> i32 {
                             error: Some(err),
                         },
                     }
-                }
-                Some(WorkerCommand::Quit) => {
-                    let _ = fs::remove_file(&cmd_path);
-                    break;
                 }
                 None => WorkerResponse {
                     ok: false,

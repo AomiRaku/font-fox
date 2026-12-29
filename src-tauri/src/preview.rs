@@ -118,6 +118,8 @@ impl FontBytes {
 /// mmap / 解码字节缓存：(路径, 文件时间戳, 字节)。
 type FileEntry = (String, String, Arc<FontBytes>);
 static FILE_MAPS: OnceLock<Mutex<Vec<FileEntry>>> = OnceLock::new();
+/// 缓存代次：`clear_caches()` 递增，避免在途渲染回写释放前的 mmap 句柄。
+static CACHE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 加载互斥锁：防止同一大字体 / WOFF2 的并发渲染请求重复解码或重复扫描 cmap。
 static FILE_LOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static GLYPH_LOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -141,6 +143,7 @@ fn file_stamp(path: &str) -> String {
 /// 释放所有预览缓存。删除字体前调用，避免 Windows 因 mmap 占用而删不掉文件；
 /// 字体文件被替换后也用它强制重新读取。
 pub fn clear_caches() {
+    CACHE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut cache) = cache().lock() {
         cache.data.clear();
         cache.order.clear();
@@ -387,6 +390,7 @@ fn cmap_sample(glyphs: &GlyphMap) -> Option<String> {
 /// 字体文件的 cmap 映射（码位 -> 字形 id）：优先 Unicode 子表，再补充 Windows Symbol 子表，
 /// 跳过 Mac Roman 等非 Unicode 子表，避免 0x80..=0xFF 码位映射错乱。
 fn glyph_map(path: &str, face_index: u32) -> Result<Arc<GlyphMap>, String> {
+    let epoch = CACHE_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
     let stamp = file_stamp(path);
     let cache = GLYPH_MAPS.get_or_init(|| Mutex::new(VecDeque::new()));
     if let Ok(mut list) = cache.lock() {
@@ -446,10 +450,12 @@ fn glyph_map(path: &str, face_index: u32) -> Result<Arc<GlyphMap>, String> {
     let pairs: Vec<(u32, u16)> = pair_map.into_iter().collect();
     let map = Arc::new(GlyphMap::from_pairs(pairs));
     let max_glyph_maps = cache_limits().max_glyph_maps;
-    if let Ok(mut list) = cache.lock() {
-        list.push_back((path.to_string(), face_index, stamp, map.clone()));
-        while list.len() > max_glyph_maps {
-            list.pop_front();
+    if CACHE_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == epoch {
+        if let Ok(mut list) = cache.lock() {
+            list.push_back((path.to_string(), face_index, stamp, map.clone()));
+            while list.len() > max_glyph_maps {
+                list.pop_front();
+            }
         }
     }
     Ok(map)
@@ -548,6 +554,7 @@ fn apply_65535_patches(buf: &mut [u8], loca_patches: &[(usize, u32)], gvar_patch
 /// 字体文件的 mmap / WOFF 解码缓存：大字体（10MB+）反复读盘是实时预览的主要开销。
 /// 路径 + 时间戳作为缓存键；缓存未命中时串行加载，避免同一 WOFF2 / 大字体被并发重复解码。
 pub(crate) fn font_map(path: &str) -> Result<Arc<FontBytes>, String> {
+    let epoch = CACHE_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
     let stamp = file_stamp(path);
     let cache = FILE_MAPS.get_or_init(|| Mutex::new(Vec::new()));
     if let Ok(mut list) = cache.lock() {
@@ -625,16 +632,18 @@ pub(crate) fn font_map(path: &str) -> Result<Arc<FontBytes>, String> {
         }
     };
     let limits = cache_limits();
-    if let Ok(mut list) = cache.lock() {
-        list.push((path.to_string(), stamp, bytes.clone()));
-        while list.len() > limits.max_files {
-            list.remove(0);
-        }
-        while list.iter().filter(|(_, _, item)| item.is_owned()).count() > limits.max_owned_files {
-            if let Some(pos) = list.iter().position(|(_, _, item)| item.is_owned()) {
-                list.remove(pos);
-            } else {
-                break;
+    if CACHE_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == epoch {
+        if let Ok(mut list) = cache.lock() {
+            list.push((path.to_string(), stamp, bytes.clone()));
+            while list.len() > limits.max_files {
+                list.remove(0);
+            }
+            while list.iter().filter(|(_, _, item)| item.is_owned()).count() > limits.max_owned_files {
+                if let Some(pos) = list.iter().position(|(_, _, item)| item.is_owned()) {
+                    list.remove(pos);
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -754,15 +763,23 @@ fn rasterize(
                 continue;
             };
             let bounds = outlined.px_bounds();
-            if bounds.width() > (MAX_BITMAP_WIDTH * 2) as f32
-                || bounds.height() > (MAX_BITMAP_HEIGHT * 2) as f32
+            let bw = bounds.width();
+            let bh = bounds.height();
+            if !bounds.min.x.is_finite()
+                || !bounds.min.y.is_finite()
+                || !bw.is_finite()
+                || !bh.is_finite()
+                || bw < 0.0
+                || bh < 0.0
+                || bw > (MAX_BITMAP_WIDTH * 2) as f32
+                || bh > (MAX_BITMAP_HEIGHT * 2) as f32
             {
                 continue;
             }
             drawn_glyphs += 1;
             outlined.draw(|gx, gy, coverage| {
-                let px = bounds.min.x as i32 + gx as i32;
-                let py = bounds.min.y as i32 + gy as i32;
+                let px = (bounds.min.x as i32).saturating_add(gx as i32);
+                let py = (bounds.min.y as i32).saturating_add(gy as i32);
                 if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
                     return;
                 }
@@ -823,6 +840,14 @@ fn outline_glyph_safe(font: &FontRef<'_>, glyph: Glyph) -> Option<OutlinedGlyph>
         || !scale_factor.vertical.is_finite()
         || scale_factor.horizontal <= 0.0
         || scale_factor.vertical <= 0.0
+    {
+        return None;
+    }
+
+    if !outline.bounds.min.x.is_finite()
+        || !outline.bounds.max.x.is_finite()
+        || !outline.bounds.min.y.is_finite()
+        || !outline.bounds.max.y.is_finite()
     {
         return None;
     }

@@ -15,7 +15,7 @@ import {
   openContextMenu,
   type MenuItem,
 } from "./contextmenu";
-import { createDropdown } from "./dropdown";
+import { closeDropdown, createDropdown, isDropdownOpen } from "./dropdown";
 import { icon, type IconName } from "./icons";
 import { languageList, t } from "./i18n";
 import { toHexColor } from "./preview";
@@ -258,6 +258,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   let resizeDebounce = 0;
   let lastClipWidth = 0;
   let hasRenderedFont = false;
+  let pendingCommit: (() => void) | null = null;
   const fontNameCache = new Map<string, string>();
   const fontNamePending = new Set<string>();
 
@@ -351,6 +352,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     if (!font || loadingOverlayVisible) {
       dom.previewBtn.disabled = true;
       if (!font) {
+        closeDropdown();
         dom.faceSlot.hidden = true;
         dom.faceSlot.replaceChildren();
         dom.axesBtn.hidden = true;
@@ -363,6 +365,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       dom.axesBtn.disabled = false;
       dom.previewBtn.disabled = false;
 
+      closeDropdown();
       if (font.faces.length > 1) {
         dom.faceSlot.hidden = false;
         const dd = createDropdown(
@@ -472,6 +475,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   };
 
   const renderEmptyCanvas = (): void => {
+    pendingCommit = null;
     hideLoadingIndicator();
     hasRenderedFont = false;
     releasePreviewImages(dom.canvas);
@@ -529,6 +533,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     live = false,
     options: { resetScroll?: boolean; managedLoading?: boolean; onCommit?: () => void } = {},
   ): void => {
+    if (options.onCommit) pendingCommit = options.onCommit;
     const font = currentFont;
     if (!font) {
       renderEmptyCanvas();
@@ -759,7 +764,9 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
       hideLoadingIndicator();
       hasRenderedFont = true;
-      options.onCommit?.();
+      const commit = pendingCommit;
+      pendingCommit = null;
+      commit?.();
       releasePreviewImages(dom.canvas);
       dom.canvas.replaceChildren(frag);
       if (options.resetScroll) dom.canvas.scrollTop = 0;
@@ -1035,8 +1042,11 @@ export function mountViewer(host: ViewerHost): ViewerController {
     if (idx < 0 || idx >= entries.length) return;
     const seq = ++loadSeq;
     renderSeq += 1;
+    window.clearTimeout(inputDebounce);
+    window.clearTimeout(resizeDebounce);
     const target = entries[idx];
     activeIndex = idx;
+    closeDropdown();
     closeAxesPopover();
     if (activeTab === "directory") renderSidebarDirectory(true);
     beginLoadingIndicator(false);
@@ -1059,11 +1069,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
       });
     } catch (err) {
       if (seq !== loadSeq) return;
+      pendingCommit = null;
       hideLoadingIndicator();
       activeIndex = committedIndex;
       syncToolbar();
-      if (!hasRenderedFont && !currentFont) {
-        renderEmptyCanvas();
+      if (!hasRenderedFont) {
+        if (currentFont) renderPreviewContent(false);
+        else renderEmptyCanvas();
       }
       renderSidebar(false);
       host.showAlert(t("dialog.errorTitle"), errorText(err));
@@ -1073,6 +1085,9 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const switchFace = async (path: string, faceIndex: number): Promise<void> => {
     const seq = ++loadSeq;
     renderSeq += 1;
+    window.clearTimeout(inputDebounce);
+    window.clearTimeout(resizeDebounce);
+    closeDropdown();
     closeAxesPopover();
     beginLoadingIndicator(false);
     try {
@@ -1091,8 +1106,13 @@ export function mountViewer(host: ViewerHost): ViewerController {
       });
     } catch (err) {
       if (seq !== loadSeq) return;
+      pendingCommit = null;
       hideLoadingIndicator();
       syncToolbar();
+      if (!hasRenderedFont) {
+        if (currentFont) renderPreviewContent(false);
+        else renderEmptyCanvas();
+      }
       host.showAlert(t("dialog.errorTitle"), errorText(err));
     }
   };
@@ -1103,6 +1123,9 @@ export function mountViewer(host: ViewerHost): ViewerController {
   ): Promise<void> => {
     const seq = ++loadSeq;
     renderSeq += 1;
+    window.clearTimeout(inputDebounce);
+    window.clearTimeout(resizeDebounce);
+    closeDropdown();
     closeAxesPopover();
     beginLoadingIndicator(false);
     try {
@@ -1111,10 +1134,12 @@ export function mountViewer(host: ViewerHost): ViewerController {
       applyOpenedResult(result);
     } catch (err) {
       if (seq !== loadSeq) return;
+      pendingCommit = null;
       hideLoadingIndicator();
       syncToolbar();
-      if (!hasRenderedFont && !currentFont) {
-        renderEmptyCanvas();
+      if (!hasRenderedFont) {
+        if (currentFont) renderPreviewContent(false);
+        else renderEmptyCanvas();
       }
       const msg = errorText(err);
       const readable = msg.includes("VIEWER_EMPTY_FOLDER")
@@ -1285,6 +1310,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
         if (frame) return;
         frame = requestAnimationFrame(() => {
           frame = 0;
+          if (!slider.isConnected || !axesPopover) return;
           renderPreviewContent(true);
         });
       } else {
@@ -1292,6 +1318,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
           cancelAnimationFrame(frame);
           frame = 0;
         }
+        if (!slider.isConnected || !axesPopover) return;
         renderPreviewContent(false);
       }
     };
@@ -1319,6 +1346,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
         cancelAnimationFrame(frame);
         frame = 0;
       }
+      if (!slider.isConnected || !axesPopover) return;
       renderPreviewContent(false);
     };
 
@@ -1617,7 +1645,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   });
 
   document.addEventListener("keydown", (event) => {
-    if (host.hasOpenModal() || isContextMenuOpen() || axesPopover || previewPopover) return;
+    if (host.hasOpenModal() || isContextMenuOpen() || isDropdownOpen() || axesPopover || previewPopover) return;
     const mod = event.ctrlKey || event.metaKey;
     if (mod && !event.altKey && event.key.toLowerCase() === "o") {
       event.preventDefault();
