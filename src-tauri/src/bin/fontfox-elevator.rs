@@ -31,10 +31,10 @@ use windows_sys::Win32::Globalization::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    GetDC, GetDeviceCaps, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, SelectObject,
-    SetBkMode, SetTextColor, UpdateWindow, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_WORDBREAK, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, LOGFONTW, LOGPIXELSX, PAINTSTRUCT,
-    TRANSPARENT,
+    GetDC, GetDeviceCaps, GetTextExtentPoint32W, GetTextMetricsW, InvalidateRect, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, UpdateWindow, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_WORDBREAK, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, LOGFONTW, LOGPIXELSX,
+    PAINTSTRUCT, TEXTMETRICW, TRANSPARENT,
 };
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
@@ -63,12 +63,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::Controls::{
-    InitCommonControlsEx, TaskDialog, TaskDialogIndirect, BCM_SETSHIELD, ICC_LINK_CLASS,
-    ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, NMHDR, NM_CLICK, NM_RETURN,
-    PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBM_SETSTATE, PBS_MARQUEE, PBST_ERROR,
-    PBST_NORMAL, PROGRESS_CLASSW, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_FLAGS,
-    TDCBF_OK_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_ENABLE_HYPERLINKS, TDN_HYPERLINK_CLICKED,
-    TD_WARNING_ICON,
+    InitCommonControlsEx, BCM_SETSHIELD, ICC_LINK_CLASS, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES,
+    INITCOMMONCONTROLSEX, LM_GETIDEALSIZE, NMHDR, NM_CLICK, NM_RETURN, PBM_SETMARQUEE, PBM_SETPOS,
+    PBM_SETRANGE32, PBM_SETSTATE, PBS_MARQUEE, PBST_ERROR, PBST_NORMAL, PROGRESS_CLASSW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, ShellExecuteW, SHELLEXECUTEINFOW};
@@ -76,17 +73,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyWindow, DispatchMessageW, DrawIconEx, EnableMenuItem, EnumWindows, FindWindowW,
     FlashWindowEx, GetClientRect, GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMenu,
-    GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsDialogMessageW, IsIconic,
-    LoadCursorW, LoadImageW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, ASFW_ANY, BM_SETSTYLE, BS_DEFPUSHBUTTON,
-    BS_PUSHBUTTON, DI_NORMAL, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY, GWLP_USERDATA, HICON,
-    IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MSG,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsDialogMessageW,
+    IsIconic, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, ASFW_ANY, BM_SETSTYLE,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DI_NORMAL, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY,
+    GWLP_USERDATA, HICON, IDC_ARROW, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, MB_DEFBUTTON2,
+    MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MSG,
     NONCLIENTMETRICSW, SC_CLOSE, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_COMMAND,
     WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUIT, WM_SETFONT, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUIT, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED,
     WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -100,9 +98,8 @@ const ID_BTN_SECONDARY: isize = 1003;
 const ID_BTN_TERTIARY: isize = 1004;
 const ID_LINK_LEFT: isize = 1005;
 
-const CLIENT_W: i32 = 440;
-const CLIENT_H: i32 = 168;
-const FOOTER_H: i32 = 48;
+const CLIENT_W: i32 = 460;
+const CLIENT_H: i32 = 178;
 
 const WINDOW_CLASS: &str = "FontFoxElevatorWindow";
 const MUTEX_DOWNLOAD: &str = "Local\\FontFoxElevatorDownload";
@@ -192,6 +189,68 @@ fn window_dpi(hwnd: HWND) -> u32 {
             96
         }
     }
+}
+
+/// 读取指定 DPI 下的系统消息字体（遵循 Windows DPI 与「文本大小」辅助缩放）。
+fn system_message_font(dpi: u32) -> LOGFONTW {
+    unsafe {
+        let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
+        ncm.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
+
+        let user32_name = wide("user32.dll");
+        let user32 = LoadLibraryW(user32_name.as_ptr());
+        if !user32.is_null() {
+            type SpiForDpiFn =
+                unsafe extern "system" fn(u32, u32, *mut c_void, u32, u32) -> BOOL;
+            if let Some(proc) =
+                GetProcAddress(user32, c"SystemParametersInfoForDpi".as_ptr() as *const u8)
+            {
+                let func: SpiForDpiFn = std::mem::transmute(proc);
+                if func(
+                    SPI_GETNONCLIENTMETRICS,
+                    ncm.cbSize,
+                    &mut ncm as *mut _ as *mut c_void,
+                    0,
+                    dpi,
+                ) != 0
+                    && ncm.lfMessageFont.lfHeight != 0
+                {
+                    FreeLibrary(user32);
+                    return ncm.lfMessageFont;
+                }
+            }
+            FreeLibrary(user32);
+        }
+
+        if SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            &mut ncm as *mut _ as *mut c_void,
+            0,
+        ) != 0
+            && ncm.lfMessageFont.lfHeight != 0
+        {
+            return ncm.lfMessageFont;
+        }
+
+        let mut fallback: LOGFONTW = std::mem::zeroed();
+        let face = wide("Segoe UI");
+        let count = face.len().min(fallback.lfFaceName.len());
+        fallback.lfFaceName[..count].copy_from_slice(&face[..count]);
+        fallback.lfHeight = -scale(12, dpi);
+        fallback.lfWeight = FW_NORMAL as i32;
+        fallback
+    }
+}
+
+/// 依据系统消息字体高度计算与 Windows 原生对话框一致的按钮尺寸与底栏高度。
+fn metrics_for_dpi(dpi: u32) -> (i32, i32, i32, i32) {
+    let lf = system_message_font(dpi);
+    let font_px = lf.lfHeight.unsigned_abs().max(scale(12, dpi) as u32) as i32;
+    let btn_h = ((font_px * 21 + 5) / 10).max(scale(25, dpi));
+    let btn_min_w = ((btn_h * 33 + 5) / 10).max(scale(84, dpi));
+    let footer_h = btn_h + scale(20, dpi);
+    (font_px, btn_h, btn_min_w, footer_h)
 }
 
 fn init_common_controls() {
@@ -323,96 +382,340 @@ impl Strings {
 }
 
 fn show_warning_dialog(title: &str, instruction: &str, content: &str) {
+    let full_text = if instruction.is_empty() {
+        content.to_string()
+    } else if content.is_empty() {
+        instruction.to_string()
+    } else {
+        format!("{instruction}\r\n\r\n{content}")
+    };
     let title_w = wide(title);
-    let inst_w = wide(instruction);
-    let content_w = wide(content);
-    let mut pressed = 0i32;
+    let text_w = wide(&full_text);
     unsafe {
-        TaskDialog(
+        MessageBoxW(
             null_mut(),
-            null_mut(),
+            text_w.as_ptr(),
             title_w.as_ptr(),
-            inst_w.as_ptr(),
-            content_w.as_ptr(),
-            TDCBF_OK_BUTTON,
-            TD_WARNING_ICON,
-            &mut pressed,
+            MB_OK | MB_ICONWARNING,
         );
     }
 }
 
-/// 取消下载确认框（原生 TaskDialog）；返回 `true` 表示确认取消下载。
+/// 取消下载确认框（原生 MessageBoxW，跟随系统字体与按钮尺寸）；返回 `true` 表示确认取消下载。
 fn confirm_cancel_download(hwnd: HWND, strings: &Strings) -> bool {
     let title_w = wide(&strings.get("cancelTitle", "Cancel Download"));
-    let body_w = wide(&strings.get("cancelBody", "Do you want to cancel downloading the update?"));
-    let keep_w = wide(&strings.get("keepDownloading", "Keep Downloading"));
-    let stop_w = wide(&strings.get("cancelDownload", "Cancel Download"));
-
-    const ID_KEEP: i32 = 101;
-    const ID_STOP: i32 = 102;
-    let buttons = [
-        TASKDIALOG_BUTTON {
-            nButtonID: ID_KEEP,
-            pszButtonText: keep_w.as_ptr(),
-        },
-        TASKDIALOG_BUTTON {
-            nButtonID: ID_STOP,
-            pszButtonText: stop_w.as_ptr(),
-        },
-    ];
-
-    let mut cfg: TASKDIALOGCONFIG = unsafe { std::mem::zeroed() };
-    cfg.cbSize = size_of::<TASKDIALOGCONFIG>() as u32;
-    cfg.hwndParent = hwnd;
-    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION as TASKDIALOG_FLAGS;
-    cfg.pszWindowTitle = title_w.as_ptr();
-    cfg.pszContent = body_w.as_ptr();
-    cfg.cButtons = buttons.len() as u32;
-    cfg.pButtons = buttons.as_ptr();
-    cfg.nDefaultButton = ID_KEEP;
-
-    let mut pressed = ID_KEEP;
-    unsafe {
-        TaskDialogIndirect(&cfg, &mut pressed, null_mut(), null_mut());
-    }
-    pressed == ID_STOP
+    let body_w = wide(&strings.get(
+        "cancelBody",
+        "Do you want to cancel downloading the update?",
+    ));
+    let res = unsafe {
+        MessageBoxW(
+            hwnd,
+            body_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        )
+    };
+    res == IDYES
 }
 
-/// 弹出「下载过慢？」原生指引对话框，内含可点击的「前往发布页面」超链接与「确定」按钮。
-fn show_slow_download_dialog(hwnd: HWND, strings: &Strings) {
-    unsafe extern "system" fn callback(
-        _hwnd: HWND,
-        msg: i32,
-        _wparam: WPARAM,
-        _lparam: LPARAM,
-        _ref_data: isize,
-    ) -> i32 {
-        if msg == TDN_HYPERLINK_CLICKED {
-            open_external_url(GITHUB_RELEASES);
+/// 去除 SysLink 标记 `<a ...>` / `</a>`，仅保留可见文本供测量单行宽度。
+fn strip_link_tags(markup: &str) -> String {
+    let mut out = String::with_capacity(markup.len());
+    let mut in_tag = false;
+    for ch in markup.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' && in_tag {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
         }
-        0
+    }
+    out
+}
+
+/// 弹出「下载过慢？」纯 Win32 原生模态窗口：直接沿用系统 `lfMessageFont` 与系统按钮尺寸，
+/// 内含可点击的「前往发布页面」原生 `SysLink` 与「确定」按钮。
+fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
+    struct SlowDlgState {
+        bg_brush: HBRUSH,
+        footer_brush: HBRUSH,
+        divider_brush: HBRUSH,
+        footer_h: i32,
+        link_hwnd: HWND,
+        done: bool,
     }
 
-    let title_w = wide(&strings.get("slowTitle", "Download Too Slow?"));
-    let body_w = wide(&strings.get(
-        "slowBody",
-        "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other > Advanced, switch the update source to “Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
-    ));
+    const SLOW_CLASS: &str = "FontFoxElevatorSlowDialog";
+    const ID_SLOW_OK: isize = 2001;
+    const ID_SLOW_LINK: isize = 2002;
 
-    let mut cfg: TASKDIALOGCONFIG = unsafe { std::mem::zeroed() };
-    cfg.cbSize = size_of::<TASKDIALOGCONFIG>() as u32;
-    cfg.hwndParent = hwnd;
-    cfg.dwFlags = (TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION) as TASKDIALOG_FLAGS;
-    cfg.dwCommonButtons = TDCBF_OK_BUTTON;
-    cfg.pszWindowTitle = title_w.as_ptr();
-    cfg.pszContent = body_w.as_ptr();
-    cfg.pfCallback = Some(callback);
-    // 适当加宽对话框（DLU），避免单条说明只多出一两个字孤立折行
-    cfg.cxWidth = 335;
+    unsafe extern "system" fn slow_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SlowDlgState;
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let st = &mut *ptr;
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_CTLCOLORBTN => st.footer_brush as LRESULT,
+            WM_CTLCOLORSTATIC => {
+                SetBkMode(wparam as HDC, TRANSPARENT as i32);
+                st.bg_brush as LRESULT
+            }
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if !hdc.is_null() {
+                    let mut client: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut client);
+                    let footer_top = (client.bottom - st.footer_h).max(0);
+                    let top_rc = RECT {
+                        left: client.left,
+                        top: client.top,
+                        right: client.right,
+                        bottom: footer_top,
+                    };
+                    FillRect(hdc, &top_rc, st.bg_brush);
+                    let div_rc = RECT {
+                        left: client.left,
+                        top: footer_top,
+                        right: client.right,
+                        bottom: footer_top + 1,
+                    };
+                    FillRect(hdc, &div_rc, st.divider_brush);
+                    let footer_rc = RECT {
+                        left: client.left,
+                        top: footer_top + 1,
+                        right: client.right,
+                        bottom: client.bottom,
+                    };
+                    FillRect(hdc, &footer_rc, st.footer_brush);
+                    EndPaint(hwnd, &ps);
+                }
+                0
+            }
+            WM_NOTIFY => {
+                if lparam != 0 {
+                    let nm = &*(lparam as *const NMHDR);
+                    if nm.hwndFrom == st.link_hwnd
+                        && (nm.code == NM_CLICK || nm.code == NM_RETURN)
+                    {
+                        open_external_url(GITHUB_RELEASES);
+                        return 0;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as isize;
+                if id == ID_SLOW_OK || id == 1 || id == 2 {
+                    st.done = true;
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                0
+            }
+            WM_CLOSE => {
+                st.done = true;
+                DestroyWindow(hwnd);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
 
-    let mut pressed = 0i32;
     unsafe {
-        TaskDialogIndirect(&cfg, &mut pressed, null_mut(), null_mut());
+        let dpi = window_dpi(owner);
+        let (_, btn_h, btn_min_w, footer_h) = metrics_for_dpi(dpi);
+        let base_lf = system_message_font(dpi);
+        let font = CreateFontIndirectW(&base_lf);
+        let palette = Palette::light();
+        let bg_brush = CreateSolidBrush(palette.bg);
+        let footer_brush = CreateSolidBrush(palette.footer_bg);
+        let divider_brush = CreateSolidBrush(palette.divider);
+
+        let hinst = GetModuleHandleW(null());
+        let cls = wide(SLOW_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(slow_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        let _ = RegisterClassExW(&wc);
+
+        let title_text = strings.get("slowTitle", "Download Too Slow?");
+        let body_text = strings.get(
+            "slowBody",
+            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other > Advanced, switch the update source to “Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
+        );
+        let ok_text = strings.get("btnOk", "OK");
+
+        // 按最长一行文字实际像素宽度确定窗口宽度，避免孤字折行
+        let pad_x = scale(22, dpi);
+        let pad_y = scale(20, dpi);
+        let plain = strip_link_tags(&body_text);
+        let mut work: RECT = std::mem::zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut c_void, 0);
+        let max_text_w = (work.right - work.left - pad_x * 2 - scale(80, dpi)).max(scale(420, dpi));
+
+        let mut text_w = scale(380, dpi);
+        let hdc = GetDC(owner);
+        if !hdc.is_null() {
+            let old = SelectObject(hdc, font as _);
+            for line in plain.lines() {
+                let lw = wide(line);
+                let len = lw.len().saturating_sub(1) as i32;
+                if len > 0 {
+                    let mut sz = SIZE { cx: 0, cy: 0 };
+                    if GetTextExtentPoint32W(hdc, lw.as_ptr(), len, &mut sz) != 0 {
+                        text_w = text_w.max(sz.cx + scale(12, dpi));
+                    }
+                }
+            }
+            SelectObject(hdc, old);
+            ReleaseDC(owner, hdc);
+        }
+        text_w = text_w.min(max_text_w);
+
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let ex_style = WS_EX_DLGMODALFRAME;
+        let title_w = wide(&title_text);
+        let dlg = CreateWindowExW(
+            ex_style,
+            cls.as_ptr(),
+            title_w.as_ptr(),
+            style,
+            0,
+            0,
+            scale(480, dpi),
+            scale(240, dpi),
+            owner,
+            null_mut(),
+            hinst,
+            null(),
+        );
+        if dlg.is_null() {
+            DeleteObject(font as _);
+            DeleteObject(bg_brush as _);
+            DeleteObject(footer_brush as _);
+            DeleteObject(divider_brush as _);
+            return;
+        }
+
+        let link_class = wide("SysLink");
+        let body_w = wide(&body_text.replace('\n', "\r\n"));
+        let link = CreateWindowExW(
+            0,
+            link_class.as_ptr(),
+            body_w.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            pad_x,
+            pad_y,
+            text_w,
+            scale(100, dpi),
+            dlg,
+            ID_SLOW_LINK as _,
+            hinst,
+            null(),
+        );
+        SendMessageW(link, WM_SETFONT, font as WPARAM, TRUE as LPARAM);
+
+        let mut ideal = SIZE { cx: text_w, cy: 0 };
+        let measured_h =
+            SendMessageW(link, LM_GETIDEALSIZE, text_w as WPARAM, &mut ideal as *mut _ as LPARAM)
+                as i32;
+        let link_h = ideal.cy.max(measured_h).max(scale(80, dpi)) + scale(4, dpi);
+        MoveWindow(link, pad_x, pad_y, text_w, link_h, FALSE);
+
+        let client_w = text_w + pad_x * 2;
+        let client_h = pad_y + link_h + pad_y + footer_h;
+
+        let btn_class = wide("BUTTON");
+        let ok_w = wide(&ok_text);
+        let ok_btn = CreateWindowExW(
+            0,
+            btn_class.as_ptr(),
+            ok_w.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+            client_w - pad_x - btn_min_w,
+            client_h - footer_h + (footer_h - btn_h) / 2,
+            btn_min_w,
+            btn_h,
+            dlg,
+            ID_SLOW_OK as _,
+            hinst,
+            null(),
+        );
+        SendMessageW(ok_btn, WM_SETFONT, font as WPARAM, TRUE as LPARAM);
+
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: client_w,
+            bottom: client_h,
+        };
+        AdjustWindowRectEx(&mut wr, style, FALSE, ex_style);
+        let win_w = wr.right - wr.left;
+        let win_h = wr.bottom - wr.top;
+
+        // 相对父窗口居中，且不超出当前工作区
+        let mut owner_rc: RECT = std::mem::zeroed();
+        GetWindowRect(owner, &mut owner_rc);
+        let mut pos_x = owner_rc.left + ((owner_rc.right - owner_rc.left) - win_w) / 2;
+        let mut pos_y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - win_h) / 2;
+        pos_x = pos_x.clamp(work.left, (work.right - win_w).max(work.left));
+        pos_y = pos_y.clamp(work.top, (work.bottom - win_h).max(work.top));
+        SetWindowPos(dlg, null_mut(), pos_x, pos_y, win_w, win_h, SWP_NOZORDER);
+
+        let mut state = SlowDlgState {
+            bg_brush,
+            footer_brush,
+            divider_brush,
+            footer_h,
+            link_hwnd: link,
+            done: false,
+        };
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, &mut state as *mut _ as isize);
+
+        EnableWindow(owner, FALSE);
+        ShowWindow(dlg, SW_SHOW);
+        UpdateWindow(dlg);
+        SetFocus(ok_btn);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while !state.done && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_QUIT {
+                PostQuitMessage(msg.wParam as i32);
+                break;
+            }
+            if IsDialogMessageW(dlg, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+        DeleteObject(font as _);
+        DeleteObject(bg_brush as _);
+        DeleteObject(footer_brush as _);
+        DeleteObject(divider_brush as _);
     }
 }
 
@@ -1657,6 +1960,11 @@ struct WindowData {
     shared: Arc<SharedState>,
     palette: Palette,
     dpi: u32,
+    font_px: i32,
+    heading_h: i32,
+    btn_h: i32,
+    btn_min_w: i32,
+    footer_h: i32,
     icon_large: HICON,
     font_heading: HFONT,
     font_body: HFONT,
@@ -1689,38 +1997,35 @@ impl WindowData {
             DeleteObject(self.font_btn as _);
         }
 
-        let mut base_lf: LOGFONTW = std::mem::zeroed();
-        let mut ncm: NONCLIENTMETRICSW = std::mem::zeroed();
-        ncm.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
-        if SystemParametersInfoW(
-            SPI_GETNONCLIENTMETRICS,
-            ncm.cbSize,
-            &mut ncm as *mut _ as *mut c_void,
-            0,
-        ) != 0
-        {
-            base_lf = ncm.lfMessageFont;
-        } else {
-            let face = wide("Segoe UI");
-            let count = face.len().min(base_lf.lfFaceName.len());
-            base_lf.lfFaceName[..count].copy_from_slice(&face[..count]);
-        }
+        let base_lf = system_message_font(self.dpi);
+        let (font_px, btn_h, btn_min_w, footer_h) = metrics_for_dpi(self.dpi);
+        self.font_px = font_px;
+        self.btn_h = btn_h;
+        self.btn_min_w = btn_min_w;
+        self.footer_h = footer_h;
 
         let mut heading_lf = base_lf;
-        heading_lf.lfHeight = -scale(16, self.dpi);
+        heading_lf.lfHeight = -((font_px * 4 + 1) / 3);
         heading_lf.lfWeight = FW_SEMIBOLD as i32;
         self.font_heading = CreateFontIndirectW(&heading_lf);
 
-        // 标准 Windows 9pt 界面字体（96 DPI 下 -12px）
-        let mut body_lf = base_lf;
-        body_lf.lfHeight = -scale(12, self.dpi);
-        body_lf.lfWeight = FW_NORMAL as i32;
-        self.font_body = CreateFontIndirectW(&body_lf);
+        // 读取标题字体的真实行高（含上下行距与字形降部），防止高字号下底部被裁切
+        let mut measured_heading_h = font_px * 2;
+        let hdc = GetDC(null_mut());
+        if !hdc.is_null() {
+            let old = SelectObject(hdc, self.font_heading as _);
+            let mut tm: TEXTMETRICW = std::mem::zeroed();
+            if GetTextMetricsW(hdc, &mut tm) != 0 && tm.tmHeight > 0 {
+                measured_heading_h = tm.tmHeight + scale(2, self.dpi);
+            }
+            SelectObject(hdc, old);
+            ReleaseDC(null_mut(), hdc);
+        }
+        self.heading_h = measured_heading_h;
 
-        let mut btn_lf = base_lf;
-        btn_lf.lfHeight = -scale(12, self.dpi);
-        btn_lf.lfWeight = FW_NORMAL as i32;
-        self.font_btn = CreateFontIndirectW(&btn_lf);
+        // 直接沿用系统 NONCLIENTMETRICSW::lfMessageFont，与系统对话框及 MessageBoxW 字号完全一致
+        self.font_body = CreateFontIndirectW(&base_lf);
+        self.font_btn = CreateFontIndirectW(&base_lf);
 
         for ctrl in [
             self.link_hwnd,
@@ -1764,16 +2069,10 @@ impl WindowData {
         }
     }
 
-    unsafe fn measure_btn_width(
-        &self,
-        hwnd: HWND,
-        btn: HWND,
-        min_logical: i32,
-        extra_logical: i32,
-    ) -> i32 {
+    unsafe fn measure_btn_width(&self, hwnd: HWND, btn: HWND, extra_logical: i32) -> i32 {
         let mut text_buf = [0u16; 128];
         let len = GetWindowTextW(btn, text_buf.as_mut_ptr(), text_buf.len() as i32);
-        let min_px = scale(min_logical, self.dpi);
+        let min_px = self.btn_min_w;
         if len <= 0 {
             return min_px;
         }
@@ -1787,7 +2086,7 @@ impl WindowData {
         SelectObject(hdc, old);
         ReleaseDC(hwnd, hdc);
         if ok != 0 {
-            (sz.cx + scale(24 + extra_logical, self.dpi)).max(min_px)
+            (sz.cx + scale(26 + extra_logical, self.dpi)).max(min_px)
         } else {
             min_px
         }
@@ -1799,17 +2098,17 @@ impl WindowData {
         let cw = rc.right - rc.left;
         let ch = rc.bottom - rc.top;
         let pad_x = scale(20, self.dpi);
-        let footer_h = scale(FOOTER_H, self.dpi);
+        let footer_h = self.footer_h;
         let footer_top = ch - footer_h;
 
-        let prog_y = scale(86, self.dpi);
         let prog_h = scale(15, self.dpi);
+        let prog_y = footer_top - scale(18, self.dpi) - prog_h;
         if !self.progress_hwnd.is_null() {
             MoveWindow(self.progress_hwnd, pad_x, prog_y, cw - pad_x * 2, prog_h, TRUE);
         }
 
-        // 对齐 Windows 原生系统对话框按钮尺寸（96 DPI 基准高 25px、最小宽 84px）
-        let btn_h = scale(25, self.dpi);
+        // 与系统对话框一致的按钮高度与间距（跟随系统消息字体与 DPI 缩放）
+        let btn_h = self.btn_h;
         let btn_y = footer_top + (footer_h - btn_h) / 2;
         let gap = scale(8, self.dpi);
 
@@ -1825,28 +2124,24 @@ impl WindowData {
 
         // 底部右侧按钮：从右向左排布可见按钮
         let mut right = cw - pad_x;
-        let buttons: &[(HWND, i32)] = match self.phase {
+        let buttons: &[HWND] = match self.phase {
             Phase::Downloading | Phase::Waiting | Phase::Installing | Phase::ClosingApps => {
-                &[(self.btn_secondary, 84)]
+                &[self.btn_secondary]
             }
-            Phase::DownloadReady => &[(self.btn_secondary, 84), (self.btn_primary, 88)],
-            Phase::DownloadFailed => &[(self.btn_secondary, 84), (self.btn_primary, 84)],
-            Phase::AppsRunning => &[(self.btn_secondary, 84), (self.btn_primary, 96)],
-            Phase::Failed => &[
-                (self.btn_tertiary, 80),
-                (self.btn_secondary, 92),
-                (self.btn_primary, 80),
-            ],
+            Phase::DownloadReady | Phase::DownloadFailed | Phase::AppsRunning => {
+                &[self.btn_secondary, self.btn_primary]
+            }
+            Phase::Failed => &[self.btn_tertiary, self.btn_secondary, self.btn_primary],
             Phase::Done => &[],
         };
 
-        for &(btn, min_logical_w) in buttons {
+        for &btn in buttons {
             let shield_extra = if btn == self.btn_primary && self.primary_has_shield {
                 20
             } else {
                 0
             };
-            let w = self.measure_btn_width(hwnd, btn, min_logical_w, shield_extra);
+            let w = self.measure_btn_width(hwnd, btn, shield_extra);
             right -= w;
             MoveWindow(btn, right, btn_y, w, btn_h, TRUE);
             right -= gap;
@@ -2045,7 +2340,7 @@ impl WindowData {
         // 重绘顶部文字区（不擦除子控件，避免闪烁）
         let mut text_rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut text_rc);
-        text_rc.bottom = scale(84, self.dpi);
+        text_rc.bottom = (text_rc.bottom - self.footer_h - scale(36, self.dpi)).max(0);
         InvalidateRect(hwnd, &text_rc, FALSE);
     }
 
@@ -2057,7 +2352,7 @@ impl WindowData {
         }
         let mut client: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut client);
-        let footer_h = scale(FOOTER_H, self.dpi);
+        let footer_h = self.footer_h;
         let footer_top = (client.bottom - footer_h).max(0);
 
         let top_rc = RECT {
@@ -2116,6 +2411,7 @@ impl WindowData {
 
         let text_left = pad_x + icon_size + scale(14, self.dpi);
         let text_right = client.right - pad_x;
+        let heading_h = self.heading_h;
 
         SetBkMode(hdc, TRANSPARENT as i32);
 
@@ -2125,7 +2421,7 @@ impl WindowData {
             left: text_left,
             top: top_y,
             right: text_right,
-            bottom: top_y + scale(24, self.dpi),
+            bottom: top_y + heading_h,
         };
         let heading_w = wide(&snap.heading);
         DrawTextW(
@@ -2138,11 +2434,12 @@ impl WindowData {
 
         SelectObject(hdc, self.font_body as _);
         SetTextColor(hdc, self.palette.muted);
+        let status_top = top_y + heading_h + scale(4, self.dpi);
         let mut status_rc = RECT {
             left: text_left,
-            top: top_y + scale(26, self.dpi),
+            top: status_top,
             right: text_right,
-            bottom: top_y + scale(62, self.dpi),
+            bottom: footer_top - scale(36, self.dpi),
         };
         let status_w = wide(&snap.status);
         DrawTextW(
@@ -2551,11 +2848,20 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
             96
         };
 
+        let (init_font_px, init_btn_h, init_btn_min_w, init_footer_h) = metrics_for_dpi(init_dpi);
+        let content_min_h = scale(18, init_dpi)
+            + init_font_px * 2
+            + scale(6, init_dpi)
+            + init_font_px * 3
+            + scale(34, init_dpi);
+        let client_h = (content_min_h + init_footer_h).max(scale(CLIENT_H, init_dpi));
+        let client_w = ((init_btn_min_w * 37) / 10).max(scale(CLIENT_W, init_dpi));
+
         let mut wr = RECT {
             left: 0,
             top: 0,
-            right: scale(CLIENT_W, init_dpi),
-            bottom: scale(CLIENT_H, init_dpi),
+            right: client_w,
+            bottom: client_h,
         };
         AdjustWindowRectEx(&mut wr, style, FALSE, ex_style);
         let win_w = wr.right - wr.left;
@@ -2578,6 +2884,11 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
             shared: shared.clone(),
             palette,
             dpi: init_dpi,
+            font_px: init_font_px,
+            heading_h: init_font_px * 2,
+            btn_h: init_btn_h,
+            btn_min_w: init_btn_min_w,
+            footer_h: init_footer_h,
             icon_large: null_mut(),
             font_heading: null_mut(),
             font_body: null_mut(),
