@@ -4221,9 +4221,19 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   cleanups.push(() => window.removeEventListener("focus", onOtherWindowFocus));
 
   const checkUpdateRow = row(t("settings.checkUpdate"), checkControl);
+  const resetButton = el(
+    "button",
+    "btn btn--solid btn--danger",
+    t("settings.reset"),
+  ) as HTMLButtonElement;
+  resetButton.type = "button";
+  resetButton.addEventListener("click", () => openResetDialog(dismiss));
+  const resetRow = row(t("settings.resetFontFox"), resetButton);
+
   otherPane.append(
     section(t("settings.groupList"), [showRasterRow]),
     section(t("settings.groupUpdate"), [autoCheckRow, updateSourceRow, checkUpdateRow]),
+    section(t("settings.groupReset"), [resetRow]),
   );
   if (initialTab !== "other") refreshUpdateSourceVisibility();
 
@@ -4337,15 +4347,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   advancedCard.appendChild(
     row(t("settings.devtools"), devSwitch, t("settings.devtoolsHint")),
   );
-
-  const resetButton = el(
-    "button",
-    "btn btn--solid btn--danger",
-    t("settings.reset"),
-  ) as HTMLButtonElement;
-  resetButton.type = "button";
-  resetButton.addEventListener("click", () => openResetDialog(dismiss));
-  advancedCard.appendChild(row(t("settings.resetFontFox"), resetButton));
 
   advancedInner.appendChild(advancedCard);
   advancedBody.appendChild(advancedInner);

@@ -218,6 +218,8 @@ mod tests {
             exists: true,
             size: 1,
             added_at: 0,
+            created_at: 0,
+            modified_at: 0,
             format: "TrueType".to_string(),
             outline: "TrueType".to_string(),
             signed: false,

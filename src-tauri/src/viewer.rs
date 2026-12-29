@@ -98,6 +98,7 @@ pub struct ViewerFontInfo {
     pub path: String,
     pub file_name: String,
     pub size: u64,
+    pub created: u64,
     pub modified: u64,
     pub family: String,
     pub style: String,
@@ -475,6 +476,12 @@ pub fn inspect_font(raw_path: &str, face_index: u32) -> Result<ViewerFontInfo, S
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    let created = file_meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let modified = file_meta
         .modified()
         .ok()
@@ -506,6 +513,7 @@ pub fn inspect_font(raw_path: &str, face_index: u32) -> Result<ViewerFontInfo, S
         path: path.to_string_lossy().to_string(),
         file_name,
         size: file_meta.len(),
+        created,
         modified,
         family: meta.family,
         style: meta.style,

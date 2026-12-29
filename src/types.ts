@@ -73,8 +73,12 @@ export interface FontEntry {
   path: string;
   exists: boolean;
   size: number;
-  /** 文件创建时间（Unix 秒），读不到时为 0。 */
+  /** 安装时间（Unix 秒，优先文件创建时间，读不到时回退修改时间，仍失败为 0）。 */
   addedAt: number;
+  /** 文件创建时间（Unix 秒），读不到时为 0。 */
+  createdAt: number;
+  /** 文件修改时间（Unix 秒），读不到时为 0。 */
+  modifiedAt: number;
   format: string;
   /** 轮廓类型：`TrueType` / `PostScript` / `Bitmap` / `SVG` / `Raster` / 空串。 */
   outline?: string;
@@ -262,6 +266,7 @@ export interface ViewerFontInfo {
   path: string;
   fileName: string;
   size: number;
+  created: number;
   modified: number;
   family: string;
   style: string;

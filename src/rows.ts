@@ -68,6 +68,18 @@ export function formatBytes(size: number): string {
   return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
+/** 将 Unix 秒时间戳格式化为本地 `YYYY-MM-DD HH:mm:ss`；无效或为 0 时返回 `—`。 */
+export function formatDateTime(unixSeconds: number): string {
+  if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) return "—";
+  const date = new Date(unixSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
 /** 受保护字体不可改动启用状态，用锁代替开关。 */
 function lockIcon(title: string): SVGSVGElement {
   const svg = icon("lock", "lock");

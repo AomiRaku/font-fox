@@ -18,7 +18,7 @@ import {
   protectedTooltip,
 } from "./types";
 import type { PreviewPool } from "./preview";
-import { el, formatBytes } from "./rows";
+import { el, formatBytes, formatDateTime } from "./rows";
 import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
 import { previewWeight, styleLabel, toHexColor } from "./preview";
 
@@ -624,6 +624,7 @@ export function renderDetail(
   if (entry.copyright) fontRows.push(kv(t("detail.copyright"), entry.copyright));
   fontRows.push(
     kv(t("detail.signature"), entry.exists ? formatFontSignature(entry.signed) : "—"),
+    kv(t("detail.installedAt"), entry.exists ? formatDateTime(entry.addedAt) : "—"),
   );
   // 元信息独立滚动，标题 / 样字 / 操作区保持固定
   const scroll = el("div", "detail__scroll");
@@ -650,6 +651,8 @@ export function renderDetail(
       kv(t("detail.fileName"), entry.fileName, true),
       kv(t("detail.path"), entry.path, true),
       kv(t("detail.size"), formatBytes(entry.size)),
+      kv(t("detail.createdAt"), entry.exists ? formatDateTime(entry.createdAt) : "—"),
+      kv(t("detail.modifiedAt"), entry.exists ? formatDateTime(entry.modifiedAt) : "—"),
     ]),
   );
   moreInner.appendChild(

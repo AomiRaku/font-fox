@@ -106,8 +106,14 @@ pub struct FontEntry {
     pub exists: bool,
     /// 文件字节数，文件不存在时为 0。
     pub size: u64,
-    /// 文件创建时间（Unix 秒）；读不到时回退修改时间，仍失败为 0。
+    /// 安装时间（Unix 秒，优先文件创建时间，读不到时回退修改时间，仍失败为 0）。
     pub added_at: u64,
+    /// 文件创建时间（Unix 秒）；读不到时为 0。
+    #[serde(default)]
+    pub created_at: u64,
+    /// 文件修改时间（Unix 秒）；读不到时为 0。
+    #[serde(default)]
+    pub modified_at: u64,
     /// `TrueType` / `OpenType` / `TrueType Collection` / `Raster` / `Unknown`。
     pub format: String,
     /// 轮廓类型：`TrueType` / `PostScript` / `Bitmap` / `SVG` / `Raster` / 空串。

@@ -97,13 +97,20 @@ pub fn scan() -> FontListPayload {
             let metadata = std::fs::metadata(&raw.path).ok();
             let exists = metadata.is_some();
             let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
-            // 安装时间：优先创建时间，退而求其次用修改时间；都没有就是 0
-            let added_at = metadata
+            let created_at = metadata
                 .as_ref()
-                .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+                .and_then(|m| m.created().ok())
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|duration| duration.as_secs())
                 .unwrap_or(0);
+            let modified_at = metadata
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            // 安装时间：优先创建时间，退而求其次用修改时间；都没有就是 0
+            let added_at = if created_at > 0 { created_at } else { modified_at };
 
             let meta = if exists {
                 parse::read_meta(&raw.path, &display_name)
@@ -207,6 +214,8 @@ pub fn scan() -> FontListPayload {
                 exists,
                 size,
                 added_at,
+                created_at,
+                modified_at,
                 format,
                 outline,
                 signed: meta.as_ref().map(|m| m.signed).unwrap_or(false),

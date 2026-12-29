@@ -19,7 +19,7 @@ import { closeDropdown, createDropdown, isDropdownOpen } from "./dropdown";
 import { icon, type IconName } from "./icons";
 import { languageList, t } from "./i18n";
 import { toHexColor } from "./preview";
-import { el, formatBytes } from "./rows";
+import { el, formatBytes, formatDateTime } from "./rows";
 import {
   attachOverlayScrollbar,
   detachOverlayScrollbar,
@@ -812,6 +812,9 @@ export function mountViewer(host: ViewerHost): ViewerController {
     if (font.version) fontRows.push(kvRow(t("detail.version"), font.version));
     if (font.copyright) fontRows.push(kvRow(t("detail.copyright"), font.copyright));
     fontRows.push(kvRow(t("detail.signature"), formatFontSignature(font.signed)));
+    if (singleMode || font.alreadyInstalled) {
+      fontRows.push(kvRow(t("detail.installedAt"), formatDateTime(font.created || font.modified)));
+    }
     scroll.appendChild(detailSection(t("detail.sectionFont"), fontRows));
 
     scroll.appendChild(
@@ -819,6 +822,8 @@ export function mountViewer(host: ViewerHost): ViewerController {
         kvRow(t("detail.fileName"), font.fileName, true),
         kvRow(t("detail.path"), font.path, true),
         kvRow(t("detail.size"), formatBytes(font.size)),
+        kvRow(t("detail.createdAt"), formatDateTime(font.created)),
+        kvRow(t("detail.modifiedAt"), formatDateTime(font.modified)),
       ]),
     );
 

@@ -463,12 +463,26 @@ pub fn merged_entries(fonts: &mut Vec<FontEntry>) {
             continue;
         }
         let path = PathBuf::from(&record.quarantine_path);
-        let exists = path.is_file();
+        let file_meta = std::fs::metadata(&path).ok();
+        let exists = file_meta.as_ref().map(|m| m.is_file()).unwrap_or(false);
         let size = if record.size > 0 {
             record.size
         } else {
-            std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0)
+            file_meta.as_ref().map(|meta| meta.len()).unwrap_or(0)
         };
+        let created_at = file_meta
+            .as_ref()
+            .and_then(|m| m.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let modified_at = file_meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let added_at = if created_at > 0 { created_at } else { modified_at };
         // 隔离文件仍可解析；恢复可变字体轴、语言等元信息，避免停用后被当成普通字体。
         let meta = if exists {
             crate::parse::read_meta(&path, &record.display_name)
@@ -518,7 +532,9 @@ pub fn merged_entries(fonts: &mut Vec<FontEntry>) {
             path: record.quarantine_path.clone(),
             exists,
             size,
-            added_at: 0,
+            added_at,
+            created_at,
+            modified_at,
             format: meta
                 .as_ref()
                 .map(|m| m.format.clone())
