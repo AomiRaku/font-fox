@@ -64,6 +64,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 public static class PeViewerResourceUpdater
 {
@@ -71,6 +72,38 @@ public static class PeViewerResourceUpdater
     private static readonly IntPtr RT_ICON = (IntPtr)3;
     private static readonly IntPtr RT_STRING = (IntPtr)6;
     private static readonly IntPtr RT_GROUP_ICON = (IntPtr)14;
+
+    private static bool IsTransientLockError(int code)
+    {
+        // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32),
+        // ERROR_LOCK_VIOLATION (33), ERROR_OPEN_FAILED (110)
+        return code == 5 || code == 32 || code == 33 || code == 110;
+    }
+
+    private static Win32Exception MakeWin32Error(string op, int code)
+    {
+        return new Win32Exception(
+            code,
+            op + " (Win32 error " + code + ": " + new Win32Exception(code).Message + ")"
+        );
+    }
+
+    private static void CommitWithRetry(Action attempt)
+    {
+        const int maxAttempts = 6;
+        for (int i = 0; i < maxAttempts; i++)
+        {
+            try
+            {
+                attempt();
+                return;
+            }
+            catch (Win32Exception ex) when (IsTransientLockError(ex.NativeErrorCode) && i + 1 < maxAttempts)
+            {
+                Thread.Sleep(150 * (i + 1));
+            }
+        }
+    }
 
     private delegate bool EnumResNameProc(IntPtr hModule, IntPtr lpszType, IntPtr lpszName, IntPtr lParam);
     private delegate bool EnumResLangProc(IntPtr hModule, IntPtr lpszType, IntPtr lpszName, ushort wIDLanguage, IntPtr lParam);
@@ -102,7 +135,7 @@ public static class PeViewerResourceUpdater
         IntPtr hMod = LoadLibraryExW(exePath, IntPtr.Zero, LOAD_LIBRARY_AS_DATAFILE);
         if (hMod == IntPtr.Zero)
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "LoadLibraryExW failed");
+            throw MakeWin32Error("LoadLibraryExW failed", Marshal.GetLastWin32Error());
         }
         try
         {
@@ -236,57 +269,60 @@ public static class PeViewerResourceUpdater
             stringEntries.Add(Tuple.Create(stringLcids[i], BuildStringBlock(slots)));
         }
 
-        var existing = CollectExisting(exePath, new[] { RT_GROUP_ICON, RT_ICON, RT_STRING });
-        IntPtr hUpdate = BeginUpdateResourceW(exePath, false);
-        if (hUpdate == IntPtr.Zero)
+        CommitWithRetry(() =>
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "BeginUpdateResourceW failed");
-        }
+            var existing = CollectExisting(exePath, new[] { RT_GROUP_ICON, RT_ICON, RT_STRING });
+            IntPtr hUpdate = BeginUpdateResourceW(exePath, false);
+            if (hUpdate == IntPtr.Zero)
+            {
+                throw MakeWin32Error("BeginUpdateResourceW failed", Marshal.GetLastWin32Error());
+            }
 
-        bool committed = false;
-        try
-        {
-            foreach (var item in existing)
+            bool committed = false;
+            try
             {
-                if (!UpdateResourceW(hUpdate, item.Item1, item.Item2, item.Item3, null, 0))
+                foreach (var item in existing)
                 {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to clear existing resource");
+                    if (!UpdateResourceW(hUpdate, item.Item1, item.Item2, item.Item3, null, 0))
+                    {
+                        throw MakeWin32Error("Failed to clear existing resource", Marshal.GetLastWin32Error());
+                    }
+                }
+                foreach (var entry in iconEntries)
+                {
+                    if (!UpdateResourceW(hUpdate, RT_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
+                    {
+                        throw MakeWin32Error("Failed to write RT_ICON", Marshal.GetLastWin32Error());
+                    }
+                }
+                foreach (var entry in groupEntries)
+                {
+                    if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
+                    {
+                        throw MakeWin32Error("Failed to write RT_GROUP_ICON", Marshal.GetLastWin32Error());
+                    }
+                }
+                foreach (var entry in stringEntries)
+                {
+                    if (!UpdateResourceW(hUpdate, RT_STRING, stringBlockId, entry.Item1, entry.Item2, (uint)entry.Item2.Length))
+                    {
+                        throw MakeWin32Error("Failed to write RT_STRING", Marshal.GetLastWin32Error());
+                    }
+                }
+                if (!EndUpdateResourceW(hUpdate, false))
+                {
+                    throw MakeWin32Error("EndUpdateResourceW failed", Marshal.GetLastWin32Error());
+                }
+                committed = true;
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    EndUpdateResourceW(hUpdate, true);
                 }
             }
-            foreach (var entry in iconEntries)
-            {
-                if (!UpdateResourceW(hUpdate, RT_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_ICON");
-                }
-            }
-            foreach (var entry in groupEntries)
-            {
-                if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_GROUP_ICON");
-                }
-            }
-            foreach (var entry in stringEntries)
-            {
-                if (!UpdateResourceW(hUpdate, RT_STRING, stringBlockId, entry.Item1, entry.Item2, (uint)entry.Item2.Length))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_STRING");
-                }
-            }
-            if (!EndUpdateResourceW(hUpdate, false))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "EndUpdateResourceW failed");
-            }
-            committed = true;
-        }
-        finally
-        {
-            if (!committed)
-            {
-                EndUpdateResourceW(hUpdate, true);
-            }
-        }
+        });
         return iconEntries.Count;
     }
 
@@ -341,50 +377,53 @@ public static class PeViewerResourceUpdater
             groupEntries.Add(Tuple.Create(groupIds[g], groupData));
         }
 
-        var existing = CollectExisting(exePath, new[] { RT_GROUP_ICON, RT_ICON });
-        IntPtr hUpdate = BeginUpdateResourceW(exePath, false);
-        if (hUpdate == IntPtr.Zero)
+        CommitWithRetry(() =>
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "BeginUpdateResourceW failed");
-        }
+            var existing = CollectExisting(exePath, new[] { RT_GROUP_ICON, RT_ICON });
+            IntPtr hUpdate = BeginUpdateResourceW(exePath, false);
+            if (hUpdate == IntPtr.Zero)
+            {
+                throw MakeWin32Error("BeginUpdateResourceW failed", Marshal.GetLastWin32Error());
+            }
 
-        bool committed = false;
-        try
-        {
-            foreach (var item in existing)
+            bool committed = false;
+            try
             {
-                if (!UpdateResourceW(hUpdate, item.Item1, item.Item2, item.Item3, null, 0))
+                foreach (var item in existing)
                 {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to clear existing icon resource");
+                    if (!UpdateResourceW(hUpdate, item.Item1, item.Item2, item.Item3, null, 0))
+                    {
+                        throw MakeWin32Error("Failed to clear existing icon resource", Marshal.GetLastWin32Error());
+                    }
+                }
+                foreach (var entry in iconEntries)
+                {
+                    if (!UpdateResourceW(hUpdate, RT_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
+                    {
+                        throw MakeWin32Error("Failed to write RT_ICON", Marshal.GetLastWin32Error());
+                    }
+                }
+                foreach (var entry in groupEntries)
+                {
+                    if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
+                    {
+                        throw MakeWin32Error("Failed to write RT_GROUP_ICON", Marshal.GetLastWin32Error());
+                    }
+                }
+                if (!EndUpdateResourceW(hUpdate, false))
+                {
+                    throw MakeWin32Error("EndUpdateResourceW failed", Marshal.GetLastWin32Error());
+                }
+                committed = true;
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    EndUpdateResourceW(hUpdate, true);
                 }
             }
-            foreach (var entry in iconEntries)
-            {
-                if (!UpdateResourceW(hUpdate, RT_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_ICON");
-                }
-            }
-            foreach (var entry in groupEntries)
-            {
-                if (!UpdateResourceW(hUpdate, RT_GROUP_ICON, (IntPtr)entry.Item1, 0, entry.Item2, (uint)entry.Item2.Length))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to write RT_GROUP_ICON");
-                }
-            }
-            if (!EndUpdateResourceW(hUpdate, false))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "EndUpdateResourceW failed");
-            }
-            committed = true;
-        }
-        finally
-        {
-            if (!committed)
-            {
-                EndUpdateResourceW(hUpdate, true);
-            }
-        }
+        });
         return iconEntries.Count;
     }
 }

@@ -138,6 +138,7 @@ pub fn run() {
             commands::open_devtools,
             commands::open_url,
             commands::system_locale,
+            commands::update_source_available,
             update::check_update,
             update::release_notes,
             update::start_update_download,

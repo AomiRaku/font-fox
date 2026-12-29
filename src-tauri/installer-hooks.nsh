@@ -28,7 +28,7 @@ Var FontFoxRestoreFailed
   StrCmp $0 "windows" FontFoxAsk FontFoxRestore
 
 FontFoxAsk:
-  MessageBox MB_YESNO|MB_ICONQUESTION "是否恢复所有已停用的字体？$\r$\nRestore all disabled fonts?" IDYES FontFoxRestore IDNO FontFoxRestoreDone
+  MessageBox MB_YESNO|MB_ICONQUESTION "是否恢复所有已停用的字体？$\r$\nRestore all disabled fonts?" /SD IDYES IDYES FontFoxRestore IDNO FontFoxRestoreDone
 
 FontFoxRestore:
   IfFileExists "$INSTDIR\fontfox.exe" FontFoxRestoreRun FontFoxRestoreMissing
@@ -54,6 +54,10 @@ FontFoxRestoreDone:
 !macro NSIS_HOOK_POSTUNINSTALL
   ${GetOptions} $CMDLINE "/UPDATE" $2
   ${IfNot} ${Errors}
+    Goto FontFoxPostUninstallDone
+  ${EndIf}
+  ; 仅在用户勾选「删除应用程序数据」时删除 %USERPROFILE%\.FontFox
+  ${If} $DeleteAppDataCheckboxState <> 1
     Goto FontFoxPostUninstallDone
   ${EndIf}
   ; 恢复失败时保留数据目录：桌面已有一份字体副本，但这里再留一份以防复制不完整

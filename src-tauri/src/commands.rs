@@ -953,6 +953,12 @@ pub fn system_locale() -> String {
     }
     String::from_utf16_lossy(&buffer[..(len as usize - 1)])
 }
+
+/// 检测系统地区或系统时区是否为中国大陆，决定是否显示「更新来源」设置项。
+#[tauri::command]
+pub fn update_source_available() -> bool {
+    crate::elevator::is_mainland_china_env()
+}
 /// 用系统默认浏览器打开外部链接（只允许 GitHub HTTPS）。
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), String> {

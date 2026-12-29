@@ -140,11 +140,11 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 
 | 数据 | 位置 | 卸载时 |
 | --- | --- | --- |
-| 用户偏好 | `%USERPROFILE%\.FontFox\config.ini` | 删除整个目录 |
-| 收藏 / 字体单 | `%USERPROFILE%\.FontFox\library.json` | 删除（随目录一起） |
-| 待清理文件清单 | `%USERPROFILE%\.FontFox\pending-delete.json` | 删除（随目录一起） |
-| 更新安装包 | `%USERPROFILE%\.FontFox\update\` | 删除（随目录一起） |
-| 动态模式隔离字体 | `%USERPROFILE%\.FontFox\disabled\`（字体文件 + 同目录的 `disabled.json`） | 先恢复（迁回用户字体目录并重新注册），再删除目录 |
+| 用户偏好 | `%USERPROFILE%\.FontFox\config.ini` | 勾选「删除应用程序数据」时随目录删除 |
+| 收藏 / 字体单 | `%USERPROFILE%\.FontFox\library.json` | 勾选「删除应用程序数据」时随目录删除 |
+| 待清理文件清单 | `%USERPROFILE%\.FontFox\pending-delete.json` | 勾选「删除应用程序数据」时随目录删除 |
+| 更新安装包 | `%USERPROFILE%\.FontFox\update\` | 勾选「删除应用程序数据」时随目录删除 |
+| 动态模式隔离字体 | `%USERPROFILE%\.FontFox\disabled\`（字体文件 + 同目录的 `disabled.json`） | 先恢复（迁回用户字体目录并重新注册），勾选「删除应用程序数据」时随目录删除 |
 | 字体停用状态（Inactive Fonts） | `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Font Management\Inactive Fonts` | 按禁用模式处理：`dynamic` 自动恢复；`windows` 询问后清空（见下节） |
 
 ## 卸载行为
@@ -160,8 +160,7 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 首次失败后最多重试 4 次；仍失败则把 `disabled\` 里剩余的字体文件复制到
 `桌面\FontFox Uninstalled Fonts`（兼容 OneDrive 桌面），并提示可手动重新安装。
 
-安装器在已有安装上直接覆盖，不显示卸载选项，安装目录固定为上次安装位置且不可编辑；卸载通过系统「应用」或卸载程序执行。`POSTUNINSTALL` 默认删除 `%USERPROFILE%\.FontFox\`；带 `/UPDATE` 时跳过恢复与删除。若恢复最终失败（`--restore-fonts` 以非零退出码结束），
-则保留该目录，避免隔离字体在复制不完整时被一并删除。恢复结果会写入 `%TEMP%\fontfox-restore.log`。
+安装器在已有安装上直接覆盖（禁止降级），安装目录固定为上次安装位置且不可编辑；选择安装目录后提供「关联文件格式」向导页（默认勾选 `.ttf .otf .ttc .otc` 与 `.woff .woff2 .fnt .fon` 两组，通过 `fontfox.exe --set-associations` 完成注册；`/UPDATE` 更新时跳过以保留用户当前关联设置）。卸载通过系统「应用」或卸载程序执行：`PREUNINSTALL` 会清理全部由 FontFox 注册的文件关联与缩略图覆写并恢复停用字体；`POSTUNINSTALL` 仅在用户勾选「删除应用程序数据」时删除 `%USERPROFILE%\.FontFox\`（带 `/UPDATE` 时跳过恢复与删除）。若恢复最终失败（`--restore-fonts` 以非零退出码结束），则始终保留该目录，避免隔离字体在复制不完整时被一并删除。恢复结果会写入 `%TEMP%\fontfox-restore.log`。
 
 ## 已知边界
 
@@ -176,7 +175,7 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 - 不修改字体文件内容，不重命名、不编辑字体。
 - 自绘标题栏意味着 Win11「悬停最大化按钮弹出贴靠布局」不可用（该能力只随系统标题栏提供）。
 - 分组依据、筛选条件、预览文字为会话内状态，重启后回到默认（不分组、无筛选、预览框为空）；
-  视图模式、主题、侧栏显隐、语言、窗口 Mica、行悬停开关、紧凑列表模式自动显示侧栏开关、双击字体显示详情面板开关、拖放文件功能、开发者工具开关、自动检查更新开关、更新源、忽略的更新版本、禁用方式会写入配置；禁用方式变更先写入 `DisableModeNext`，重启启动时执行迁移后再清空。
+  视图模式、主题、侧栏显隐、语言、窗口 Mica、行悬停开关、紧凑列表模式自动显示侧栏开关、双击字体显示详情面板开关、拖放文件功能、开发者工具开关、自动检查更新开关、更新源、禁用方式会写入配置；禁用方式变更先写入 `DisableModeNext`，重启启动时执行迁移后再清空。
 - **禁用状态持久化**：退出应用不会自动恢复字体，`disabled.json` 里的记录下次启动继续有效；
   动态模式下隔离字体启动时会重新解析字体文件，恢复可变字体轴、语言、格式等元信息，停用后仍可预览和调节。改动隔离目录会触发启动对账弹窗（补充未登记文件 / 清理失效记录）。
 - 动态安装卸载模式只处理用户作用域字体：系统作用域字体需要提权改动 `C:\Windows\Fonts` 与 `HKLM`，
@@ -197,7 +196,6 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 - 更新检查通过 GitHub Releases API 读取最新 `tag_name` 与原始 `body`；GitHub 直接下载源直连 `api.github.com`，镜像源加 `https://gh-proxy.org/` 前缀。网络请求跟随 Windows 系统代理，并支持 `HTTP(S)_PROXY` / `NO_PROXY` 环境变量。
 - 版本比较按 `tag` 去掉 `v` 后的数字段补零后比较，只有更高版本才视为更新。
 - 启动后静默检查（仅「自动检查更新」开关开启时）；关于窗口打开时也自动检查但不弹窗（同样受开关控制）。手动检查才显示「已是最新版本」「更新失败」等结果。
-- 「不提醒此版本」写入 `config.ini` 的 `IgnoredUpdateVersion`；仅忽略相同版本，更高版本会恢复提示。
 - Release 正文只取第一个 `***` 之前的内容，再按 `---` 分为中文 / 英文；当前语言代码为 `zh-*` 时取中文，否则取英文，空段回退另一段。按纯文本展示，不渲染 Markdown。
 - 下载地址为 `https://github.com/AomiRaku/font-fox/releases/download/v[版本号]/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式。用户在主程序点击「下载更新」后，主程序写入一次性下载会话并以普通权限拉起同目录 `fontfox-elevator.exe` 独立窗口，主程序可继续使用；Elevator 通过 WinHTTP 下载安装包至 `%USERPROFILE%\.FontFox\update\`（取消或失败时删除临时文件），完成后提示点击「重新启动」，随即暂存副本并以 `runas` 单次提权接管安装阶段，礼貌关闭主程序、静默执行安装包（`/S /UPDATE /D=<安装目录>`）并以普通用户权限重启更新后的 `fontfox.exe`。主程序启动时在无更新进程运行的情况下清理 update 目录中遗留文件。
 ## 安装器外观

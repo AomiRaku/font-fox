@@ -77,6 +77,10 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var AssocCommonFormats
+Var AssocExtraFormats
+Var AssocCommonCheck
+Var AssocExtraCheck
 
 Name "${PRODUCTNAME} ${DISPLAYVERSION}"
 BrandingText "${COPYRIGHT}"
@@ -183,20 +187,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 4. 覆盖安装：不再提供「先卸载再安装」选项
-Var ReinstallPageCheck
-
+!if "${ALLOWDOWNGRADES}" == "false"
 ; Find a previous WiX installation and set $R6 to its uninstall registry key, or to "" if none.
-;
-; A WiX installer stores the installation info in registry
-; using a UUID and so we have to loop through all keys under
-; `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
-; and check if `DisplayName` and `Publisher` keys match ${PRODUCTNAME} and ${MANUFACTURER}
-;
-; This has a potential issue that there maybe another installation that matches
-; our ${PRODUCTNAME} and ${MANUFACTURER} but wasn't installed by our WiX installer,
-; however, this should be fine since the user will have to confirm the uninstallation
-; and they can chose to abort it if doesn't make sense.
 Function FindWixInstall
   StrCpy $R6 ""
   StrCpy $0 0
@@ -214,202 +206,9 @@ Function FindWixInstall
     StrCpy $R6 "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1"
   wix_loop_done:
 FunctionEnd
+!endif
 
-Function PageReinstall
-  ; Uninstall previous WiX installation if exists.
-  Call FindWixInstall
-  ${If} $R6 != ""
-    StrCpy $WixMode 1
-    Goto compare_version
-  ${EndIf}
-
-  ; Check if there is an existing installation, if not, abort the reinstall page
-  ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
-  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-  ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
-
-  ; Compare this installar version with the existing installation
-  ; and modify the messages presented to the user accordingly
-  compare_version:
-  StrCpy $R4 "$(older)"
-  ${If} $WixMode = 1
-    ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
-  ${Else}
-    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
-  ${EndIf}
-  ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
-
-  nsis_tauri_utils::SemverCompare "${VERSION}" $R0
-  Pop $R0
-
-  ; Read the install choice header through $R5 so a custom language file that only
-  ; defines the misspelled `choowHowToInstall` still shows its own text
-  ; TODO: remove the `choowHowToInstall` fallback in a future major version
-  StrCpy $R5 "$(chooseHowToInstall)"
-  ${IfThen} $R5 == "" ${|} StrCpy $R5 "$(choowHowToInstall)" ${|}
-
-  ; Reinstalling the same version
-  ${If} $R0 = 0
-    StrCpy $R1 "$(alreadyInstalledLong)"
-    StrCpy $R2 "$(addOrReinstall)"
-    StrCpy $R3 "$(uninstallApp)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
-  ; Upgrading
-  ${ElseIf} $R0 = 1
-    StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    StrCpy $R3 "$(dontUninstall)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$R5"
-  ; Downgrading
-  ${ElseIf} $R0 = -1
-    StrCpy $R1 "$(newerVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    !if "${ALLOWDOWNGRADES}" == "true"
-      StrCpy $R3 "$(dontUninstall)"
-    !else
-      StrCpy $R3 "$(dontUninstallDowngrade)"
-    !endif
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$R5"
-  ${Else}
-    Abort
-  ${EndIf}
-
-  ; Skip showing the page if passive
-  ;
-  ; Note that we don't call this earlier at the beginning
-  ; of this function because we need to populate some variables
-  ; related to current installed version if detected and whether
-  ; we are downgrading or not.
-  ${If} $PassiveMode = 1
-    Call PageLeaveReinstall
-  ${Else}
-    nsDialogs::Create 1018
-    Pop $R4
-    ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
-
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
-    Pop $R1
-
-    ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
-    Pop $R2
-    ${NSD_OnClick} $R2 PageReinstallUpdateSelection
-
-    ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
-    Pop $R3
-    ; Disable this radio button if downgrading and downgrades are disabled
-    !if "${ALLOWDOWNGRADES}" == "false"
-      ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
-    !endif
-    ${NSD_OnClick} $R3 PageReinstallUpdateSelection
-
-    ; Check the first radio button if this the first time
-    ; we enter this page or if the second button wasn't
-    ; selected the last time we were on this page
-    ${If} $ReinstallPageCheck <> 2
-      SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
-    ${Else}
-      SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
-    ${EndIf}
-
-    ${NSD_SetFocus} $R2
-    nsDialogs::Show
-  ${EndIf}
-FunctionEnd
-Function PageReinstallUpdateSelection
-  ${NSD_GetState} $R2 $R1
-  ${If} $R1 == ${BST_CHECKED}
-    StrCpy $ReinstallPageCheck 1
-  ${Else}
-    StrCpy $ReinstallPageCheck 2
-  ${EndIf}
-FunctionEnd
-Function PageLeaveReinstall
-  ${NSD_GetState} $R2 $R1
-
-  ; If migrating from Wix, always uninstall
-  ${If} $WixMode = 1
-    Goto reinst_uninstall
-  ${EndIf}
-
-  ; In update mode, always proceeds without uninstalling
-  ${If} $UpdateMode = 1
-    Goto reinst_done
-  ${EndIf}
-
-  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
-  ; $R1 holds the radio buttons state:
-  ;   1 => first choice was selected
-  ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
-    ${If} $R1 = 1              ; User chose to add/reinstall
-      Goto reinst_done
-    ${Else}                    ; User chose to uninstall
-      Goto reinst_uninstall
-    ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
-  ${ElseIf} $R0 = -1 ; Downgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
-    ${EndIf}
-  ${EndIf}
-
-  reinst_uninstall:
-    HideWindow
-    ClearErrors
-
-    ${If} $WixMode = 1
-      ReadRegStr $R1 HKLM "$R6" "UninstallString"
-      ExecWait '$R1' $0
-    ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-      ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
-      ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
-      ExecWait '$R1' $0
-    ${EndIf}
-
-    BringToFront
-
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
-
-    ${If} $0 <> 0
-    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-      ; User cancelled wix uninstaller? return to select un/reinstall page
-      ${If} $WixMode = 1
-      ${AndIf} $0 = 1602
-        Abort
-      ${EndIf}
-
-      ; User cancelled NSIS uninstaller? return to select un/reinstall page
-      ${If} $0 = 1
-        Abort
-      ${EndIf}
-
-      ; Other errors? show generic error message and return to select un/reinstall page
-      MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
-      Abort
-    ${EndIf}
-
-    ; The NSIS uninstaller was run in place (`_?=`), so it cannot delete itself
-    ; and the install directory, clean them up here once the uninstall succeeded
-    ; https://nsis.sourceforge.io/Docs/Chapter3.html#:~:text=path%20contains%20spaces.-,3.2.3%20Examples,-installer.exe%20/NCRC
-    ${If} $WixMode = 0
-    ${AndIf} $4 != ""
-      Delete "$4\uninstall.exe"
-      RMDir "$4"
-    ${EndIf}
-  reinst_done:
-FunctionEnd
-
-; 5. Choose install directory page
+; 4. Choose install directory page
 Function DirectoryShow
     ReadRegStr $0 SHCTX "${UNINSTKEY}" ""
     ReadRegStr $1 SHCTX "${UNINSTKEY}" "InstallLocation"
@@ -422,19 +221,61 @@ DirectoryLocked:
     GetDlgItem $0 $2 1001
     EnableWindow $0 0
 DirectoryEditable:
-!if "${STARTMENUFOLDER}" == ""
-    GetDlgItem $0 $HWNDPARENT 1
-    StrCmp $LANGUAGE 2052 0 DirectoryButtonEnglish
-    SendMessage $0 0x000C 0 "STR:安装"
-    Goto DirectoryButtonDone
-DirectoryButtonEnglish:
-    SendMessage $0 0x000C 0 "STR:Install"
-DirectoryButtonDone:
-!endif
-  FunctionEnd
+FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW DirectoryShow
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
+
+; 5. File association page
+Page custom PageFileAssoc PageFileAssocLeave
+
+Function PageFileAssoc
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "$(assocPageTitle)" "$(assocPageSubtitle)"
+
+  nsDialogs::Create 1018
+  Pop $R0
+  ${If} $R0 == error
+    Abort
+  ${EndIf}
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 20u "$(assocPageDesc)"
+  Pop $R1
+
+  ${NSD_CreateCheckbox} 12u 28u -12u 12u "$(assocCommonFormats)"
+  Pop $AssocCommonCheck
+  ${If} $AssocCommonFormats = ${BST_CHECKED}
+    SendMessage $AssocCommonCheck ${BM_SETCHECK} ${BST_CHECKED} 0
+  ${EndIf}
+
+  ${NSD_CreateCheckbox} 12u 48u -12u 12u "$(assocExtraFormats)"
+  Pop $AssocExtraCheck
+  ${If} $AssocExtraFormats = ${BST_CHECKED}
+    SendMessage $AssocExtraCheck ${BM_SETCHECK} ${BST_CHECKED} 0
+  ${EndIf}
+
+!if "${STARTMENUFOLDER}" == ""
+  GetDlgItem $0 $HWNDPARENT 1
+  StrCmp $LANGUAGE 2052 0 AssocBtnEnglish
+  SendMessage $0 0x000C 0 "STR:安装"
+  Goto AssocBtnDone
+AssocBtnEnglish:
+  SendMessage $0 0x000C 0 "STR:Install"
+AssocBtnDone:
+!endif
+
+  nsDialogs::Show
+FunctionEnd
+
+Function PageFileAssocLeave
+  ${NSD_GetState} $AssocCommonCheck $AssocCommonFormats
+  ${NSD_GetState} $AssocExtraCheck $AssocExtraFormats
+FunctionEnd
 
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
@@ -514,21 +355,16 @@ FunctionEnd
 !insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages
-; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
-; about a language string that is read but never set, so default it to an empty string for
-; every language. This runs before the language files are included, so a custom language
-; file that only defines the old spelling overrides the default and the fallback shows its
-; text. `0` as the language id means the language inserted right above.
-; TODO: remove the `choowHowToInstall` fallback in a future major version
 !insertmacro MUI_LANGUAGEEX "${__FILEDIR__}\..\..\..\..\..\src-tauri\nsis-lang\mui" "SimpChinese"
-LangString choowHowToInstall 0 ""
 !insertmacro MUI_LANGUAGEEX "${__FILEDIR__}\..\..\..\..\..\src-tauri\nsis-lang\mui" "English"
-LangString choowHowToInstall 0 ""
 !insertmacro MUI_RESERVEFILE_LANGDLL
   !include "${__FILEDIR__}\..\..\..\..\..\src-tauri\nsis-lang\SimpChinese.nsh"
   !include "${__FILEDIR__}\..\..\..\..\..\src-tauri\nsis-lang\English.nsh"
 
 Function .onInit
+  StrCpy $AssocCommonFormats ${BST_CHECKED}
+  StrCpy $AssocExtraFormats ${BST_CHECKED}
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -576,36 +412,33 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
 
-  ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
-  ; silent, passive and update
+  ; Abort downgrades if they are disabled
   !if "${ALLOWDOWNGRADES}" == "false"
-  ${If} ${Silent}
-  ${OrIf} $PassiveMode = 1
-  ${OrIf} $UpdateMode = 1
-    ; Compare with the same installation the reinstall page would: a WiX one first
     Call FindWixInstall
     ${If} $R6 != ""
+      StrCpy $WixMode 1
       ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
     ${Else}
       ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
     ${EndIf}
-    nsis_tauri_utils::SemverCompare "${VERSION}" $R0
-    Pop $R0
-    ; If downgrading
-    ${If} $R0 = -1
-      ${If} ${Silent}
-        System::Call 'kernel32::AttachConsole(i -1)i.r0'
-        ${If} $0 <> 0
-          System::Call 'kernel32::GetStdHandle(i -11)i.r0'
-          System::call 'kernel32::SetConsoleTextAttribute(i r0, i 0x0004)' ; set red color
-          FileWrite $0 "$(silentDowngrades)"
+    ${If} $R0 != ""
+      nsis_tauri_utils::SemverCompare "${VERSION}" $R0
+      Pop $R0
+      ; If downgrading
+      ${If} $R0 = -1
+        ${If} ${Silent}
+          System::Call 'kernel32::AttachConsole(i -1)i.r0'
+          ${If} $0 <> 0
+            System::Call 'kernel32::GetStdHandle(i -11)i.r0'
+            System::call 'kernel32::SetConsoleTextAttribute(i r0, i 0x0004)' ; set red color
+            FileWrite $0 "$(silentDowngrades)"
+          ${EndIf}
+        ${Else}
+          MessageBox MB_ICONSTOP "$(guiDowngrades)"
         ${EndIf}
-      ${Else}
-        MessageBox MB_ICONSTOP "$(silentDowngrades)"
+        Abort
       ${EndIf}
-      Abort
     ${EndIf}
-  ${EndIf}
   !endif
 FunctionEnd
 
@@ -691,7 +524,7 @@ Section WebView2
             ${If} $1 = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
-              MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
+              MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" /SD IDIGNORE IDIGNORE ignore IDRETRY update_webview
               Quit
               ignore:
             ${EndIf}
@@ -713,11 +546,11 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-viewer.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-elevator.exe" "${PRODUCTNAME}"
 
-  ; Copy main executable
+  ; Copy main executable and companion modules
   File "${MAINBINARYSRCPATH}"
-  File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-installer.exe"
-  File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-viewer.exe"
-  File /nonfatal "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-elevator.exe"
+  File "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-installer.exe"
+  File "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-viewer.exe"
+  File "${__FILEDIR__}\..\..\..\..\..\src-tauri\target\release\fontfox-elevator.exe"
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -779,10 +612,27 @@ Section Install
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
-  ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
-  IntOp $0 $0 + ${ESTIMATEDSIZE}
+  ${GetSize} "$INSTDIR" "/S=0K /G=1" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$0"
+
+  ; Apply selected file associations for FontFox Font Viewer (skipped on /UPDATE)
+  ${If} $UpdateMode <> 1
+    StrCpy $R9 ""
+    ${If} $AssocCommonFormats = ${BST_CHECKED}
+      StrCpy $R9 "ttf,otf,ttc,otc"
+    ${EndIf}
+    ${If} $AssocExtraFormats = ${BST_CHECKED}
+      ${If} $R9 != ""
+        StrCpy $R9 "$R9,woff,woff2,fnt,fon"
+      ${Else}
+        StrCpy $R9 "woff,woff2,fnt,fon"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R9 != ""
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --set-associations $R9'
+    ${EndIf}
+  ${EndIf}
 
   !if "${HOMEPAGE}" != ""
     WriteRegStr SHCTX "${UNINSTKEY}" "URLInfoAbout" "${HOMEPAGE}"
@@ -895,7 +745,7 @@ Section Uninstall
   {{#each resources_ancestors}}
   RMDir /REBOOTOK "$INSTDIR\\{{this}}"
   {{/each}}
-  RMDir "$INSTDIR"
+  RMDir /REBOOTOK "$INSTDIR"
 
   ; Remove shortcuts if not updating
   ${If} $UpdateMode <> 1

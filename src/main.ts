@@ -86,6 +86,7 @@ const dom = {
   searchClear: byId<HTMLButtonElement>("search-clear"),
   previewBtn: byId<HTMLButtonElement>("preview-btn"),
   filter: byId<HTMLButtonElement>("filter"),
+  titlebarUpdate: byId<HTMLButtonElement>("titlebar-update"),
   theme: byId<HTMLButtonElement>("theme"),
   viewport: byId<HTMLDivElement>("viewport"),
   spacer: byId<HTMLDivElement>("spacer"),
@@ -453,6 +454,24 @@ let appliedTheme: ResolvedTheme | null = null;
 
 /** 先设置窗口底色再显示，避免首帧使用系统默认白底。 */
 let micaSupport: boolean | null = null;
+
+/** 最近一次检测到的「更新来源」可见状态（系统地区或时区为中国大陆时为 true）。 */
+let updateSourceVisible: boolean | null = null;
+
+async function syncUpdateSourceAvailability(): Promise<boolean> {
+  let available = false;
+  try {
+    available = await api.updateSourceAvailable();
+  } catch {
+    available = false;
+  }
+  updateSourceVisible = available;
+  if (!available && state.settings.updateSource !== "github") {
+    state.settings.updateSource = "github";
+    scheduleSave();
+  }
+  return available;
+}
 
 async function isMicaSupported(): Promise<boolean> {
   if (micaSupport !== null) return micaSupport;
@@ -3129,21 +3148,13 @@ function openUpdateDialog1(update: UpdateInfo): void {
   const { overlay, body, footer } = shell;
   body.appendChild(updateNotesBlock(update.notes));
 
-  const skip = el("button", "link update__link update__skip", t("update.skip")) as HTMLButtonElement;
-  skip.type = "button";
   const download = el("button", "btn btn--primary", t("update.download")) as HTMLButtonElement;
   download.type = "button";
   const close = el("button", "btn btn--soft", t("update.close")) as HTMLButtonElement;
   close.type = "button";
-  footer.classList.add("update__footer");
-  footer.append(skip, close, download);
+  footer.append(close, download);
 
   const dismiss = (): void => dismissModal(overlay);
-  skip.addEventListener("click", () => {
-    state.settings.ignoredUpdateVersion = update.latestVersion;
-    scheduleSave();
-    dismiss();
-  });
   download.addEventListener("click", () => {
     dismiss();
     void launchUpdateDownload(update);
@@ -3274,11 +3285,25 @@ async function launchUpdateDownload(update: UpdateInfo): Promise<void> {
   }
 }
 
+let startupUpdate: UpdateInfo | null = null;
+
+function syncTitlebarUpdate(): void {
+  const visible = state.settings.autoCheckUpdates && startupUpdate !== null;
+  dom.titlebarUpdate.hidden = !visible;
+  if (!visible || !startupUpdate) return;
+  const label = t("update.foundTitle", { version: startupUpdate.latestVersion });
+  dom.titlebarUpdate.textContent = label;
+  dom.titlebarUpdate.title = t("update.viewHint");
+  dom.titlebarUpdate.setAttribute("aria-label", label);
+}
+
 async function checkStartupUpdate(): Promise<void> {
   try {
     const update = await api.checkUpdate(state.settings.updateSource);
     if (!update) return;
-    if (state.settings.ignoredUpdateVersion === update.latestVersion) return;
+    startupUpdate = update;
+    syncTitlebarUpdate();
+    if (!state.settings.autoCheckUpdates) return;
     if (document.querySelector(".modal")) return;
     openUpdateDialog1(update);
   } catch {
@@ -3385,7 +3410,7 @@ async function openAbout(): Promise<void> {
     window.clearTimeout(statusTimer);
     check.disabled = state === "checking";
     check.className =
-      state === "available" ? "btn btn--primary about__check" : "btn btn--soft about__check";
+      state === "available" ? "btn btn--brand about__check" : "btn btn--soft about__check";
     if (state === "idle") {
       updateStatus.classList.remove("is-visible");
       statusTimer = window.setTimeout(() => {
@@ -4125,6 +4150,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     state.settings.autoCheckUpdates,
     (value) => {
       state.settings.autoCheckUpdates = value;
+      syncTitlebarUpdate();
       scheduleSave();
     },
     t("settings.autoCheckHint"),
@@ -4143,7 +4169,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   ): void => {
     checkState = next;
     checkButton.disabled = next === "checking";
-    checkButton.className = next === "available" ? "btn btn--primary btn--sm" : "btn btn--soft btn--sm";
+    checkButton.className = next === "available" ? "btn btn--brand btn--sm" : "btn btn--soft btn--sm";
     checkButton.textContent = next === "checking"
       ? t("about.checking")
       : next === "available"
@@ -4173,11 +4199,51 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       },
     });
   });
+  const updateSourceSelect = createDropdown(
+    [
+      { value: "github", label: t("settings.updateSourceGithub") },
+      { value: "mirror2", label: t("settings.updateSourceMirror") },
+    ],
+    state.settings.updateSource,
+    (value) => {
+      state.settings.updateSource = value as UpdateSource;
+      scheduleSave();
+    },
+  );
+  updateSourceSelect.el.classList.add("settings-row__control", "dropdown--sm");
+  const updateSourceRow = row(
+    t("settings.updateSource"),
+    updateSourceSelect.el,
+    t("settings.updateSourceHint"),
+  );
+  updateSourceRow.hidden = updateSourceVisible !== true;
+
+  let updateSourceSeq = 0;
+  const refreshUpdateSourceVisibility = (): void => {
+    if (closed) return;
+    const seq = ++updateSourceSeq;
+    void syncUpdateSourceAvailability().then((available) => {
+      if (closed || seq !== updateSourceSeq) return;
+      updateSourceRow.hidden = !available;
+      updateSourceSelect.setValue(state.settings.updateSource);
+      if (activeTab === "other") {
+        requestAnimationFrame(() => refreshOverlayScrollbar(body));
+      }
+    });
+  };
+  const onOtherWindowFocus = (): void => {
+    if (closed || activeTab !== "other") return;
+    refreshUpdateSourceVisibility();
+  };
+  window.addEventListener("focus", onOtherWindowFocus);
+  cleanups.push(() => window.removeEventListener("focus", onOtherWindowFocus));
+
   const checkUpdateRow = row(t("settings.checkUpdate"), checkControl);
   otherPane.append(
     section(t("settings.groupList"), [showRasterRow]),
-    section(t("settings.groupUpdate"), [autoCheckRow, checkUpdateRow]),
+    section(t("settings.groupUpdate"), [autoCheckRow, updateSourceRow, checkUpdateRow]),
   );
+  if (initialTab !== "other") refreshUpdateSourceVisibility();
 
   void api
     .listLanguages()
@@ -4212,6 +4278,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
       document.documentElement.lang = languageCode() || "zh-CN";
       document.title = t("app.name");
       applyDetailOpen(state.settings.detailOpen);
+      syncTitlebarUpdate();
       void syncMaximizeLabel();
       renderSidebar();
       syncToolbar();
@@ -4243,26 +4310,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const advancedBody = el("div", "settings-advanced__body");
   const advancedInner = el("div", "settings-advanced__inner");
   const advancedCard = el("div", "settings-group__card");
-
-  const updateSourceSelect = createDropdown(
-    [
-      { value: "github", label: t("settings.updateSourceGithub") },
-      { value: "mirror2", label: t("settings.updateSourceMirror") },
-    ],
-    state.settings.updateSource,
-    (value) => {
-      state.settings.updateSource = value as UpdateSource;
-      scheduleSave();
-    },
-  );
-  updateSourceSelect.el.classList.add("settings-row__control", "dropdown--sm");
-  advancedCard.appendChild(
-    row(
-      t("settings.updateSource"),
-      updateSourceSelect.el,
-      t("settings.updateSourceHint"),
-    ),
-  );
 
   const modes: Array<[DisableMode, string]> = [
     ["dynamic", t("settings.modeDynamic")],
@@ -4353,6 +4400,8 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     if (tabId === "fileAssociation") {
       refreshAssocStatus();
       requestAnimationFrame(() => scheduleMarqueeSync());
+    } else if (tabId === "other") {
+      refreshUpdateSourceVisibility();
     }
     body.scrollTop = 0;
     requestAnimationFrame(() => refreshOverlayScrollbar(body));
@@ -6098,6 +6147,11 @@ function bindEvents(): void {
   });
   dom.previewBtn.addEventListener("click", togglePreviewPopover);
 
+  dom.titlebarUpdate.addEventListener("click", () => {
+    if (!state.settings.autoCheckUpdates || !startupUpdate) return;
+    openUpdateDialog2(startupUpdate);
+  });
+
   dom.theme.addEventListener("click", () => {
     const index = THEME_ORDER.indexOf(state.settings.theme);
     state.settings.theme = THEME_ORDER[(index + 1) % THEME_ORDER.length] ?? "system";
@@ -6312,6 +6366,7 @@ async function boot(): Promise<void> {
   } catch {
     state.settings = { ...DEFAULT_SETTINGS };
   }
+  await syncUpdateSourceAvailability();
 
   // 上次在设置里改的禁用方式：重启后才真正迁移；失败则保留到下次启动
   const pendingMode = state.settings.disableModeNext;

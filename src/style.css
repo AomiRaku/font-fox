@@ -103,6 +103,8 @@
   /* 品牌色（强调色）：选中指示条、选中高亮；危险操作复用同一红色 */
   --brand: #cd3b40;
   --brand-deep: #bd363b;
+  --brand-active: #a82f34;
+  --on-brand: #ffffff;
   --brand-weak: rgba(205, 59, 64, 0.1);
   --brand-line: rgba(205, 59, 64, 0.35);
   --selection: rgba(205, 59, 64, 0.24);
@@ -175,6 +177,8 @@ html[data-theme="dark"] {
 
   --brand: #e5484d;
   --brand-deep: #d34247;
+  --brand-active: #bf393e;
+  --on-brand: #ffffff;
   --brand-weak: rgba(229, 72, 77, 0.14);
   --brand-line: rgba(229, 72, 77, 0.42);
   --selection: rgba(229, 72, 77, 0.28);
@@ -373,6 +377,18 @@ a {
   flex: 0 0 auto;
   /* 与标题栏顶部留白（4px）对齐：16px 内边距里再向右让 12px */
   margin-right: -12px;
+}
+
+.titlebar__update {
+  margin-right: var(--sp-1);
+  transition:
+    background-color 50ms ease-out,
+    color 50ms ease-out,
+    opacity 120ms ease;
+}
+
+.titlebar__update[hidden] {
+  display: none;
 }
 
 .window-actions__sep {
@@ -641,7 +657,8 @@ a {
   color: var(--ink);
 }
 
-/* 窗口失去焦点：标题栏的主题与窗口按钮变淡 */
+/* 窗口失去焦点：标题栏的更新提示、主题与窗口按钮变淡 */
+html[data-focused="false"] .titlebar__update,
 html[data-focused="false"] #theme,
 html[data-focused="false"] .icon-btn--window {
   opacity: 0.45;
@@ -1583,6 +1600,22 @@ textarea:disabled {
 .btn--primary:active:not(:disabled) {
   background: var(--primary-active);
   color: var(--bg);
+}
+
+/* 品牌红实底强调按钮（用于发现新版本时的更新入口） */
+.btn--brand {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+
+.btn--brand:hover:not(:disabled) {
+  background: var(--brand-deep);
+  color: var(--on-brand);
+}
+
+.btn--brand:active:not(:disabled) {
+  background: var(--brand-active);
+  color: var(--on-brand);
 }
 
 /* 小高度按钮：继承普通按钮的颜色与状态，只缩小高度和内边距 */
@@ -4173,7 +4206,7 @@ html[data-theme="dark"] .about__wordmark--dark {
   padding: var(--sp-3) 0;
 }
 
-.settings-group__card > .settings-row + .settings-row {
+.settings-group__card > .settings-row:not([hidden]) ~ .settings-row:not([hidden]) {
   border-top: 1px solid var(--line);
 }
 
@@ -4184,6 +4217,10 @@ html[data-theme="dark"] .about__wordmark--dark {
   align-items: center;
   column-gap: var(--sp-4);
   row-gap: var(--sp-1);
+}
+
+.settings-row[hidden] {
+  display: none;
 }
 
 .settings-row__info {

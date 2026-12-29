@@ -107,9 +107,6 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "UpdateSource") {
         settings.update_source = v.to_string();
     }
-    if let Some(v) = entry(&entries, "IgnoredUpdateVersion") {
-        settings.ignored_update_version = v.to_string();
-    }
     // 预览文字只存在于本次会话，启动时为空。
     settings.preview_text = String::new();
     if let Some(v) = entry(&entries, "DetailOpen") {
@@ -184,8 +181,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          DisableMode={}\r\n\
          DisableModeNext={}\r\n\
          AutoCheckUpdates={}\r\n\
-         UpdateSource={}\r\n\
-         IgnoredUpdateVersion={}\r\n",
+         UpdateSource={}\r\n",
         one_line(&settings.view_mode),
         one_line(&settings.theme),
         settings.viewer_follow_theme,
@@ -206,7 +202,6 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         one_line(&settings.disable_mode_next),
         settings.auto_check_updates,
         one_line(&settings.update_source),
-        one_line(&settings.ignored_update_version),
     );
     write_atomic(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }

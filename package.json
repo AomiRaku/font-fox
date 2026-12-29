@@ -14,8 +14,8 @@
     "third-party": "pwsh -NoProfile -File tools/gen-third-party.ps1",
     "tauri": "tauri",
     "tauri:dev": "cargo build --manifest-path src-tauri/Cargo.toml --bin fontfox-installer --bin fontfox-viewer --bin fontfox-elevator && pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile debug && tauri dev",
-    "tauri:build": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --bin fontfox-installer --bin fontfox-viewer --bin fontfox-elevator && pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile release && tauri build && node tools/rename-installer.mjs",
-    "tauri:build:exe": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release --bin fontfox-installer --bin fontfox-viewer --bin fontfox-elevator && pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile release && tauri build --no-bundle"
+    "tauri:build": "tauri build && node tools/rename-installer.mjs",
+    "tauri:build:exe": "tauri build --no-bundle && pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile release"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

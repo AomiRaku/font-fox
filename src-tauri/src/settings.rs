@@ -30,6 +30,13 @@ fn normalize_update_source(value: &str, fallback: &str) -> String {
     pick(value, &UPDATE_SOURCES, fallback)
 }
 
+fn resolve_update_source(value: &str, fallback: &str, allow_mirror: bool) -> String {
+    if !allow_mirror {
+        return fallback.to_string();
+    }
+    normalize_update_source(value, fallback)
+}
+
 fn normalize_language(value: &str, fallback: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -63,14 +70,21 @@ pub fn load() -> Settings {
     );
     settings.disable_mode_next =
         pick_optional_mode(&settings.disable_mode_next, &settings.disable_mode);
-    settings.update_source =
+    let normalized_source =
         normalize_update_source(&settings.update_source, &defaults.update_source);
+    let allow_mirror = crate::elevator::is_mainland_china_env();
+    let reset_update_source = !allow_mirror && normalized_source != defaults.update_source;
+    settings.update_source =
+        resolve_update_source(&normalized_source, &defaults.update_source, allow_mirror);
     settings.mica_mode = pick(&settings.mica_mode, &MICA_MODES, &defaults.mica_mode);
     settings.drop_action = pick(&settings.drop_action, &DROP_ACTIONS, &defaults.drop_action);
     if !crate::mica::is_supported() {
         settings.mica_mode = "off".to_string();
     }
     settings.language = normalize_language(&settings.language, &defaults.language);
+    if reset_update_source {
+        let _ = config::save(&settings);
+    }
     settings
 }
 
@@ -87,8 +101,11 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     );
     normalized.disable_mode_next =
         pick_optional_mode(&settings.disable_mode_next, &normalized.disable_mode);
-    normalized.update_source =
-        normalize_update_source(&settings.update_source, &defaults.update_source);
+    normalized.update_source = resolve_update_source(
+        &settings.update_source,
+        &defaults.update_source,
+        crate::elevator::is_mainland_china_env(),
+    );
     normalized.mica_mode = pick(&settings.mica_mode, &MICA_MODES, &defaults.mica_mode);
     normalized.drop_action = pick(&settings.drop_action, &DROP_ACTIONS, &defaults.drop_action);
     if !crate::mica::is_supported() {
@@ -122,5 +139,13 @@ mod tests {
         assert_eq!(normalize_update_source("mirror1", "github"), "mirror2");
         assert_eq!(normalize_update_source("mirror2", "github"), "mirror2");
         assert_eq!(normalize_update_source("other", "github"), "github");
+    }
+
+    #[test]
+    fn resets_mirror_source_outside_mainland_china() {
+        assert_eq!(resolve_update_source("mirror2", "github", true), "mirror2");
+        assert_eq!(resolve_update_source("mirror2", "github", false), "github");
+        assert_eq!(resolve_update_source("mirror", "github", false), "github");
+        assert_eq!(resolve_update_source("github", "github", false), "github");
     }
 }

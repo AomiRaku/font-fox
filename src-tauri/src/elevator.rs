@@ -116,6 +116,54 @@ fn fill_os_random(_buf: &mut [u8]) -> bool {
     false
 }
 
+/// 检测系统地区或系统时区是否为中国大陆（GeoID 45 / ISO2 "CN" 或时区键名 "China Standard Time"）。
+#[cfg(windows)]
+pub fn is_mainland_china_env() -> bool {
+    use windows_sys::Win32::Globalization::{
+        GetGeoInfoW, GetUserGeoID, GEOCLASS_NATION, GEO_ISO2,
+    };
+    use windows_sys::Win32::System::Time::{
+        GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
+    };
+
+    unsafe {
+        const GEOID_CHINA: i32 = 45;
+        let geo_id = GetUserGeoID(GEOCLASS_NATION);
+        if geo_id == GEOID_CHINA {
+            return true;
+        }
+        if geo_id != -1 {
+            let mut iso2 = [0u16; 8];
+            let len = GetGeoInfoW(geo_id, GEO_ISO2, iso2.as_mut_ptr(), iso2.len() as i32, 0);
+            if len > 0 {
+                let code = String::from_utf16_lossy(&iso2[..(len as usize).saturating_sub(1)]);
+                if code.eq_ignore_ascii_case("CN") {
+                    return true;
+                }
+            }
+        }
+
+        let mut dtzi: DYNAMIC_TIME_ZONE_INFORMATION = std::mem::zeroed();
+        if GetDynamicTimeZoneInformation(&mut dtzi) != u32::MAX {
+            let end = dtzi
+                .TimeZoneKeyName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dtzi.TimeZoneKeyName.len());
+            let tz = String::from_utf16_lossy(&dtzi.TimeZoneKeyName[..end]);
+            if tz.eq_ignore_ascii_case("China Standard Time") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn is_mainland_china_env() -> bool {
+    false
+}
+
 /// 去除 `canonicalize()` 产生的 `\\?\` verbatim 前缀。
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let raw = path.as_os_str().to_string_lossy();

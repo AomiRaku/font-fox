@@ -170,8 +170,6 @@ export interface Settings {
   autoCheckUpdates: boolean;
   /** 软件更新源。 */
   updateSource: UpdateSource;
-  /** 已选择“不提醒此版本”的版本号。 */
-  ignoredUpdateVersion: string;
   /** 字体禁用方式：windows（Inactive Fonts）或 dynamic（注销 + 隔离文件）。 */
   disableMode: DisableMode;
   /** 下次启动时应用的禁用方式；空串表示没有待应用变更。 */
@@ -335,7 +333,6 @@ export const DEFAULT_SETTINGS: Settings = {
   disableFontThumbnails: false,
   autoCheckUpdates: true,
   updateSource: "github",
-  ignoredUpdateVersion: "",
   detailOpen: true,
   autoDetail: false,
   dblClickShowDetail: false,

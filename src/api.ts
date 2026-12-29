@@ -215,6 +215,9 @@ export const api = {
   /** 当前 Windows 用户区域设置（BCP 47，例如 `zh-CN`）。 */
   systemLocale: () => invoke<string>("system_locale"),
 
+  /** 检测系统地区或系统时区是否为中国大陆，控制「更新来源」设置项显隐。 */
+  updateSourceAvailable: () => invoke<boolean>("update_source_available"),
+
   /** 检查最新 Release；没有新版本时返回 null。 */
   checkUpdate: (source: string) =>
     invoke<import("./types").UpdateInfo | null>("check_update", { source }),

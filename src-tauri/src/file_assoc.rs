@@ -564,6 +564,52 @@ pub fn set_viewer_associations(app_name: &str) -> Result<FileAssociationStatus, 
     Ok(status())
 }
 
+/// 将指定的一组受支持字体格式批量关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并按当前设置处理缩略图。
+pub fn set_viewer_associations_for_exts(
+    exts: &[&str],
+    app_name: &str,
+) -> Result<FileAssociationStatus, String> {
+    let mut specs = Vec::new();
+    for raw in exts {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let spec = find_format_spec(raw)?;
+        if !specs.iter().any(|s: &&FormatSpec| s.ext == spec.ext) {
+            specs.push(spec);
+        }
+    }
+    if specs.is_empty() {
+        return Ok(status());
+    }
+
+    let viewer_exe = crate::viewer::viewer_exe_path()?;
+    let cmd = open_command_for(&viewer_exe);
+    let display_name = if app_name.trim().is_empty() {
+        "FontFox Font Viewer"
+    } else {
+        app_name.trim()
+    };
+    let disable_thumbnails = crate::settings::load().disable_font_thumbnails;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (supported_types, file_assocs) = ensure_app_registration(&hkcu, &cmd, display_name)?;
+    for spec in specs {
+        register_format_spec(
+            &hkcu,
+            &viewer_exe,
+            &cmd,
+            &supported_types,
+            &file_assocs,
+            spec,
+            disable_thumbnails,
+        )?;
+    }
+
+    notify_shell_assoc_changed();
+    Ok(status())
+}
+
 /// 将单个受支持字体格式关联到同目录 `fontfox-viewer.exe`，写入对应格式图标并按当前设置处理缩略图。
 pub fn set_viewer_association(ext: &str, app_name: &str) -> Result<FileAssociationStatus, String> {
     let spec = find_format_spec(ext)?;

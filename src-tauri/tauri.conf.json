@@ -7,6 +7,7 @@
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "pwsh -NoProfile -ExecutionPolicy Bypass -File tools/apply-viewer-icon.ps1 -Profile release",
     "frontendDist": "../dist"
   },
   "app": {
@@ -31,6 +32,7 @@
     "license": "Apache-2.0",
     "licenseFile": "../LICENSE",
     "windows": {
+      "allowDowngrades": false,
       "minimumWebview2Version": "110.0.1587.0",
       "nsis": {
         "displayLanguageSelector": false,

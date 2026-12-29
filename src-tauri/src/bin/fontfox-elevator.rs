@@ -26,9 +26,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, FreeLibrary, GetLastError, BOOL, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HINSTANCE,
     HWND, LPARAM, LRESULT, RECT, SIZE, TRUE, WAIT_OBJECT_0, WPARAM,
 };
-use windows_sys::Win32::Globalization::{
-    GetGeoInfoW, GetUserDefaultLocaleName, GetUserGeoID, GEOCLASS_NATION, GEO_ISO2,
-};
+use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
     GetDC, GetDeviceCaps, GetTextExtentPoint32W, GetTextMetricsW, InvalidateRect, ReleaseDC,
@@ -53,9 +51,6 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::Time::{
-    GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
-};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateProcessW, CreateProcessWithTokenW, GetCurrentProcessId, GetExitCodeProcess,
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
@@ -99,7 +94,7 @@ const ID_BTN_TERTIARY: isize = 1004;
 const ID_LINK_LEFT: isize = 1005;
 
 const CLIENT_W: i32 = 460;
-const CLIENT_H: i32 = 178;
+const CLIENT_H: i32 = 192;
 
 const WINDOW_CLASS: &str = "FontFoxElevatorWindow";
 const MUTEX_DOWNLOAD: &str = "Local\\FontFoxElevatorDownload";
@@ -261,41 +256,6 @@ fn init_common_controls() {
     unsafe {
         InitCommonControlsEx(&icc);
     }
-}
-
-/// 检测系统地区或系统时区是否为中国大陆（GeoID 45 / ISO2 "CN" 或时区键名 "China Standard Time"）。
-fn is_mainland_china_env() -> bool {
-    unsafe {
-        const GEOID_CHINA: i32 = 45;
-        let geo_id = GetUserGeoID(GEOCLASS_NATION);
-        if geo_id == GEOID_CHINA {
-            return true;
-        }
-        if geo_id != -1 {
-            let mut iso2 = [0u16; 8];
-            let len = GetGeoInfoW(geo_id, GEO_ISO2, iso2.as_mut_ptr(), iso2.len() as i32, 0);
-            if len > 0 {
-                let code = String::from_utf16_lossy(&iso2[..(len as usize).saturating_sub(1)]);
-                if code.eq_ignore_ascii_case("CN") {
-                    return true;
-                }
-            }
-        }
-
-        let mut dtzi: DYNAMIC_TIME_ZONE_INFORMATION = std::mem::zeroed();
-        if GetDynamicTimeZoneInformation(&mut dtzi) != u32::MAX {
-            let end = dtzi
-                .TimeZoneKeyName
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(dtzi.TimeZoneKeyName.len());
-            let tz = String::from_utf16_lossy(&dtzi.TimeZoneKeyName[..end]);
-            if tz.eq_ignore_ascii_case("China Standard Time") {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn system_locale() -> String {
@@ -562,7 +522,7 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
         let title_text = strings.get("slowTitle", "Download Too Slow?");
         let body_text = strings.get(
             "slowBody",
-            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other > Advanced, switch the update source to “Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
+            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other, switch the update source to “Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
         );
         let ok_text = strings.get("btnOk", "OK");
 
@@ -1736,16 +1696,24 @@ fn spawn_download_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
                 unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
             }
             DownloadOutcome::Failed(_detail) => {
+                let body = if elevator::is_mainland_china_env() {
+                    shared.strings.get(
+                        "downloadFailedBodyCn",
+                        "Unable to download update. Check your network, use a VPN, or switch update source in FontFox settings.",
+                    )
+                } else {
+                    shared.strings.get(
+                        "downloadFailedBody",
+                        "Unable to download update. Check your network connection.",
+                    )
+                };
                 shared.set_ui(
                     hwnd,
                     Phase::DownloadFailed,
                     shared
                         .strings
                         .get("downloadFailedHeading", "Download failed"),
-                    shared.strings.get(
-                        "downloadFailedBody",
-                        "Unable to download update. Check your network, use a VPN, or switch update source in FontFox settings.",
-                    ),
+                    body,
                     Some(100),
                 );
                 shared.worker_running.store(false, Ordering::SeqCst);
@@ -2439,7 +2407,7 @@ impl WindowData {
             left: text_left,
             top: status_top,
             right: text_right,
-            bottom: footer_top - scale(36, self.dpi),
+            bottom: footer_top - scale(42, self.dpi),
         };
         let status_w = wide(&snap.status);
         DrawTextW(
@@ -2853,7 +2821,7 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
             + init_font_px * 2
             + scale(6, init_dpi)
             + init_font_px * 3
-            + scale(34, init_dpi);
+            + scale(48, init_dpi);
         let client_h = (content_min_h + init_footer_h).max(scale(CLIENT_H, init_dpi));
         let client_w = ((init_btn_min_w * 37) / 10).max(scale(CLIENT_W, init_dpi));
 
@@ -2901,7 +2869,7 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
             btn_primary: null_mut(),
             btn_secondary: null_mut(),
             btn_tertiary: null_mut(),
-            is_mainland_cn: is_mainland_china_env(),
+            is_mainland_cn: elevator::is_mainland_china_env(),
             marquee_on: false,
             primary_has_shield: false,
             phase: init_phase,

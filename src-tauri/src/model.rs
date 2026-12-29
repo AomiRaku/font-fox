@@ -218,9 +218,6 @@ pub struct Settings {
     /// 软件更新源：`github` 或 `mirror2`。
     #[serde(default = "default_update_source")]
     pub update_source: String,
-    /// 已选择「不提醒此版本」的版本号；空串表示没有。
-    #[serde(default)]
-    pub ignored_update_version: String,
     /// 右侧详情面板是否展开。
     #[serde(default = "default_true")]
     pub detail_open: bool,
@@ -293,7 +290,6 @@ impl Default for Settings {
             disable_font_thumbnails: false,
             auto_check_updates: true,
             update_source: default_update_source(),
-            ignored_update_version: String::new(),
             detail_open: true,
             auto_detail: false,
             dbl_click_show_detail: false,

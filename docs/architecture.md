@@ -43,11 +43,11 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `src-tauri/src/main.rs` | 主程序（`fontfox.exe`）入口；`--restore-fonts` 无窗口模式（卸载前恢复字体） |
+| `src-tauri/src/main.rs` | 主程序（`fontfox.exe`）入口；无窗口 CLI 模式：`--set-associations`（安装时关联选定格式）、`--clear-associations`（卸载时清理文件关联与缩略图覆写）、`--restore-fonts`（卸载前恢复停用字体） |
 | `src-tauri/src/bin/fontfox-installer.rs` | 独立安装模块（`fontfox-installer.exe`）入口；单实例激活、`--fontfox-elevated-install` 提权工作进程 |
 | `src-tauri/src/bin/fontfox-viewer.rs` | 独立字体查看器（`fontfox-viewer.exe`）入口 |
 | `src-tauri/src/bin/fontfox-elevator.rs` | 自动更新模块（`fontfox-elevator.exe`）纯 Win32 原生入口：禁止手动运行、WinHTTP 独立下载、下载完成重启提示、单次 UAC 提权接管、进程等待、静默安装、失败重试 / 手动安装兜底、普通用户权限重启主程序 |
-| `src-tauri/src/elevator.rs` | FontFox Elevator 一次性交接会话协议（下载 / 安装双模式）、随机令牌生成、校验消费、语言包解析（主程序与 Elevator 共用） |
+| `src-tauri/src/elevator.rs` | FontFox Elevator 一次性交接会话协议（下载 / 安装双模式）、随机令牌生成、校验消费、中国大陆地区/时区环境检测与语言包解析（主程序与 Elevator 共用） |
 | `src-tauri/src/lib.rs` | 主程序、安装程序与查看器的 Tauri 构建、动态窗口创建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
 | `src-tauri/src/commands.rs` | 全部 IPC 命令实现 |
 | `src-tauri/src/model.rs` | 数据模型与序列化 |
@@ -134,6 +134,7 @@
 | `load_language` | `id` | 解析后的语言包（含 `[meta] LanguageCode`） |
 | `list_languages` | — | exe 同级 `lang/*.ini` 的 `{ id, name, code }` 列表 |
 | `system_locale` | — | 当前 Windows 用户区域设置（BCP 47，如 `zh-CN`） |
+| `update_source_available` | — | 检测系统地区（GeoID 45 / ISO2 `CN`）或系统时区（`China Standard Time`）是否为中国大陆，用于控制「更新来源」设置项显隐 |
 | `check_update` | `source` | `UpdateInfo \| null`：最新版本、原始 release 正文 |
 | `release_notes` | `source`, `version` | 指定版本 Release 的原始正文 |
 | `start_update_download` | `source`, `version` | 写入一次性下载会话并以普通权限拉起 `fontfox-elevator.exe`（已有更新窗口时直接激活前置） |
@@ -176,7 +177,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`ignoredUpdateVersion`
+- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`
   （预览文字只在会话内，不写入配置）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。
@@ -195,4 +196,4 @@
 
 - 前端：`vite build` → `dist/`，由 Tauri 打包进应用资源。
 - 后端：`cargo build`（debug / release）编译 `fontfox.exe`、`fontfox-installer.exe`、`fontfox-viewer.exe` 与 `fontfox-elevator.exe`，`build.rs` 负责语言包兜底复制；`tools/apply-viewer-icon.ps1` 将 `src-tauri/icons/viewer.ico`（ID `32512`）、`src-tauri/icons/formats/*.ico`（8 个格式图标，ID `32520..32527`）以及 `.otc` / `.woff` / `.woff2` / `.fon` / `.fnt` 的多语言文件类型描述字符串表（`RT_STRING` ID `101..105`，供 `FriendlyTypeName` 跟随 Windows 系统语言解析）一并写入 `fontfox-viewer.exe`，并将 `src-tauri/icons/elevator.ico`（ID `32512`）写入 `fontfox-elevator.exe` 的 Win32 资源（保留各自原清单与版本信息），查看器窗口运行时同步加载 `src-tauri/icons/viewer.png`。
-- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe`、`fontfox-viewer.exe` 和 `fontfox-elevator.exe`。主程序与安装模块图标来自 `bundle.icon`，字体查看器及 8 个关联格式图标均内嵌于 `fontfox-viewer.exe`，自动更新模块图标来自 `src-tauri/icons/elevator.ico` 并内嵌于 `fontfox-elevator.exe`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前的字体恢复与卸载后的数据目录清理。
+- 安装包：`tauri build` 产出 NSIS（机器级安装），通过 `src-tauri/nsis/installer.nsi` 同时打包与卸载 `fontfox.exe`、`fontfox-installer.exe`、`fontfox-viewer.exe` 和 `fontfox-elevator.exe`（缺少任一模块直接中止打包），并在选择安装目录后提供「关联文件格式」向导页（默认勾选 `.ttf .otf .ttc .otc` 与 `.woff .woff2 .fnt .fon` 两组，`/UPDATE` 更新模式自动跳过以保留现有设置）。主程序与安装模块图标来自 `bundle.icon`，字体查看器及 8 个关联格式图标均内嵌于 `fontfox-viewer.exe`，自动更新模块图标来自 `src-tauri/icons/elevator.ico` 并内嵌于 `fontfox-elevator.exe`，安装器 / 卸载器图标由 `nsis.installerIcon` / `uninstallerIcon` 指定；`installer-hooks.nsh` 负责卸载前清理文件关联与恢复字体、卸载后按「删除应用程序数据」复选框清理 `%USERPROFILE%\.FontFox\`。
