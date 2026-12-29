@@ -16,7 +16,7 @@ import configuration from "@siemens/ix-icons/svg/configuration.svg?raw";
 import controlTextbox from "@siemens/ix-icons/svg/control-textbox.svg?raw";
 import documentIcon from "@siemens/ix-icons/svg/document.svg?raw";
 import documentInfo from "@siemens/ix-icons/svg/document-info.svg?raw";
-import documentLink from "@siemens/ix-icons/svg/document-link.svg?raw";
+import documentSuccess from "@siemens/ix-icons/svg/document-success.svg?raw";
 import documentBulk from "./assets/icons/document-bulk-filled.svg?raw";
 import reset from "@siemens/ix-icons/svg/reset.svg?raw";
 import dataTypeString from "@siemens/ix-icons/svg/data-type-string.svg?raw";
@@ -78,7 +78,7 @@ const SOURCES = {
   "control-textbox": controlTextbox,
   document: documentIcon,
   "document-info": documentInfo,
-  "document-link": documentLink,
+  "document-success": documentSuccess,
   "document-bulk": documentBulk,
   reset,
   "data-type-string": dataTypeString,

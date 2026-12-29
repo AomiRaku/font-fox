@@ -12,6 +12,7 @@ import {
   isContextMenuOpen,
   type MenuItem,
   openContextMenu,
+  repositionContextMenu,
 } from "./contextmenu";
 import { closeDropdown, createDropdown } from "./dropdown";
 import logoUrl from "../docs/img/Logo.svg?url";
@@ -19,6 +20,13 @@ import wordmarkLightUrl from "../docs/img/Text_L.svg?url";
 import wordmarkDarkUrl from "../docs/img/Text_D.svg?url";
 import { icon, mountIcons, type IconName } from "./icons";
 import { initMarquee, scheduleMarqueeSync } from "./marquee";
+import {
+  isGuideOpen,
+  openGuide,
+  unionElementRects,
+  type GuideRect,
+  type GuideStep,
+} from "./guide";
 import { applyStaticTranslations, languageCode, languageLabel, setLanguagePack, t } from "./i18n";
 import {
   closeAxesPanel,
@@ -2246,14 +2254,9 @@ function toggleGroupMenu(): void {
 
 /* ───────────────────────────── 「更多」菜单 ───────────────────────────── */
 
-function toggleMoreMenu(): void {
-  if (isContextMenuOpen(dom.more)) {
-    closeContextMenu();
-    return;
-  }
-  closeAllPopovers();
+function buildMoreMenuItems(): MenuItem[] {
   const activeMode = state.settings.theme;
-  const items: MenuItem[] = [
+  return [
     {
       label: t("more.install"),
       icon: "import",
@@ -2289,10 +2292,17 @@ function toggleMoreMenu(): void {
     },
     { label: t("more.settings"), icon: "cogwheel", run: () => openSettings() },
   ];
+}
 
+function toggleMoreMenu(): void {
+  if (isContextMenuOpen(dom.more)) {
+    closeContextMenu();
+    return;
+  }
+  closeAllPopovers();
   const anchor = dom.more.getBoundingClientRect();
   dom.more.classList.add("is-open");
-  openContextMenu(items, Math.max(8, Math.round(anchor.left)), Math.round(anchor.top - 6), {
+  openContextMenu(buildMoreMenuItems(), Math.max(8, Math.round(anchor.left)), Math.round(anchor.top - 6), {
     above: true,
     anchor: dom.more,
     menuClass: "ctx--more",
@@ -3287,7 +3297,7 @@ async function checkStartupUpdate(): Promise<void> {
     startupUpdate = update;
     syncTitlebarUpdate();
     if (!state.settings.autoCheckUpdates) return;
-    if (document.querySelector(".modal")) return;
+    if (document.querySelector(".modal") || isGuideOpen()) return;
     openUpdateDialog1(update);
   } catch {
     /* 启动检查失败不提示 */
@@ -3560,8 +3570,8 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const tabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
     { id: "appearance", label: t("settings.tabAppearance"), icon: "workspace" },
     { id: "behavior", label: t("settings.tabBehavior"), icon: "mouse-click" },
-    { id: "fileAssociation", label: t("settings.tabFileAssociation"), icon: "document-link" },
-    { id: "other", label: t("settings.tabOther"), icon: "more-menu" },
+    { id: "fileAssociation", label: t("settings.tabFileAssociation"), icon: "document-success" },
+    { id: "other", label: t("settings.tabOther"), icon: "configuration" },
   ];
 
   // 左侧分类栏 + 右侧主列（复用原 head / body / footer）
@@ -4221,6 +4231,15 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   cleanups.push(() => window.removeEventListener("focus", onOtherWindowFocus));
 
   const checkUpdateRow = row(t("settings.checkUpdate"), checkControl);
+  const resetGuideButton = el(
+    "button",
+    "btn btn--solid",
+    t("settings.reset"),
+  ) as HTMLButtonElement;
+  resetGuideButton.type = "button";
+  resetGuideButton.addEventListener("click", () => openResetGuideDialog(dismiss));
+  const resetGuideRow = row(t("settings.resetGuide"), resetGuideButton);
+
   const resetButton = el(
     "button",
     "btn btn--solid btn--danger",
@@ -4233,7 +4252,7 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   otherPane.append(
     section(t("settings.groupList"), [showRasterRow]),
     section(t("settings.groupUpdate"), [autoCheckRow, updateSourceRow, checkUpdateRow]),
-    section(t("settings.groupReset"), [resetRow]),
+    section(t("settings.groupReset"), [resetGuideRow, resetRow]),
   );
   if (initialTab !== "other") refreshUpdateSourceVisibility();
 
@@ -4410,6 +4429,378 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   presentModal(overlay, dismiss);
   close.focus();
 }
+/* ───────────────────────────── 首次使用指引 ───────────────────────────── */
+
+function saveOnboardingDone(done: boolean): void {
+  state.settings.onboardingDone = done;
+  if (suppressPersistence) return;
+  window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  saveDirty = false;
+  void api.saveSettings(state.settings).catch(() => undefined);
+}
+
+/** 选取第 5 / 6 步共用的示例字体行：优先视口内带启用开关的单个字体行，保证两步落在同一行。 */
+function findGuideSampleRow(): HTMLElement | null {
+  const vp = dom.viewport.getBoundingClientRect();
+  if (vp.width <= 0 || vp.height <= 0) return null;
+
+  const pick = (selector: string, requireSwitch: boolean): HTMLElement | null => {
+    const nodes = Array.from(dom.rows.querySelectorAll<HTMLElement>(selector));
+    let partial: HTMLElement | null = null;
+    for (const node of nodes) {
+      if (requireSwitch && !node.querySelector(".switch")) continue;
+      const r = node.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.top >= vp.top + 2 && r.bottom <= vp.bottom - 2) return node;
+      if (!partial && r.bottom > vp.top + 16 && r.top < vp.bottom - 16) {
+        partial = node;
+      }
+    }
+    return partial;
+  };
+
+  return (
+    pick(".row[data-id]", true) ??
+    pick(".row.row--family-head", true) ??
+    pick(".row[data-id]", false) ??
+    pick(".row.row--family-head", false)
+  );
+}
+
+function findGuideFontRowRect(): GuideRect | null {
+  const vp = dom.viewport.getBoundingClientRect();
+  if (vp.width <= 0 || vp.height <= 0) return null;
+
+  const target = findGuideSampleRow();
+  if (!target) {
+    return {
+      x: vp.left + 16,
+      y: vp.top + 16,
+      w: Math.min(480, Math.max(160, vp.width - 32)),
+      h: 76,
+    };
+  }
+
+  const r = target.getBoundingClientRect();
+  if (target.classList.contains("card")) {
+    const left = Math.max(vp.left + 4, r.left - 4);
+    const top = Math.max(vp.top + 4, r.top - 4);
+    const right = Math.min(vp.right - 4, r.right + 4);
+    const bottom = Math.min(vp.bottom - 4, r.bottom + 4);
+    return {
+      x: left,
+      y: top,
+      w: Math.max(40, right - left),
+      h: Math.max(40, bottom - top),
+    };
+  }
+
+  const top = Math.max(vp.top + 2, r.top);
+  const bottom = Math.min(vp.bottom - 2, r.bottom);
+  return {
+    x: vp.left + 6,
+    y: top,
+    w: Math.max(120, vp.width - 12),
+    h: Math.max(28, bottom - top),
+  };
+}
+
+function findGuideSwitchRect(): GuideRect | null {
+  const vp = dom.viewport.getBoundingClientRect();
+  if (vp.width <= 0 || vp.height <= 0) return null;
+
+  const sampleRow = findGuideSampleRow();
+  const sw = sampleRow?.querySelector<HTMLElement>(".switch") ?? null;
+  if (sw) {
+    const r = sw.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return {
+        x: r.left - 8,
+        y: r.top - 6,
+        w: r.width + 16,
+        h: r.height + 12,
+      };
+    }
+  }
+
+  const fallbackCell =
+    sampleRow?.querySelector<HTMLElement>(".cell--switch, .card__switch") ?? null;
+  if (fallbackCell) {
+    const r = fallbackCell.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      const top = Math.max(vp.top + 2, r.top);
+      const bottom = Math.min(vp.bottom - 2, r.bottom);
+      return {
+        x: r.left,
+        y: top,
+        w: Math.max(36, r.width),
+        h: Math.max(28, bottom - top),
+      };
+    }
+  }
+
+  const head = document.querySelector<HTMLElement>(
+    `.list-head[data-mode="${state.settings.viewMode}"] .col--switch`,
+  );
+  return unionElementRects([head], 6, 4);
+}
+
+/** 选取第 7 步展示多选与全选的可见行（最多 3 项，位于选中标记列框选范围内）。 */
+function findGuideSelectDemoRows(): HTMLElement[] {
+  const head = document.querySelector<HTMLElement>(
+    `.list-head[data-mode="${state.settings.viewMode}"]`,
+  );
+  const vp = dom.viewport.getBoundingClientRect();
+  if (!head || vp.width <= 0 || vp.height <= 0) return [];
+
+  const hr = head.getBoundingClientRect();
+  const isGrid = state.settings.viewMode === "grid";
+  const candidates = Array.from(
+    dom.rows.querySelectorAll<HTMLElement>(".row[data-id], .row.row--family-head:not(.row--expanded)"),
+  )
+    .map((node) => ({ node, rect: node.getBoundingClientRect() }))
+    .filter(({ rect }) => {
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      if (isGrid && rect.left > hr.left + 32) return false;
+      return rect.top >= hr.bottom - 4 && rect.top < vp.bottom - 16;
+    })
+    .sort((a, b) => a.rect.top - b.rect.top);
+
+  const picked: HTMLElement[] = [];
+  for (const { node, rect } of candidates) {
+    if (picked.length >= 3) break;
+    // 优先保证整行（宫格模式下保证左上角选中角标）落在视口内
+    const minVisibleBottom = isGrid ? rect.top + 28 : rect.bottom;
+    if (minVisibleBottom <= vp.bottom - 4 || picked.length === 0) {
+      picked.push(node);
+    }
+  }
+  return picked;
+}
+
+function findGuideSelectColumnRect(demoRows?: HTMLElement[]): GuideRect | null {
+  const head = document.querySelector<HTMLElement>(
+    `.list-head[data-mode="${state.settings.viewMode}"]`,
+  );
+  const headBtn = head?.querySelector<HTMLElement>(".list-head__select-all");
+  const vp = dom.viewport.getBoundingClientRect();
+  if (!head || !headBtn || vp.width <= 0 || vp.height <= 0) return null;
+
+  const hr = head.getBoundingClientRect();
+  const isGrid = state.settings.viewMode === "grid";
+  const y = hr.top + 2;
+  const rows = (demoRows && demoRows.length > 0 ? demoRows : findGuideSelectDemoRows()).filter(
+    (node) => node.isConnected,
+  );
+
+  let bottom = Math.min(vp.bottom - 12, hr.bottom + 180);
+  if (rows.length > 0) {
+    const lastRect = rows[rows.length - 1].getBoundingClientRect();
+    if (lastRect.height > 0) {
+      const targetBottom = isGrid ? lastRect.top + 28 : lastRect.bottom;
+      bottom = Math.min(vp.bottom - 4, Math.max(hr.bottom + 6, targetBottom));
+    }
+  }
+
+  const width = isGrid ? 34 : 24;
+  return {
+    x: hr.left + 4,
+    y,
+    w: width,
+    h: Math.max(28, bottom - y),
+  };
+}
+
+function launchOnboardingGuide(): void {
+  if (isGuideOpen() || modalStack.length > 0) return;
+  closeContextMenu(undefined, true);
+  if (isFilterMenuOpen()) closeFilterMenu();
+  closeGroupMenu();
+  closePreviewPopover(true);
+  closeAxesPanel();
+  closeDropdown();
+  hideFileDropOverlay();
+
+  let savedSelection: { ids: Set<string>; anchor: string | null } | null = null;
+  let selectDemoRows: HTMLElement[] = [];
+  const enterSelectDemo = (): void => {
+    if (!savedSelection) {
+      savedSelection = {
+        ids: new Set(state.selectedIds),
+        anchor: state.anchorId,
+      };
+    }
+    selectDemoRows = findGuideSelectDemoRows();
+    const demoIds = new Set<string>();
+    for (const node of selectDemoRows) {
+      const id = node.dataset.id;
+      if (id) {
+        demoIds.add(id);
+      } else if (node.dataset.familyKey) {
+        for (const member of familyMembersOfKey(node.dataset.familyKey)) {
+          demoIds.add(member.id);
+        }
+      }
+    }
+    state.selectedIds = demoIds;
+    state.anchorId = null;
+    syncRowSelection();
+    renderDetailPane();
+  };
+  const leaveSelectDemo = (): void => {
+    selectDemoRows = [];
+    if (!savedSelection) return;
+    state.selectedIds = savedSelection.ids;
+    state.anchorId = savedSelection.anchor;
+    savedSelection = null;
+    syncRowSelection();
+    renderDetailPane();
+  };
+
+  let guideMoreMenuEl: HTMLElement | null = null;
+  const openInertMoreMenu = (): void => {
+    const anchor = dom.more.getBoundingClientRect();
+    dom.more.classList.add("is-open");
+    guideMoreMenuEl = openContextMenu(
+      buildMoreMenuItems(),
+      Math.max(8, Math.round(anchor.left)),
+      Math.round(anchor.top - 6),
+      {
+        above: true,
+        anchor: dom.more,
+        menuClass: "ctx--more",
+        inert: true,
+        highlightIndex: 0,
+        onClose: () => {
+          dom.more.classList.remove("is-open");
+          guideMoreMenuEl = null;
+        },
+      },
+    );
+  };
+  const repositionInertMoreMenu = (): void => {
+    if (!guideMoreMenuEl) return;
+    const anchor = dom.more.getBoundingClientRect();
+    repositionContextMenu(Math.max(8, Math.round(anchor.left)), Math.round(anchor.top - 6), {
+      above: true,
+    });
+  };
+
+  const viewCluster = byId<HTMLElement>("view-cluster");
+  const steps: GuideStep[] = [
+    {
+      id: "view",
+      icon: "tiles",
+      title: t("guide.stepViewTitle"),
+      body: t("guide.stepViewBody"),
+      placement: "bottom-start",
+      getRect: () => unionElementRects([viewCluster], 4, 4),
+    },
+    {
+      id: "groupFilter",
+      icon: "filter-filled",
+      title: t("guide.stepFilterTitle"),
+      body: t("guide.stepFilterBody"),
+      placement: "bottom-start",
+      getRect: () => unionElementRects([dom.groupButton, dom.filter], 4, 4),
+    },
+    {
+      id: "preview",
+      icon: "control-textbox",
+      title: t("guide.stepPreviewTitle"),
+      body: t("guide.stepPreviewBody"),
+      placement: "bottom-start",
+      getRect: () => unionElementRects([dom.previewBtn], 4, 4),
+    },
+    {
+      id: "detail",
+      icon: "navigation-right",
+      title: t("guide.stepDetailTitle"),
+      body: t("guide.stepDetailBody"),
+      placement: "bottom-end",
+      getRect: () => unionElementRects([dom.detailToggle], 4, 4),
+    },
+    {
+      id: "dblClick",
+      icon: "open-external",
+      title: t("guide.stepDblClickTitle"),
+      body: t("guide.stepDblClickBody"),
+      tip: { icon: "mouse-click", text: t("guide.stepDblClickTip") },
+      placement: "bottom",
+      getRect: findGuideFontRowRect,
+    },
+    {
+      id: "toggle",
+      icon: "eye-filled",
+      title: t("guide.stepToggleTitle"),
+      body: t("guide.stepToggleBody"),
+      tip: { icon: "lock", text: t("guide.stepToggleTip") },
+      placement: "left",
+      getRect: findGuideSwitchRect,
+    },
+    {
+      id: "select",
+      icon: "checkboxes",
+      title: t("guide.stepSelectTitle"),
+      body: t("guide.stepSelectBody"),
+      tip: { icon: "more-menu", text: t("guide.stepSelectTip") },
+      placement: "right-start",
+      onEnter: enterSelectDemo,
+      onLeave: leaveSelectDemo,
+      getRect: () => findGuideSelectColumnRect(selectDemoRows),
+    },
+    {
+      id: "install",
+      icon: "import",
+      title: t("guide.stepInstallTitle"),
+      body: t("guide.stepInstallBody"),
+      tip: { icon: "import", text: t("guide.stepInstallTip") },
+      placement: "right-end",
+      onEnter: openInertMoreMenu,
+      onLayout: repositionInertMoreMenu,
+      onLeave: () => closeContextMenu(undefined, true),
+      getRect: () => unionElementRects([dom.more, guideMoreMenuEl], 4, 4),
+    },
+  ];
+
+  openGuide({
+    steps,
+    onToggleMaximize: () => void appWindow.toggleMaximize(),
+    onFinish: () => {
+      saveOnboardingDone(true);
+      syncMainDropEnabled();
+    },
+  });
+  syncMainDropEnabled();
+}
+
+function openResetGuideDialog(onConfirmStart?: () => void): void {
+  const shell = buildModal({ title: t("settings.resetGuide"), closable: false });
+  const { overlay, body, footer } = shell;
+  body.appendChild(el("p", "modal__lead", t("settings.resetGuideConfirm")));
+
+  const cancel = el("button", "btn btn--soft", t("delete.cancel")) as HTMLButtonElement;
+  cancel.type = "button";
+  const confirm = el("button", "btn btn--primary", t("settings.reset")) as HTMLButtonElement;
+  confirm.type = "button";
+  footer.append(cancel, confirm);
+
+  const dismiss = (): void => dismissModal(overlay);
+  cancel.addEventListener("click", dismiss);
+  confirm.addEventListener("click", () => {
+    dismiss();
+    onConfirmStart?.();
+    saveOnboardingDone(false);
+    window.setTimeout(() => {
+      if (modalStack.length === 0) launchOnboardingGuide();
+    }, 160);
+  });
+
+  presentModal(overlay, dismiss);
+  cancel.focus();
+}
+
 /* ───────────────────────────── 重置 FontFox ───────────────────────────── */
 
 let languageChangeSeq = 0;
@@ -5963,7 +6354,7 @@ let fileDropTitle: HTMLElement | null = null;
 let fileDropIconMode: "install" | "view" | null = null;
 
 function syncMainDropEnabled(): void {
-  const enabled = state.settings.dropAction !== "none" && modalStack.length === 0;
+  const enabled = state.settings.dropAction !== "none" && modalStack.length === 0 && !isGuideOpen();
   void api.setMainDropEnabled(enabled).catch(() => undefined);
 }
 
@@ -6303,11 +6694,14 @@ function bindEvents(): void {
       if (editable) return;
       // 其余位置一律阻止浏览器全选界面文字
       event.preventDefault();
-      if (document.querySelector(".modal")) return;
+      if (document.querySelector(".modal") || isGuideOpen()) return;
       selectAllVisible();
       return;
     }
-    if (document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")) {
+    if (
+      isGuideOpen() ||
+      document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")
+    ) {
       return;
     }
     if (editable) return;
@@ -6455,9 +6849,17 @@ async function boot(): Promise<void> {
   }
   // 对账禁用清单与隔离目录（不阻塞首屏）
   void checkDisabledFiles();
-  // 启动时静默检查更新；有新版本且未被忽略才弹窗
+  // 启动时静默检查更新；有新版本才弹窗
   if (state.settings.autoCheckUpdates) {
     void checkStartupUpdate();
+  }
+  // 首次启动展示功能指引（等启动遮罩淡出完成且无其他弹窗时启动）
+  if (!state.settings.onboardingDone) {
+    window.setTimeout(() => {
+      if (modalStack.length === 0 && !state.settings.onboardingDone) {
+        launchOnboardingGuide();
+      }
+    }, 280);
   }
 }
 

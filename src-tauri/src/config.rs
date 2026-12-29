@@ -146,6 +146,9 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "DisableModeNext") {
         settings.disable_mode_next = v.to_string();
     }
+    if let Some(v) = entry(&entries, "OnboardingDone") {
+        settings.onboarding_done = v.eq_ignore_ascii_case("true");
+    }
     settings
 }
 
@@ -181,7 +184,8 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          DisableMode={}\r\n\
          DisableModeNext={}\r\n\
          AutoCheckUpdates={}\r\n\
-         UpdateSource={}\r\n",
+         UpdateSource={}\r\n\
+         OnboardingDone={}\r\n",
         one_line(&settings.view_mode),
         one_line(&settings.theme),
         settings.viewer_follow_theme,
@@ -202,6 +206,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         one_line(&settings.disable_mode_next),
         settings.auto_check_updates,
         one_line(&settings.update_source),
+        settings.onboarding_done,
     );
     write_atomic(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }

@@ -29,6 +29,7 @@
 | `src/dropdown.ts` | 自定义下拉框 |
 | `src/scrollbar.ts` | 悬浮滚动条（不占轨道、可拖动、可常驻） |
 | `src/marquee.ts` | 超长单行文本动态柔边裁切与往复滚动（UI 类自动循环、项目类仅选中循环、滚到头隐藏柔边） |
+| `src/guide.ts` | 首次使用分步指引（SVG 镂空聚光灯、锚定卡片定位、窗口缩放追踪与键盘导航） |
 | `src/installer-app.ts` | 独立安装程序入口（`installer.html`）：主题、Mica、语言包、窗控与原生拖放桥接 |
 | `src/install.ts` | 字体安装向导界面（拖放区 + 来源选择、确认清单、高级选项、安装进度、重复/异常/取消交互、完成与详情） |
 | `src/viewer-app.ts` | 独立字体查看器入口（`viewer.html`）：主题、Mica、语言包、窗控、右键复制/输入菜单与原生拖放桥接 |
@@ -177,7 +178,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`
+- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`onboardingDone`
   （预览文字只在会话内，不写入配置）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。

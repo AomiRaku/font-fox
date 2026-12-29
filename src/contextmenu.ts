@@ -169,6 +169,26 @@ function openSubmenu(parent: HTMLElement, items: MenuItem[]): void {
   openSubmenuEl = menu;
 }
 
+/** 重新定位当前展开的弹出菜单（供窗口缩放时同步静态展示菜单位置）。 */
+export function repositionContextMenu(
+  x: number,
+  y: number,
+  options: { above?: boolean; alignRight?: boolean } = {},
+): HTMLElement | null {
+  if (!openMenu) return null;
+  const rect = openMenu.getBoundingClientRect();
+  const gap = 4;
+  const left = options.alignRight
+    ? x - rect.width
+    : Math.min(x, window.innerWidth - rect.width - gap);
+  const top = options.above
+    ? Math.max(gap, y - rect.height)
+    : Math.min(y, window.innerHeight - rect.height - gap);
+  openMenu.style.left = `${Math.round(Math.max(gap, left))}px`;
+  openMenu.style.top = `${Math.round(Math.max(gap, top))}px`;
+  return openMenu;
+}
+
 /** 在 (x, y) 处弹出菜单；越界时自动翻转，保证完整可见。 */
 export function openContextMenu(
   items: MenuItem[],
@@ -181,13 +201,20 @@ export function openContextMenu(
     note?: string;
     anchor?: HTMLElement;
     menuClass?: string;
+    /** 静态展示模式：禁止点击与自动关闭监听，仅由调用方显式关闭。 */
+    inert?: boolean;
+    /** 静态展示时高亮指定索引的菜单项。 */
+    highlightIndex?: number;
   } = {},
-): void {
+): HTMLElement | null {
   closeContextMenu(undefined, true);
-  if (items.length === 0) return;
+  if (items.length === 0) return null;
 
   const menu = document.createElement("div");
-  menu.className = options.menuClass ? `ctx ${options.menuClass}` : "ctx";
+  const classes = ["ctx"];
+  if (options.menuClass) classes.push(options.menuClass);
+  if (options.inert) classes.push("ctx--inert");
+  menu.className = classes.join(" ");
   menu.setAttribute("role", "menu");
 
   if (options.note) {
@@ -198,7 +225,8 @@ export function openContextMenu(
   }
 
   const hasChecks = items.some((item) => item.checked !== undefined);
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     if (item.dividerBefore) {
       const sep = document.createElement("div");
       sep.className = "ctx__sep";
@@ -220,7 +248,10 @@ export function openContextMenu(
       button.appendChild(arrow);
     }
     if (item.danger) button.classList.add("ctx__item--danger");
-    if (item.disabled) {
+    if (options.highlightIndex === i) button.classList.add("is-open");
+    if (options.inert) {
+      button.tabIndex = -1;
+    } else if (item.disabled) {
       button.disabled = true;
       button.addEventListener("mouseenter", () => closeSubmenu());
     } else if (item.children && item.children.length > 0) {
@@ -238,20 +269,20 @@ export function openContextMenu(
     menu.appendChild(button);
   }
 
-  menu.addEventListener("mouseleave", scheduleCloseSubmenu);
+  if (!options.inert) menu.addEventListener("mouseleave", scheduleCloseSubmenu);
   document.body.appendChild(menu);
 
   // 先量尺寸再落位，避免贴边溢出
-  const rect = menu.getBoundingClientRect();
-  const gap = 4;
-  const left = options.alignRight
-    ? x - rect.width
-    : Math.min(x, window.innerWidth - rect.width - gap);
-  const top = options.above
-    ? Math.max(gap, y - rect.height)
-    : Math.min(y, window.innerHeight - rect.height - gap);
-  menu.style.left = `${Math.round(Math.max(gap, left))}px`;
-  menu.style.top = `${Math.round(Math.max(gap, top))}px`;
+  openMenu = menu;
+  openMenuAnchor = options.anchor ?? null;
+  repositionContextMenu(x, y, options);
+
+  if (options.inert) {
+    cleanup = () => {
+      options.onClose?.();
+    };
+    return menu;
+  }
 
   const onPointerDown = (event: PointerEvent): void => {
     const target = event.target as Node | null;
@@ -298,4 +329,5 @@ export function openContextMenu(
   };
   openMenu = menu;
   openMenuAnchor = options.anchor ?? null;
+  return menu;
 }

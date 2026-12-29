@@ -254,6 +254,9 @@ pub struct Settings {
     /// 下次启动时要切换到的禁用方式；空串表示没有待应用变更。
     #[serde(default)]
     pub disable_mode_next: String,
+    /// 是否已完成首次使用指引。
+    #[serde(default)]
+    pub onboarding_done: bool,
 }
 
 fn default_mica_mode() -> String {
@@ -304,6 +307,7 @@ impl Default for Settings {
             row_hover: false,
             row_stripes: true,
             mica_mode: default_mica_mode(),
+            onboarding_done: false,
         }
     }
 }

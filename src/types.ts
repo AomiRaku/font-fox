@@ -180,6 +180,8 @@ export interface Settings {
   disableModeNext: DisableMode | "";
   /** 拖放文件到主窗口时执行的操作。 */
   dropAction: DropAction;
+  /** 是否已完成首次使用指引。 */
+  onboardingDone: boolean;
 }
 
 export type DropAction = "none" | "install" | "view";
@@ -348,6 +350,7 @@ export const DEFAULT_SETTINGS: Settings = {
   disableMode: "dynamic",
   disableModeNext: "",
   dropAction: "install",
+  onboardingDone: false,
 };
 
 const PROTECTION_KEYS: Record<Protection, string> = {
