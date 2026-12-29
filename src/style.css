@@ -5268,6 +5268,38 @@ html[data-focused="false"] .viewer-titlebar__title {
   height: var(--control-h);
 }
 
+.viewer-preview-field {
+  position: relative;
+  flex: 0 1 240px;
+  width: 240px;
+  min-width: 160px;
+  display: flex;
+  align-items: center;
+}
+
+.viewer-preview-field__icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.viewer-preview-field__icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.viewer-preview-field__input {
+  width: 100%;
+  padding-left: 30px;
+  padding-right: 26px;
+}
+
 .axes-popover.is-closing,
 .viewer-preview-popover.is-closing {
   pointer-events: none;

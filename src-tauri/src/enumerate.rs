@@ -3,7 +3,7 @@
 
 //! 字体枚举：注册表双源 + 文件系统 + `name` 表解析。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use rayon::prelude::*;
@@ -84,7 +84,7 @@ pub fn scan() -> FontListPayload {
 
     let inactive = InactiveSet::load();
 
-    let mut fonts: Vec<FontEntry> = raw
+    let fonts: Vec<FontEntry> = raw
         .par_iter()
         .map(|raw| {
             let display_name = registry::strip_type_suffix(&raw.value_name);
@@ -235,6 +235,8 @@ pub fn scan() -> FontListPayload {
         })
         .collect();
 
+    let mut fonts = dedup_same_scope_entries(fonts);
+
     fonts.sort_by(|a, b| {
         let ka = a.family.to_lowercase();
         let kb = b.family.to_lowercase();
@@ -246,5 +248,115 @@ pub fn scan() -> FontListPayload {
     FontListPayload {
         fonts,
         locked_files: errors,
+    }
+}
+
+/// 同一作用域内多条注册表值指向同一现存文件且解析到同一 face 时去重，
+/// 优先保留包含 `&` 的完整集合条目，其次保留更长的注册表值名；缺失文件残留项保留以便逐条清理。
+fn dedup_same_scope_entries(fonts: Vec<FontEntry>) -> Vec<FontEntry> {
+    fn prefer_candidate(candidate: &FontEntry, current: &FontEntry) -> bool {
+        let c_amp = candidate.value_name.contains('&');
+        let cur_amp = current.value_name.contains('&');
+        if c_amp != cur_amp {
+            return c_amp;
+        }
+        if candidate.value_name.len() != current.value_name.len() {
+            return candidate.value_name.len() > current.value_name.len();
+        }
+        candidate.value_name < current.value_name
+    }
+
+    let mut out: Vec<FontEntry> = Vec::with_capacity(fonts.len());
+    let mut seen: HashMap<(Scope, String, u32), usize> = HashMap::new();
+    for entry in fonts {
+        if !entry.exists {
+            out.push(entry);
+            continue;
+        }
+        let key = (entry.scope, entry.path.to_lowercase(), entry.face_index);
+        if let Some(&idx) = seen.get(&key) {
+            if prefer_candidate(&entry, &out[idx]) {
+                out[idx] = entry;
+            }
+        } else {
+            let idx = out.len();
+            seen.insert(key, idx);
+            out.push(entry);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(value_name: &str, path: &str, face_index: u32, exists: bool) -> FontEntry {
+        FontEntry {
+            id: format!("system:{}", value_name.to_lowercase()),
+            value_name: value_name.to_string(),
+            display_name: value_name.to_string(),
+            family: "微软雅黑".to_string(),
+            style: "Regular".to_string(),
+            full_name: "微软雅黑".to_string(),
+            language: "中文".to_string(),
+            languages: vec!["中文".to_string()],
+            variable: false,
+            weight_min: 0,
+            weight_max: 0,
+            monospace: false,
+            ligatures: false,
+            hinting: false,
+            layout_features: Vec::new(),
+            axes: Vec::new(),
+            face_index,
+            scope: Scope::System,
+            file_name: "msyh.ttc".to_string(),
+            path: path.to_string(),
+            exists,
+            size: 1024,
+            added_at: 0,
+            created_at: 0,
+            modified_at: 0,
+            format: "TrueType Collection".to_string(),
+            outline: "TrueType".to_string(),
+            signed: false,
+            families: vec!["微软雅黑".to_string()],
+            protected: true,
+            protection: Protection::System,
+            hidden: false,
+            requires_elevation: true,
+            version: String::new(),
+            copyright: String::new(),
+        }
+    }
+
+    #[test]
+    fn dedups_same_scope_same_file_and_face_preferring_collection_name() {
+        let kept = dedup_same_scope_entries(vec![
+            sample("Microsoft YaHei (TrueType)", r"C:\Windows\Fonts\msyh.ttc", 0, true),
+            sample(
+                "Microsoft YaHei & Microsoft YaHei UI (TrueType)",
+                r"C:\WINDOWS\Fonts\MSYH.TTC",
+                0,
+                true,
+            ),
+        ]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept[0].value_name,
+            "Microsoft YaHei & Microsoft YaHei UI (TrueType)"
+        );
+    }
+
+    #[test]
+    fn keeps_distinct_faces_and_missing_residue_entries() {
+        let kept = dedup_same_scope_entries(vec![
+            sample("Microsoft YaHei (TrueType)", r"C:\Windows\Fonts\msyh.ttc", 0, true),
+            sample("Microsoft YaHei UI (TrueType)", r"C:\Windows\Fonts\msyh.ttc", 1, true),
+            sample("Stale A (TrueType)", r"C:\Windows\Fonts\gone.ttf", 0, false),
+            sample("Stale B (TrueType)", r"C:\Windows\Fonts\gone.ttf", 0, false),
+        ]);
+        assert_eq!(kept.len(), 4);
     }
 }

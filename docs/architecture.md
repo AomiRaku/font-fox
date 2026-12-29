@@ -52,7 +52,7 @@
 | `src-tauri/src/lib.rs` | 主程序、安装程序与查看器的 Tauri 构建、动态窗口创建、插件与命令注册、启动时重试待清理文件、监听系统主题 |
 | `src-tauri/src/commands.rs` | 全部 IPC 命令实现 |
 | `src-tauri/src/model.rs` | 数据模型与序列化 |
-| `src-tauri/src/enumerate.rs` | 注册表枚举 → `FontEntry`，含文件元数据、保护判定与安装时间 |
+| `src-tauri/src/enumerate.rs` | 注册表枚举 → `FontEntry`，含文件元数据、跨作用域与同作用域同文件同 face 去重、保护判定与安装时间 |
 | `src-tauri/src/parse.rs` | `ttf-parser` 读取 `name` / `fvar` / `GSUB`，TTC face 匹配，支持解压后的 WOFF/WOFF2 字节流、`.fon` 与 BMFont `.fnt` 元信息 |
 | `src-tauri/src/raster.rs` | Windows `.fon`（NE / PE `RT_FONT` 容器）点阵及折线矢量字体的解析、元信息提取与预览栅格化 |
 | `src-tauri/src/bmfont.rs` | AngelCode BMFont（`.fnt`，二进制 `BMF\x03` / 文本 / XML）解析、元信息提取与同目录 PNG 图集预览栅格化 |
@@ -178,8 +178,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`onboardingDone`
-  （预览文字只在会话内，不写入配置）。
+- `config.ini`：`[general]` 存 `viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`onboardingDone`（预览文字只在会话内，不写入配置）；`[window]` 存主窗口与字体查看器上次的常规尺寸及最大化状态（`MainWindowWidth`、`MainWindowHeight`、`MainWindowMaximized`、`ViewerWindowWidth`、`ViewerWindowHeight`、`ViewerWindowMaximized`）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。
 - 配置与字体单在 `%USERPROFILE%\.FontFox\`，随用户数据删除；语言包在 exe 同级 `lang/`，随安装目录删除。

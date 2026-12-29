@@ -4,13 +4,46 @@
 //! 应用数据目录与配置读写，数据位于 `%USERPROFILE%\.FontFox\`。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::model::Settings;
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static SUPPRESS_WINDOW_SAVE: AtomicBool = AtomicBool::new(false);
+
+/// 单个可缩放窗口的记忆尺寸（逻辑像素）与最大化状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowBounds {
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl WindowBounds {
+    pub fn has_size(self) -> bool {
+        self.width >= 320 && self.height >= 240
+    }
+}
+
+/// 主窗口与字体查看器的记忆尺寸集合。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowState {
+    pub main: WindowBounds,
+    pub viewer: WindowBounds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    Main,
+    Viewer,
+}
+
+/// 重置用户数据后抑制退出阶段的窗口尺寸回写，避免重建配置目录。
+pub fn suppress_window_state_save() {
+    SUPPRESS_WINDOW_SAVE.store(true, Ordering::SeqCst);
+}
 
 /// 配置目录名。
 pub const DIR_NAME: &str = ".FontFox";
@@ -152,15 +185,46 @@ pub fn load() -> Settings {
     settings
 }
 
+fn parse_u32(entries: &[(String, String)], key: &str) -> u32 {
+    entry(entries, key)
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn parse_window_state(entries: &[(String, String)]) -> WindowState {
+    WindowState {
+        main: WindowBounds {
+            width: parse_u32(entries, "MainWindowWidth"),
+            height: parse_u32(entries, "MainWindowHeight"),
+            maximized: entry(entries, "MainWindowMaximized")
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+        },
+        viewer: WindowBounds {
+            width: parse_u32(entries, "ViewerWindowWidth"),
+            height: parse_u32(entries, "ViewerWindowHeight"),
+            maximized: entry(entries, "ViewerWindowMaximized")
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+        },
+    }
+}
+
+pub fn load_window_state() -> WindowState {
+    let Ok(text) = std::fs::read_to_string(config_file()) else {
+        return WindowState::default();
+    };
+    let entries = parse_ini(&text);
+    parse_window_state(&entries)
+}
+
 /// 单行化：INI 是逐行解析的，预览文字里的换行会破坏文件结构。
 fn one_line(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
 }
 
-pub fn save(settings: &Settings) -> Result<(), String> {
-    let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
-    let path = dir.join(CONFIG_FILE);
-    let text = format!(
+fn format_config(settings: &Settings, window: &WindowState) -> String {
+    format!(
         "; FontFox 配置\r\n\
          ; 卸载或迁移时直接删除本目录即可\r\n\
          \r\n\
@@ -185,7 +249,15 @@ pub fn save(settings: &Settings) -> Result<(), String> {
          DisableModeNext={}\r\n\
          AutoCheckUpdates={}\r\n\
          UpdateSource={}\r\n\
-         OnboardingDone={}\r\n",
+         OnboardingDone={}\r\n\
+         \r\n\
+         [window]\r\n\
+         MainWindowWidth={}\r\n\
+         MainWindowHeight={}\r\n\
+         MainWindowMaximized={}\r\n\
+         ViewerWindowWidth={}\r\n\
+         ViewerWindowHeight={}\r\n\
+         ViewerWindowMaximized={}\r\n",
         one_line(&settings.view_mode),
         one_line(&settings.theme),
         settings.viewer_follow_theme,
@@ -207,15 +279,57 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         settings.auto_check_updates,
         one_line(&settings.update_source),
         settings.onboarding_done,
-    );
-    write_atomic(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
+        window.main.width,
+        window.main.height,
+        window.main.maximized,
+        window.viewer.width,
+        window.viewer.height,
+        window.viewer.maximized,
+    )
 }
 
-/// 先写唯一临时文件再替换，并用锁串行化，避免并发保存竞态或半截配置。
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn save(settings: &Settings) -> Result<(), String> {
     let _guard = SAVE_LOCK
         .lock()
-        .map_err(|_| std::io::Error::other("config save lock poisoned"))?;
+        .map_err(|_| "config save lock poisoned".to_string())?;
+    let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
+    let path = dir.join(CONFIG_FILE);
+    let window = std::fs::read_to_string(&path)
+        .map(|text| parse_window_state(&parse_ini(&text)))
+        .unwrap_or_default();
+    let text = format_config(settings, &window);
+    write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
+}
+
+/// 仅更新 `[window]` 段落中对应窗口的记忆尺寸与最大化状态，保留现有 `[general]` 设置。
+pub fn save_window_bounds(kind: WindowKind, bounds: WindowBounds) -> Result<(), String> {
+    if SUPPRESS_WINDOW_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = SAVE_LOCK
+        .lock()
+        .map_err(|_| "config save lock poisoned".to_string())?;
+    if SUPPRESS_WINDOW_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
+    let path = dir.join(CONFIG_FILE);
+    let existing_text = std::fs::read_to_string(&path).ok();
+    let settings = load();
+    let mut window = existing_text
+        .as_deref()
+        .map(|text| parse_window_state(&parse_ini(text)))
+        .unwrap_or_default();
+    match kind {
+        WindowKind::Main => window.main = bounds,
+        WindowKind::Viewer => window.viewer = bounds,
+    }
+    let text = format_config(&settings, &window);
+    write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
+}
+
+/// 先写唯一临时文件再替换，调用方已持有 `SAVE_LOCK`，避免并发保存竞态或半截配置。
+fn write_atomic_unlocked(path: &Path, text: &str) -> std::io::Result<()> {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_file_name(format!("config.{}.{seq}.ini.tmp", std::process::id()));
     if let Err(err) = std::fs::write(&tmp, text.as_bytes()) {
@@ -249,5 +363,29 @@ mod tests {
         let dir = app_dir();
         assert!(dir.ends_with(DIR_NAME));
         assert!(config_file().ends_with(CONFIG_FILE));
+    }
+
+    #[test]
+    fn parses_window_bounds_from_ini() {
+        let entries = parse_ini(
+            "[general]\r\nTheme=dark\r\n[window]\r\nMainWindowWidth=1440\r\nMainWindowHeight=900\r\nMainWindowMaximized=true\r\nViewerWindowWidth=1100\r\nViewerWindowHeight=720\r\nViewerWindowMaximized=false\r\n",
+        );
+        let state = parse_window_state(&entries);
+        assert_eq!(
+            state.main,
+            WindowBounds {
+                width: 1440,
+                height: 900,
+                maximized: true,
+            }
+        );
+        assert_eq!(
+            state.viewer,
+            WindowBounds {
+                width: 1100,
+                height: 720,
+                maximized: false,
+            }
+        );
     }
 }

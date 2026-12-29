@@ -1241,6 +1241,7 @@ pub async fn move_quarantined_to_desktop() -> Result<usize, String> {
 /// 删除 `%USERPROFILE%\.FontFox\` 下的全部内容并恢复系统字体缩略图默认设置。
 #[tauri::command]
 pub async fn reset_user_data() -> Result<(), String> {
+    crate::config::suppress_window_state_save();
     crate::preview::clear_caches();
     tauri::async_runtime::spawn_blocking(|| {
         let _guard = crate::mode::lock_state()?;
@@ -1368,14 +1369,18 @@ pub async fn render_preview(
 pub fn reveal_window(window: tauri::Window) {
     let _ = window.unminimize();
     let _ = window.show();
+    if crate::take_start_maximized() {
+        let _ = window.maximize();
+    }
     let _ = window.set_focus();
+    let is_maximized = window.is_maximized().unwrap_or(false);
     if let Ok(hwnd) = window.hwnd() {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::Graphics::Gdi::{
             RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetClientRect, PostMessageW, SIZE_RESTORED, WM_SIZE,
+            GetClientRect, PostMessageW, SIZE_MAXIMIZED, SIZE_RESTORED, WM_SIZE,
         };
         unsafe {
             let mut rect: RECT = std::mem::zeroed();
@@ -1383,7 +1388,12 @@ pub fn reveal_window(window: tauri::Window) {
                 let w = (rect.right - rect.left).max(0) as usize;
                 let h = (rect.bottom - rect.top).max(0) as usize;
                 let lparam = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
-                PostMessageW(hwnd.0, WM_SIZE, SIZE_RESTORED as usize, lparam as isize);
+                let size_flag = if is_maximized {
+                    SIZE_MAXIMIZED
+                } else {
+                    SIZE_RESTORED
+                };
+                PostMessageW(hwnd.0, WM_SIZE, size_flag as usize, lparam as isize);
             }
             RedrawWindow(
                 hwnd.0,

@@ -98,8 +98,12 @@ public static class PeViewerResourceUpdater
                 attempt();
                 return;
             }
-            catch (Win32Exception ex) when (IsTransientLockError(ex.NativeErrorCode) && i + 1 < maxAttempts)
+            catch (Win32Exception ex)
             {
+                if (!IsTransientLockError(ex.NativeErrorCode) || i + 1 >= maxAttempts)
+                {
+                    throw;
+                }
                 Thread.Sleep(150 * (i + 1));
             }
         }

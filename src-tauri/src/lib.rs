@@ -35,7 +35,16 @@ pub mod update;
 pub mod viewer;
 pub mod webfont;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
 use commands::AppState;
+
+static START_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_start_maximized() -> bool {
+    START_MAXIMIZED.swap(false, Ordering::SeqCst)
+}
 
 pub fn run() {
     // 提权子进程分支必须在 Tauri 初始化之前处理：它没有 WebView 窗口。
@@ -57,8 +66,13 @@ pub fn run() {
         .manage(AppState::default())
         .manage(main_drop_state)
         .setup(move |app| {
-            let ((init_w, init_h), (min_w, min_h)) =
-                resolve_window_size(app, (1346.0, 944.0), (1120.0, 760.0));
+            let ((init_w, init_h), (min_w, min_h), initial_bounds) =
+                resolve_remembered_window_size(
+                    app,
+                    config::WindowKind::Main,
+                    (1346.0, 944.0),
+                    (1120.0, 760.0),
+                );
             let window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -84,11 +98,12 @@ pub fn run() {
                 viewer::record_main_hwnd(hwnd.0 as isize);
                 file_drop::install(hwnd.0, app.handle().clone(), main_drop_flag);
             }
-            window.on_window_event(|event| {
-                if matches!(event, tauri::WindowEvent::Destroyed) {
-                    viewer::clear_main_hwnd();
-                }
-            });
+            attach_window_size_memory(
+                &window,
+                config::WindowKind::Main,
+                initial_bounds,
+                Some(viewer::clear_main_hwnd),
+            );
 
             // 上次会话中被 GDI 锁定的字体文件，在这里Retry清理。
             std::thread::spawn(delete::retry_pending);
@@ -290,8 +305,13 @@ pub fn run_viewer() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(viewer_state)
         .setup(move |app| {
-            let ((init_w, init_h), (min_w, min_h)) =
-                resolve_window_size(app, (1320.0, 820.0), (840.0, 560.0));
+            let ((init_w, init_h), (min_w, min_h), initial_bounds) =
+                resolve_remembered_window_size(
+                    app,
+                    config::WindowKind::Viewer,
+                    (1320.0, 820.0),
+                    (840.0, 560.0),
+                );
             let mut builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "viewer",
@@ -327,6 +347,7 @@ pub fn run_viewer() {
                 );
             }
 
+            attach_window_size_memory(&window, config::WindowKind::Viewer, initial_bounds, None);
             theme::spawn_watcher(app.handle().clone());
             Ok(())
         })
@@ -561,6 +582,118 @@ fn clamp_window_size(
     let (w, min_w) = clamp_axis(target.0, min.0, work_area.0);
     let (h, min_h) = clamp_axis(target.1, min.1, work_area.1);
     ((w, h), (min_w, min_h))
+}
+
+fn resolve_remembered_window_size(
+    app: &tauri::App,
+    kind: config::WindowKind,
+    default: (f64, f64),
+    min: (f64, f64),
+) -> ((f64, f64), (f64, f64), config::WindowBounds) {
+    let saved_state = config::load_window_state();
+    let saved = match kind {
+        config::WindowKind::Main => saved_state.main,
+        config::WindowKind::Viewer => saved_state.viewer,
+    };
+    let target = if saved.has_size() {
+        (saved.width as f64, saved.height as f64)
+    } else {
+        default
+    };
+    let ((init_w, init_h), (min_w, min_h)) = resolve_window_size(app, target, min);
+    let bounds = config::WindowBounds {
+        width: init_w.round().max(1.0) as u32,
+        height: init_h.round().max(1.0) as u32,
+        maximized: saved.maximized,
+    };
+    ((init_w, init_h), (min_w, min_h), bounds)
+}
+
+/// 监听窗口尺寸与最大化状态变化，防抖持久化并在关闭时即时落盘。
+fn attach_window_size_memory(
+    window: &tauri::WebviewWindow,
+    kind: config::WindowKind,
+    initial: config::WindowBounds,
+    on_destroy: Option<fn()>,
+) {
+    if initial.maximized {
+        START_MAXIMIZED.store(true, Ordering::SeqCst);
+    }
+    let bounds = Arc::new(Mutex::new(initial));
+    let save_seq = Arc::new(AtomicU64::new(0));
+    let flushed = Arc::new(AtomicBool::new(false));
+    let win_handle = window.clone();
+
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::Resized(size) => {
+            if size.width == 0 || size.height == 0 {
+                return;
+            }
+            if !win_handle.is_visible().unwrap_or(false)
+                || win_handle.is_minimized().unwrap_or(false)
+            {
+                return;
+            }
+            let is_max = win_handle.is_maximized().unwrap_or(false);
+            let next = {
+                let Ok(mut guard) = bounds.lock() else {
+                    return;
+                };
+                let prev = *guard;
+                guard.maximized = is_max;
+                if !is_max {
+                    let scale = win_handle.scale_factor().unwrap_or(1.0).max(0.5);
+                    let w = (size.width as f64 / scale).round() as u32;
+                    let h = (size.height as f64 / scale).round() as u32;
+                    if w >= 320 && h >= 240 {
+                        guard.width = w;
+                        guard.height = h;
+                    }
+                }
+                if *guard == prev {
+                    None
+                } else {
+                    Some(*guard)
+                }
+            };
+            if let Some(snapshot) = next {
+                let seq = save_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let seq_ref = Arc::clone(&save_seq);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(450));
+                    if seq_ref.load(Ordering::SeqCst) == seq {
+                        let _ = config::save_window_bounds(kind, snapshot);
+                    }
+                });
+            }
+        }
+        tauri::WindowEvent::CloseRequested { .. } => {
+            flushed.store(true, Ordering::SeqCst);
+            let snapshot = {
+                let Ok(mut guard) = bounds.lock() else {
+                    return;
+                };
+                if win_handle.is_visible().unwrap_or(false)
+                    && !win_handle.is_minimized().unwrap_or(false)
+                {
+                    guard.maximized = win_handle.is_maximized().unwrap_or(guard.maximized);
+                }
+                *guard
+            };
+            let _ = config::save_window_bounds(kind, snapshot);
+        }
+        tauri::WindowEvent::Destroyed => {
+            if !flushed.swap(true, Ordering::SeqCst) {
+                if let Ok(guard) = bounds.lock() {
+                    let _ = config::save_window_bounds(kind, *guard);
+                }
+            }
+            if let Some(cb) = on_destroy {
+                cb();
+            }
+        }
+        _ => {}
+    });
 }
 
 fn resolve_window_size(

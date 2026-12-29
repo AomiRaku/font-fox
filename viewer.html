@@ -95,7 +95,7 @@
 
       <div id="viewer-body" class="viewer-body">
         <div class="viewer-main">
-          <div class="toolbar viewer-toolbar">
+          <div id="viewer-toolbar" class="toolbar viewer-toolbar">
             <button
               id="viewer-install"
               class="btn btn--solid viewer-toolbar__install"
@@ -108,10 +108,38 @@
 
             <div id="viewer-face-slot" class="viewer-face-slot" hidden></div>
 
+            <div id="viewer-preview-field" class="viewer-preview-field">
+              <span class="icon-slot viewer-preview-field__icon" data-icon="control-textbox"></span>
+              <input
+                id="viewer-preview-input"
+                class="input viewer-preview-field__input"
+                type="text"
+                maxlength="512"
+                spellcheck="false"
+                autocomplete="off"
+                disabled
+                data-i18n-placeholder="toolbar.previewInput"
+                data-i18n-aria="toolbar.previewLabel"
+                placeholder="输入预览文字"
+                aria-label="预览文字"
+              />
+              <button
+                id="viewer-preview-clear"
+                class="field__clear"
+                type="button"
+                hidden
+                data-i18n-aria="toolbar.clearPreview"
+                aria-label="清空预览文字"
+              >
+                <span class="icon-slot" data-icon="close"></span>
+              </button>
+            </div>
+
             <button
               id="viewer-preview-btn"
               class="icon-btn"
               type="button"
+              hidden
               disabled
               aria-haspopup="dialog"
               aria-expanded="false"

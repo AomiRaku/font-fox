@@ -224,10 +224,14 @@ export function mountViewer(host: ViewerHost): ViewerController {
     sidebarOpenLabel: byId<HTMLElement>("viewer-sidebar-open-label"),
     sidebarCloseBtn: byId<HTMLButtonElement>("viewer-sidebar-close"),
     menuBtn: byId<HTMLButtonElement>("viewer-menu"),
+    toolbar: byId<HTMLElement>("viewer-toolbar"),
     installBtn: byId<HTMLButtonElement>("viewer-install"),
     installLabel: byId<HTMLElement>("viewer-install-label"),
     faceSlot: byId<HTMLElement>("viewer-face-slot"),
     axesBtn: byId<HTMLButtonElement>("viewer-axes"),
+    previewField: byId<HTMLElement>("viewer-preview-field"),
+    previewInput: byId<HTMLInputElement>("viewer-preview-input"),
+    previewClear: byId<HTMLButtonElement>("viewer-preview-clear"),
     previewBtn: byId<HTMLButtonElement>("viewer-preview-btn"),
     prevBtn: byId<HTMLButtonElement>("viewer-prev"),
     nextBtn: byId<HTMLButtonElement>("viewer-next"),
@@ -266,6 +270,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
   let axesCleanup: (() => void) | null = null;
   let previewPopover: HTMLElement | null = null;
   let previewPopoverCleanup: (() => void) | null = null;
+  let previewCompact = false;
 
   attachOverlayScrollbar(dom.canvas);
 
@@ -304,6 +309,72 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
   const syncPreviewButton = (): void => {
     dom.previewBtn.classList.toggle("is-active", previewText.length > 0);
+    if (dom.previewInput.value !== previewText) {
+      dom.previewInput.value = previewText;
+    }
+    dom.previewClear.hidden = previewText.length === 0;
+  };
+
+  /** 按工具栏可用宽度决定预览文字直接显示文本框还是折叠为图标按钮（带 16px 滞回避免边界抖动）。 */
+  const syncPreviewLayout = (): void => {
+    const toolbarW = dom.toolbar.clientWidth;
+    if (toolbarW <= 0) return;
+
+    const PREVIEW_MIN_W = 160;
+    const PREVIEW_EXPAND_W = 176;
+    const TOOLBAR_PAD_X = 16;
+    const GAP = 8;
+
+    let usedWidth = 0;
+    let visibleCount = 0;
+    for (const child of Array.from(dom.toolbar.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === dom.previewField || child === dom.previewBtn) continue;
+      if (child.hidden) continue;
+      visibleCount += 1;
+      if (child.classList.contains("toolbar__spacer")) continue;
+      if (child === dom.faceSlot) {
+        // 使用未挤压时的自然首选宽度（上限 240px），确保空间不足时优先折叠预览框
+        const label = child.querySelector<HTMLElement>(".dropdown__label");
+        const natural = label ? Math.ceil(label.scrollWidth) + 42 : child.getBoundingClientRect().width;
+        usedWidth += Math.min(240, Math.max(88, natural));
+      } else {
+        usedWidth += Math.ceil(child.getBoundingClientRect().width);
+      }
+    }
+    // 加上预览控件自身占用的 1 个 flex 项
+    visibleCount += 1;
+    const totalGaps = Math.max(0, visibleCount - 1) * GAP;
+    const available = toolbarW - TOOLBAR_PAD_X - totalGaps - usedWidth;
+
+    const nextCompact = previewCompact
+      ? available < PREVIEW_EXPAND_W
+      : available < PREVIEW_MIN_W;
+    if (nextCompact === previewCompact) {
+      dom.previewField.hidden = previewCompact;
+      dom.previewBtn.hidden = !previewCompact;
+      return;
+    }
+
+    const popoverInput = previewPopover?.querySelector<HTMLInputElement>("input") ?? null;
+    const wasPopoverFocused = popoverInput !== null && document.activeElement === popoverInput;
+    const selStart = wasPopoverFocused ? popoverInput.selectionStart : null;
+    const selEnd = wasPopoverFocused ? popoverInput.selectionEnd : null;
+
+    previewCompact = nextCompact;
+    dom.previewField.hidden = previewCompact;
+    dom.previewBtn.hidden = !previewCompact;
+    syncPreviewButton();
+
+    if (!previewCompact) {
+      closePreviewPopover(true);
+      if (wasPopoverFocused && !dom.previewInput.disabled) {
+        dom.previewInput.focus();
+        if (selStart !== null && selEnd !== null) {
+          dom.previewInput.setSelectionRange(selStart, selEnd);
+        }
+      }
+    }
   };
 
   const syncTitle = (): void => {
@@ -351,6 +422,8 @@ export function mountViewer(host: ViewerHost): ViewerController {
     }
     if (!font || loadingOverlayVisible) {
       dom.previewBtn.disabled = true;
+      dom.previewInput.disabled = true;
+      dom.previewClear.disabled = true;
       if (!font) {
         closeDropdown();
         dom.faceSlot.hidden = true;
@@ -364,6 +437,8 @@ export function mountViewer(host: ViewerHost): ViewerController {
     } else {
       dom.axesBtn.disabled = false;
       dom.previewBtn.disabled = false;
+      dom.previewInput.disabled = false;
+      dom.previewClear.disabled = false;
 
       closeDropdown();
       if (font.faces.length > 1) {
@@ -402,6 +477,8 @@ export function mountViewer(host: ViewerHost): ViewerController {
     dom.nextBtn.disabled = !canNext;
     dom.prevBtn.title = t("viewer.prevHint");
     dom.nextBtn.title = t("viewer.nextHint");
+    syncPreviewButton();
+    syncPreviewLayout();
   };
 
   const viewerMain = dom.canvas.parentElement as HTMLElement;
@@ -1603,10 +1680,43 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const canvasObserver = new ResizeObserver(scheduleWidthCheck);
   canvasObserver.observe(dom.canvas);
 
+  const toolbarObserver = new ResizeObserver(() => syncPreviewLayout());
+  toolbarObserver.observe(dom.toolbar);
+
+  host.bindInputMenu(dom.previewInput);
+  dom.previewInput.addEventListener("input", () => {
+    previewText = dom.previewInput.value;
+    syncPreviewButton();
+    window.clearTimeout(inputDebounce);
+    inputDebounce = window.setTimeout(() => renderPreviewContent(false), 100);
+  });
+  dom.previewInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dom.previewInput.blur();
+    } else if (event.key === "Enter") {
+      if (inputDebounce) {
+        window.clearTimeout(inputDebounce);
+        inputDebounce = 0;
+        renderPreviewContent(false);
+      }
+    }
+  });
+  dom.previewClear.addEventListener("click", () => {
+    previewText = "";
+    dom.previewInput.value = "";
+    syncPreviewButton();
+    window.clearTimeout(inputDebounce);
+    inputDebounce = 0;
+    dom.previewInput.focus();
+    renderPreviewContent(false);
+  });
+
   const setSidebarOpen = (open: boolean): void => {
     if (sidebarOpen === open) return;
     sidebarOpen = open;
     syncSidebarVisibility();
+    syncPreviewLayout();
     host.onSidebarOpenChange(open);
   };
 
