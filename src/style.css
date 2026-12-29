@@ -759,7 +759,7 @@ html[data-maximized="true"] .icon-restore {
   background: transparent;
 }
 
-/* 全选时显示与选中标记同宽的小方块；悬停时同样的方块半透明 */
+/* 全选时显示与选中标记同宽的品牌色小方块；未全选时常态 10% 透明常驻，悬停加重至 32% */
 .list-head__select-all::after {
   content: "";
   position: absolute;
@@ -769,11 +769,14 @@ html[data-maximized="true"] .icon-restore {
   width: var(--indicator-w);
   height: var(--indicator-w);
   background: var(--brand);
-  opacity: 0;
+  opacity: 0.1;
+  transition:
+    opacity 50ms ease-out,
+    background-color 50ms ease-out;
 }
 
 .list-head__select-all:not(.is-all-selected):hover::after {
-  opacity: 0.1;
+  opacity: 0.32;
 }
 
 .list-head__select-all.is-all-selected::after {
