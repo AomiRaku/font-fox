@@ -3099,8 +3099,8 @@ html[data-focused="false"] .brand__logo {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* 品牌区已占满工具栏高度，导航首项与列表表头对齐 */
-  padding: 0 var(--sp-3) var(--sp-3);
+  /* 品牌区已占满工具栏高度，导航首项与列表表头对齐；左右 8px 外边距与字体单区对齐 */
+  padding: 0 var(--sp-2) var(--sp-3);
 }
 
 .sidebar__item {
@@ -3117,6 +3117,10 @@ html[data-focused="false"] .brand__logo {
   font-size: var(--fs-base);
   text-align: left;
   cursor: default;
+}
+
+.sidebar .sidebar__item {
+  padding: 0 var(--sp-3);
 }
 
 /* 字体单名称比导航项小一号 */
@@ -3200,8 +3204,8 @@ html[data-focused="false"] .brand__logo {
   gap: 2px;
   position: relative;
   overflow-y: auto;
-  /* 左右留白与导航区一致，右侧数量才能和上方导航项对齐 */
-  padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
+  /* 左右 8px 外边距与上方导航区及底部「更多」完全对齐 */
+  padding: var(--sp-1) var(--sp-2);
   scrollbar-width: none;
 }
 
@@ -3210,10 +3214,10 @@ html[data-focused="false"] .brand__logo {
   height: 0;
 }
 
-.sidebar__item--sub {
+.sidebar .sidebar__item--sub {
   height: 32px;
   flex: 0 0 auto;
-  padding-left: calc(var(--sp-2) + 1px);
+  padding: 0 var(--sp-3) 0 calc(var(--sp-2) + 1px);
 }
 
 .sidebar__item--sub.is-dragging {
@@ -3222,8 +3226,8 @@ html[data-focused="false"] .brand__logo {
 
 .collection-drop-line {
   position: absolute;
-  left: calc(var(--sp-2) + var(--sp-2));
-  right: calc(var(--sp-3) + var(--sp-2));
+  left: var(--sp-4);
+  right: var(--sp-4);
   height: 2px;
   border-radius: 1px;
   background: var(--ink);
@@ -3288,7 +3292,7 @@ html[data-focused="false"] .brand__logo {
   margin-top: auto;
   display: flex;
   flex-direction: column;
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  padding: var(--sp-2) var(--sp-2) var(--sp-3);
 }
 
 /* 详情面板收起：宽度归零，列表平滑占满 */

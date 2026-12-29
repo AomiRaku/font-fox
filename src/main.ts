@@ -2266,7 +2266,6 @@ function toggleMoreMenu(): void {
         });
       },
     },
-    { label: t("more.refresh"), icon: "refresh", run: () => void rescanWithToast() },
     {
       label: t("viewer.themeMode"),
       icon: themeIconFor(activeMode),
@@ -5703,7 +5702,7 @@ function rowMenuItems(entries: FontEntry[], includeEmptyFileSection = false): Me
   return items;
 }
 
-/** 工具栏「操作」菜单：上方与字体右键菜单一致，分割线下方追加全部选择 / 反向选择 / 取消选择。 */
+/** 工具栏「操作」菜单：上方与字体右键菜单一致，下方依次追加选择区与「重新扫描」。 */
 function toolbarActionsMenuItems(): MenuItem[] {
   const entries = selectedEntries();
   const items = rowMenuItems(entries, true);
@@ -5729,6 +5728,12 @@ function toolbarActionsMenuItems(): MenuItem[] {
       icon: "checkboxes-empty",
       disabled: state.selectedIds.size === 0,
       run: () => clearSelection(),
+    },
+    {
+      label: t("more.refresh"),
+      icon: "refresh",
+      dividerBefore: true,
+      run: () => void rescanWithToast(),
     },
   );
   return items;
