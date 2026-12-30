@@ -510,19 +510,19 @@ pub fn set_theme(theme: String) -> Result<(), String> {
         "system" | "light" | "dark" => theme,
         _ => return Err(format!("Unsupported theme mode: {theme}")),
     };
-    let mut current = settings_store::load();
-    if current.viewer_follow_theme {
-        current.theme = normalized.clone();
-    }
-    current.viewer_theme = normalized;
-    settings_store::save(&current)
+    settings_store::update(|current| {
+        if current.viewer_follow_theme {
+            current.theme = normalized.clone();
+        }
+        current.viewer_theme = normalized;
+    })
 }
 
 #[tauri::command]
 pub fn set_viewer_sidebar_open(open: bool) -> Result<(), String> {
-    let mut current = settings_store::load();
-    current.viewer_sidebar_open = open;
-    settings_store::save(&current)
+    settings_store::update(|current| {
+        current.viewer_sidebar_open = open;
+    })
 }
 
 #[tauri::command]
@@ -549,6 +549,8 @@ pub fn launch_installer(
     app: tauri::AppHandle,
     paths: Option<Vec<String>>,
 ) -> Result<(), String> {
+    // 释放主程序预览 mmap，避免安装程序覆盖字体或清理旧隔离副本时受本进程映射占用
+    crate::preview::clear_caches();
     crate::install::launch_installer(app, paths.unwrap_or_default())
 }
 
@@ -603,9 +605,9 @@ pub fn clear_viewer_association(
 #[tauri::command]
 pub fn set_font_thumbnails_disabled(disabled: bool) -> Result<(), String> {
     crate::file_assoc::set_font_thumbnails_disabled(disabled)?;
-    let mut settings = crate::settings::load();
-    settings.disable_font_thumbnails = disabled;
-    crate::settings::save(&settings)
+    settings_store::update(|current| {
+        current.disable_font_thumbnails = disabled;
+    })
 }
 
 #[tauri::command]
@@ -1194,7 +1196,7 @@ fn set_disable_mode_sync(mode: String) -> Result<ModeSwitchReport, String> {
         errors: Vec::new(),
     })
 }
-/// 启动时对账：隔离目录里多出来的文件、清单里丢失的文件。
+/// 启动时对账：隔离目录里多出来的文件、清单里丢失的文件、自动合并恢复的重复安装字体数。
 #[tauri::command]
 pub async fn reconcile_disabled(force: Option<bool>) -> crate::mode::ReconcileReport {
     // 基础模式下不使用隔离目录，直接返回空结果，避免误报；重置流程强制完整对账
@@ -1202,14 +1204,19 @@ pub async fn reconcile_disabled(force: Option<bool>) -> crate::mode::ReconcileRe
         return crate::mode::ReconcileReport {
             extra: Vec::new(),
             missing: Vec::new(),
+            reinstalled_count: 0,
         };
     }
-    tauri::async_runtime::spawn_blocking(crate::mode::reconcile)
-        .await
-        .unwrap_or(crate::mode::ReconcileReport {
-            extra: Vec::new(),
-            missing: Vec::new(),
-        })
+    tauri::async_runtime::spawn_blocking(|| {
+        let _guard = crate::mode::lock_state().ok();
+        crate::mode::reconcile()
+    })
+    .await
+    .unwrap_or(crate::mode::ReconcileReport {
+        extra: Vec::new(),
+        missing: Vec::new(),
+        reinstalled_count: 0,
+    })
 }
 
 /// 重置流程：恢复全部已停用字体（动态隔离 + Inactive Fonts）。

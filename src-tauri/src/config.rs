@@ -154,74 +154,70 @@ fn entry<'a>(entries: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-pub fn load() -> Settings {
+fn parse_settings(entries: &[(String, String)]) -> Settings {
     let mut settings = Settings::default();
-    let Ok(text) = std::fs::read_to_string(config_file()) else {
-        return settings;
-    };
-    let entries = parse_ini(&text);
 
-    if let Some(v) = entry(&entries, "ViewMode") {
+    if let Some(v) = entry(entries, "ViewMode") {
         settings.view_mode = v.to_string();
     }
-    if let Some(v) = entry(&entries, "Theme") {
+    if let Some(v) = entry(entries, "Theme") {
         settings.theme = v.to_string();
     }
-    if let Some(v) = entry(&entries, "ViewerFollowTheme") {
+    if let Some(v) = entry(entries, "ViewerFollowTheme") {
         settings.viewer_follow_theme = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "ViewerTheme") {
+    if let Some(v) = entry(entries, "ViewerTheme") {
         settings.viewer_theme = v.to_string();
     } else {
         settings.viewer_theme = settings.theme.clone();
     }
-    if let Some(v) = entry(&entries, "ViewerSidebarOpen") {
+    if let Some(v) = entry(entries, "ViewerSidebarOpen") {
         settings.viewer_sidebar_open = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "Language") {
+    if let Some(v) = entry(entries, "Language") {
         settings.language = v.to_string();
     }
-    if let Some(v) = entry(&entries, "ShowRasterFonts") {
+    if let Some(v) = entry(entries, "ShowRasterFonts") {
         settings.show_raster_fonts = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "DisableFontThumbnails") {
+    if let Some(v) = entry(entries, "DisableFontThumbnails") {
         settings.disable_font_thumbnails = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "AutoCheckUpdates") {
+    if let Some(v) = entry(entries, "AutoCheckUpdates") {
         settings.auto_check_updates = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "UpdateSource") {
+    if let Some(v) = entry(entries, "UpdateSource") {
         settings.update_source = v.to_string();
     }
-    if let Some(v) = entry(&entries, "UpdateDismissedDate") {
+    if let Some(v) = entry(entries, "UpdateDismissedDate") {
         settings.update_dismissed_date = v.to_string();
     }
     // 预览文字只存在于本次会话，启动时为空。
     settings.preview_text = String::new();
-    if let Some(v) = entry(&entries, "DetailOpen") {
+    if let Some(v) = entry(entries, "DetailOpen") {
         settings.detail_open = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "AutoDetail") {
+    if let Some(v) = entry(entries, "AutoDetail") {
         settings.auto_detail = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "DblClickShowDetail") {
+    if let Some(v) = entry(entries, "DblClickShowDetail") {
         settings.dbl_click_show_detail = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "DropAction") {
+    if let Some(v) = entry(entries, "DropAction") {
         settings.drop_action = v.to_string();
     }
-    if let Some(v) = entry(&entries, "DevTools") {
+    if let Some(v) = entry(entries, "DevTools") {
         settings.dev_tools = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "RowHover") {
+    if let Some(v) = entry(entries, "RowHover") {
         settings.row_hover = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "RowStripes") {
+    if let Some(v) = entry(entries, "RowStripes") {
         settings.row_stripes = v.eq_ignore_ascii_case("true");
     }
-    if let Some(v) = entry(&entries, "MicaMode") {
+    if let Some(v) = entry(entries, "MicaMode") {
         settings.mica_mode = v.to_string();
-    } else if let Some(v) = entry(&entries, "SidebarMica") {
+    } else if let Some(v) = entry(entries, "SidebarMica") {
         settings.mica_mode = if v.eq_ignore_ascii_case("true") {
             "sidebar"
         } else {
@@ -229,16 +225,41 @@ pub fn load() -> Settings {
         }
         .to_string();
     }
-    if let Some(v) = entry(&entries, "DisableMode") {
+    if let Some(v) = entry(entries, "DisableMode") {
         settings.disable_mode = v.to_string();
     }
-    if let Some(v) = entry(&entries, "DisableModeNext") {
+    if let Some(v) = entry(entries, "DisableModeNext") {
         settings.disable_mode_next = v.to_string();
     }
-    if let Some(v) = entry(&entries, "OnboardingDone") {
+    if let Some(v) = entry(entries, "OnboardingDone") {
         settings.onboarding_done = v.eq_ignore_ascii_case("true");
     }
     settings
+}
+
+/// 在已持有配置锁的前提下读取并解析 `config.ini`；仅文件不存在时返回空项，避免短时 I/O 失败覆盖现有配置。
+fn read_entries_checked(path: &Path) -> Result<Vec<(String, String)>, String> {
+    for attempt in 0..5u32 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return Ok(parse_ini(&text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err)
+                if matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33))
+                    && attempt + 1 < 5 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(attempt + 1)));
+            }
+            Err(err) => return Err(format!("Unable to read config: {err}")),
+        }
+    }
+    Err("Unable to read config: sharing conflict".to_string())
+}
+
+pub fn load() -> Settings {
+    let Ok(entries) = read_entries_checked(&config_file()) else {
+        return Settings::default();
+    };
+    parse_settings(&entries)
 }
 
 fn parse_u32(entries: &[(String, String)], key: &str) -> u32 {
@@ -267,10 +288,9 @@ fn parse_window_state(entries: &[(String, String)]) -> WindowState {
 }
 
 pub fn load_window_state() -> WindowState {
-    let Ok(text) = std::fs::read_to_string(config_file()) else {
+    let Ok(entries) = read_entries_checked(&config_file()) else {
         return WindowState::default();
     };
-    let entries = parse_ini(&text);
     parse_window_state(&entries)
 }
 
@@ -348,17 +368,6 @@ fn format_config(settings: &Settings, window: &WindowState, viewer_launch_count:
     )
 }
 
-fn read_aux_state(path: &Path) -> (WindowState, u32) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (WindowState::default(), 0);
-    };
-    let entries = parse_ini(&text);
-    (
-        parse_window_state(&entries),
-        parse_u32(&entries, "ViewerLaunchCount"),
-    )
-}
-
 pub fn save(settings: &Settings) -> Result<(), String> {
     if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(());
@@ -366,14 +375,44 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "config save lock poisoned".to_string())?;
-    let _xproc = CrossProcessLock::acquire();
+    let _xproc = CrossProcessLock::acquire()
+        .ok_or_else(|| "Unable to acquire config lock".to_string())?;
     if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(());
     }
     let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
     let path = dir.join(CONFIG_FILE);
-    let (window, viewer_launch_count) = read_aux_state(&path);
+    let entries = read_entries_checked(&path)?;
+    let window = parse_window_state(&entries);
+    let viewer_launch_count = parse_u32(&entries, "ViewerLaunchCount");
     let text = format_config(settings, &window, viewer_launch_count);
+    write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
+}
+
+/// 在进程内与跨进程配置锁保护下执行读-改-写，避免多窗口并发修改相互覆盖。
+pub fn update_settings<F>(mutate: F) -> Result<(), String>
+where
+    F: FnOnce(&mut Settings),
+{
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = SAVE_LOCK
+        .lock()
+        .map_err(|_| "config save lock poisoned".to_string())?;
+    let _xproc = CrossProcessLock::acquire()
+        .ok_or_else(|| "Unable to acquire config lock".to_string())?;
+    if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
+    let path = dir.join(CONFIG_FILE);
+    let entries = read_entries_checked(&path)?;
+    let mut settings = parse_settings(&entries);
+    mutate(&mut settings);
+    let window = parse_window_state(&entries);
+    let viewer_launch_count = parse_u32(&entries, "ViewerLaunchCount");
+    let text = format_config(&settings, &window, viewer_launch_count);
     write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }
 
@@ -385,14 +424,17 @@ pub fn save_window_bounds(kind: WindowKind, bounds: WindowBounds) -> Result<(), 
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "config save lock poisoned".to_string())?;
-    let _xproc = CrossProcessLock::acquire();
+    let _xproc = CrossProcessLock::acquire()
+        .ok_or_else(|| "Unable to acquire config lock".to_string())?;
     if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(());
     }
     let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
     let path = dir.join(CONFIG_FILE);
-    let settings = load();
-    let (mut window, viewer_launch_count) = read_aux_state(&path);
+    let entries = read_entries_checked(&path)?;
+    let settings = parse_settings(&entries);
+    let mut window = parse_window_state(&entries);
+    let viewer_launch_count = parse_u32(&entries, "ViewerLaunchCount");
     match kind {
         WindowKind::Main => window.main = bounds,
         WindowKind::Viewer => window.viewer = bounds,
@@ -409,14 +451,17 @@ pub fn increment_viewer_launch_count() -> Result<u32, String> {
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "config save lock poisoned".to_string())?;
-    let _xproc = CrossProcessLock::acquire();
+    let _xproc = CrossProcessLock::acquire()
+        .ok_or_else(|| "Unable to acquire config lock".to_string())?;
     if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(0);
     }
     let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
     let path = dir.join(CONFIG_FILE);
-    let settings = load();
-    let (window, current) = read_aux_state(&path);
+    let entries = read_entries_checked(&path)?;
+    let settings = parse_settings(&entries);
+    let window = parse_window_state(&entries);
+    let current = parse_u32(&entries, "ViewerLaunchCount");
     let next = current.saturating_add(1);
     let text = format_config(&settings, &window, next);
     write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))?;
@@ -431,14 +476,16 @@ pub fn reset_viewer_launch_count() -> Result<(), String> {
     let _guard = SAVE_LOCK
         .lock()
         .map_err(|_| "config save lock poisoned".to_string())?;
-    let _xproc = CrossProcessLock::acquire();
+    let _xproc = CrossProcessLock::acquire()
+        .ok_or_else(|| "Unable to acquire config lock".to_string())?;
     if SUPPRESS_CONFIG_SAVE.load(Ordering::SeqCst) {
         return Ok(());
     }
     let dir = ensure_dir().map_err(|e| format!("Unable to create config directory: {}", e))?;
     let path = dir.join(CONFIG_FILE);
-    let settings = load();
-    let (window, _) = read_aux_state(&path);
+    let entries = read_entries_checked(&path)?;
+    let settings = parse_settings(&entries);
+    let window = parse_window_state(&entries);
     let text = format_config(&settings, &window, 0);
     write_atomic_unlocked(&path, &text).map_err(|e| format!("Unable to write config: {}", e))
 }

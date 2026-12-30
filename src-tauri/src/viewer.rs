@@ -327,7 +327,13 @@ fn is_installable_ext(ext: &str) -> bool {
 
 fn normalize_path_key(path: &Path) -> String {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    resolved.to_string_lossy().to_lowercase()
+    let raw = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or(raw);
+    stripped.to_lowercase()
 }
 
 /// 自然排序：忽略大小写，连续数字按数值比较，保证 `Font2 < Font10`。
@@ -445,12 +451,13 @@ pub fn peek_font_names(paths: &[String]) -> Vec<(String, String)> {
     out
 }
 
-/// 判断字体文件是否已位于 Windows 系统或当前用户字体安装目录中。
+/// 判断字体文件是否已位于 Windows 系统字体目录、当前用户字体目录或 FontFox 停用字体目录中。
 fn is_in_installed_font_dir(path: &Path) -> bool {
     let file_key = normalize_path_key(path);
     let dirs = [
         crate::registry::system_font_dir(),
         crate::registry::user_font_dir(),
+        crate::mode::quarantine_dir(),
     ];
     dirs.into_iter().any(|dir| {
         let mut dir_key = normalize_path_key(&dir);
@@ -697,6 +704,8 @@ mod tests {
     fn detects_installed_system_font_dir() {
         let sys_font = crate::registry::system_font_dir().join("arial.ttf");
         assert!(is_in_installed_font_dir(&sys_font));
+        let disabled_font = crate::mode::quarantine_dir().join("demo.ttf");
+        assert!(is_in_installed_font_dir(&disabled_font));
         let external = std::env::temp_dir().join("fontfox-external-test.ttf");
         assert!(!is_in_installed_font_dir(&external));
     }

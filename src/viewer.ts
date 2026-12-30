@@ -23,6 +23,7 @@ import { el, formatBytes, formatDateTime } from "./rows";
 import {
   attachOverlayScrollbar,
   detachOverlayScrollbar,
+  refreshAllOverlayScrollbars,
   refreshOverlayScrollbar,
 } from "./scrollbar";
 import {
@@ -404,6 +405,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
       dom.sidebarOpenBtn.classList.add("is-entering");
     }
     dom.sidebarOpenBtn.setAttribute("aria-expanded", String(sidebarOpen));
+    refreshAllOverlayScrollbars();
   };
 
   const syncToolbar = (): void => {
@@ -444,6 +446,10 @@ export function mountViewer(host: ViewerHost): ViewerController {
         closeAxesPopover();
         closePreviewPopover();
       } else {
+        closeDropdown();
+        for (const btn of dom.faceSlot.querySelectorAll<HTMLButtonElement>("button")) {
+          btn.disabled = true;
+        }
         dom.axesBtn.disabled = true;
       }
     } else {
@@ -560,6 +566,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
 
   const showLoadingCanvas = (): void => {
     renderSeq += 1;
+    clearPendingRender();
     beginLoadingIndicator(true);
   };
 
@@ -1155,12 +1162,14 @@ export function mountViewer(host: ViewerHost): ViewerController {
     if (idx < 0 || idx >= entries.length) return;
     const seq = ++loadSeq;
     renderSeq += 1;
+    clearPendingRender();
     window.clearTimeout(inputDebounce);
     window.clearTimeout(resizeDebounce);
     const target = entries[idx];
     activeIndex = idx;
     closeDropdown();
     closeAxesPopover();
+    closePreviewPopover();
     if (activeTab === "directory") renderSidebarDirectory(true);
     beginLoadingIndicator(false);
 
@@ -1201,10 +1210,12 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const switchFace = async (path: string, faceIndex: number): Promise<void> => {
     const seq = ++loadSeq;
     renderSeq += 1;
+    clearPendingRender();
     window.clearTimeout(inputDebounce);
     window.clearTimeout(resizeDebounce);
     closeDropdown();
     closeAxesPopover();
+    closePreviewPopover();
     beginLoadingIndicator(false);
     try {
       const info = await api.inspectViewerFont(path, faceIndex);
@@ -1242,10 +1253,12 @@ export function mountViewer(host: ViewerHost): ViewerController {
   ): Promise<void> => {
     const seq = ++loadSeq;
     renderSeq += 1;
+    clearPendingRender();
     window.clearTimeout(inputDebounce);
     window.clearTimeout(resizeDebounce);
     closeDropdown();
     closeAxesPopover();
+    closePreviewPopover();
     beginLoadingIndicator(false);
     try {
       const result = await api.openViewerTarget(path, options);
@@ -1450,6 +1463,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     };
 
     const startDrag = (event: PointerEvent, jump: boolean): void => {
+      if (event.button !== 0) return;
       event.preventDefault();
       dragging = true;
       slider.classList.add("is-dragging");
@@ -1757,6 +1771,9 @@ export function mountViewer(host: ViewerHost): ViewerController {
     host.onSidebarOpenChange(open);
   };
 
+  dom.sidebar.addEventListener("transitionend", () => {
+    refreshAllOverlayScrollbars();
+  });
   dom.sidebarOpenBtn.addEventListener("animationend", () => {
     dom.sidebarOpenBtn.classList.remove("is-entering");
   });

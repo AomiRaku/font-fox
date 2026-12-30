@@ -160,6 +160,7 @@ export const api = {
     invoke<{
       extra: Array<{ path: string; fileName: string; family: string; style: string }>;
       missing: Array<{ id: string; family: string; style: string }>;
+      reinstalledCount: number;
     }>("reconcile_disabled", { force: true }),
 
   /** 重置流程：恢复全部已停用字体。 */
@@ -184,6 +185,7 @@ export const api = {
     invoke<{
       extra: Array<{ path: string; fileName: string; family: string; style: string }>;
       missing: Array<{ id: string; family: string; style: string }>;
+      reinstalledCount: number;
     }>("reconcile_disabled"),
 
   /** 把多出来的隔离文件加入禁用清单。 */

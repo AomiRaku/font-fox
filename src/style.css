@@ -2541,6 +2541,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
   display: grid;
   place-items: center;
   padding: var(--sp-6);
+  pointer-events: none;
   /* 背景压暗与面板淡出同步：0.1s */
   background-color: transparent;
   transition: background-color 100ms ease-out;
@@ -2548,6 +2549,7 @@ html[data-theme="dark"] .detail__slider-track:hover .detail__slider-fill {
 
 .modal--in {
   background-color: var(--overlay);
+  pointer-events: auto;
 }
 
 .modal__drag-region {
@@ -5872,7 +5874,7 @@ html[data-row-hover="on"] .viewer-dir-item:hover:not(.is-selected) {
   padding: var(--sp-4);
   background: var(--bg-raised);
   border: 1px solid var(--popover-line);
-  border-radius: 3px;
+  border-radius: var(--menu-radius);
   box-shadow: var(--shadow-menu);
   transition: transform 240ms cubic-bezier(.2, 0, 0, 1);
   will-change: transform;

@@ -105,7 +105,7 @@ pub fn load() -> Settings {
     settings
 }
 
-pub fn save(settings: &Settings) -> Result<(), String> {
+fn normalize(settings: &Settings) -> Settings {
     let defaults = Settings::default();
     let mut normalized = settings.clone();
     normalized.view_mode = pick(&settings.view_mode, &VIEW_MODES, &defaults.view_mode);
@@ -130,7 +130,24 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         normalized.mica_mode = "off".to_string();
     }
     normalized.language = normalize_language(&normalized.language, &defaults.language);
+    normalized
+}
+
+pub fn save(settings: &Settings) -> Result<(), String> {
+    let normalized = normalize(settings);
     config::save(&normalized)
+}
+
+/// 在配置锁保护下执行局部字段更新并归一化写回。
+pub fn update<F>(mutate: F) -> Result<(), String>
+where
+    F: FnOnce(&mut Settings),
+{
+    config::update_settings(|current| {
+        let mut normalized = normalize(current);
+        mutate(&mut normalized);
+        *current = normalize(&normalized);
+    })
 }
 
 #[cfg(test)]

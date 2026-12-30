@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use elevator::{ElevatorMode, ElevatorSession};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FreeLibrary, GetLastError, BOOL, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HINSTANCE,
-    HWND, LPARAM, LRESULT, RECT, SIZE, TRUE, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, GetLastError, BOOL, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HINSTANCE, HWND, LPARAM,
+    LRESULT, RECT, SIZE, TRUE, WAIT_OBJECT_0, WPARAM,
 };
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -51,7 +51,7 @@ use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateProcessW, CreateProcessWithTokenW, GetCurrentProcessId, GetExitCodeProcess,
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
@@ -123,11 +123,11 @@ fn scale(value: i32, dpi: u32) -> i32 {
     ((value as i64 * dpi as i64 + 48) / 96) as i32
 }
 
-/// 启用 Per-Monitor V2 DPI 感知（动态加载以兼容较旧 Windows 10 版本）。
+/// 启用 Per-Monitor V2 DPI 感知（动态查找导出函数以兼容较旧 Windows 10 版本）。
 fn enable_dpi_awareness() {
     unsafe {
         let user32_name = wide("user32.dll");
-        let user32 = LoadLibraryW(user32_name.as_ptr());
+        let user32 = GetModuleHandleW(user32_name.as_ptr());
         if !user32.is_null() {
             type SetDpiCtxFn = unsafe extern "system" fn(isize) -> BOOL;
             if let Some(proc) = GetProcAddress(
@@ -136,7 +136,6 @@ fn enable_dpi_awareness() {
             ) {
                 let func: SetDpiCtxFn = std::mem::transmute(proc);
                 if func(-4) != 0 {
-                    FreeLibrary(user32);
                     return;
                 }
             }
@@ -147,7 +146,6 @@ fn enable_dpi_awareness() {
                 let func: SetDpiAwareFn = std::mem::transmute(proc);
                 func();
             }
-            FreeLibrary(user32);
         }
     }
 }
@@ -155,7 +153,7 @@ fn enable_dpi_awareness() {
 fn window_dpi(hwnd: HWND) -> u32 {
     unsafe {
         let user32_name = wide("user32.dll");
-        let user32 = LoadLibraryW(user32_name.as_ptr());
+        let user32 = GetModuleHandleW(user32_name.as_ptr());
         if !user32.is_null() {
             type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
             let dpi = if let Some(proc) =
@@ -166,7 +164,6 @@ fn window_dpi(hwnd: HWND) -> u32 {
             } else {
                 0
             };
-            FreeLibrary(user32);
             if dpi >= 72 {
                 return dpi;
             }
@@ -194,7 +191,7 @@ fn system_message_font(dpi: u32) -> LOGFONTW {
         ncm.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
 
         let user32_name = wide("user32.dll");
-        let user32 = LoadLibraryW(user32_name.as_ptr());
+        let user32 = GetModuleHandleW(user32_name.as_ptr());
         if !user32.is_null() {
             type SpiForDpiFn =
                 unsafe extern "system" fn(u32, u32, *mut c_void, u32, u32) -> BOOL;
@@ -211,11 +208,9 @@ fn system_message_font(dpi: u32) -> LOGFONTW {
                 ) != 0
                     && ncm.lfMessageFont.lfHeight != 0
                 {
-                    FreeLibrary(user32);
                     return ncm.lfMessageFont;
                 }
             }
-            FreeLibrary(user32);
         }
 
         if SystemParametersInfoW(
@@ -422,42 +417,46 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
         if ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
-        let st = &mut *ptr;
         match msg {
             WM_ERASEBKGND => 1,
-            WM_CTLCOLORBTN => st.footer_brush as LRESULT,
+            WM_CTLCOLORBTN => (*ptr).footer_brush as LRESULT,
             WM_CTLCOLORSTATIC => {
+                let brush = (*ptr).bg_brush;
                 SetBkMode(wparam as HDC, TRANSPARENT as i32);
-                st.bg_brush as LRESULT
+                brush as LRESULT
             }
             WM_PAINT => {
+                let (footer_h, bg_brush, divider_brush, footer_brush) = {
+                    let st = &*ptr;
+                    (st.footer_h, st.bg_brush, st.divider_brush, st.footer_brush)
+                };
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 if !hdc.is_null() {
                     let mut client: RECT = std::mem::zeroed();
                     GetClientRect(hwnd, &mut client);
-                    let footer_top = (client.bottom - st.footer_h).max(0);
+                    let footer_top = (client.bottom - footer_h).max(0);
                     let top_rc = RECT {
                         left: client.left,
                         top: client.top,
                         right: client.right,
                         bottom: footer_top,
                     };
-                    FillRect(hdc, &top_rc, st.bg_brush);
+                    FillRect(hdc, &top_rc, bg_brush);
                     let div_rc = RECT {
                         left: client.left,
                         top: footer_top,
                         right: client.right,
                         bottom: footer_top + 1,
                     };
-                    FillRect(hdc, &div_rc, st.divider_brush);
+                    FillRect(hdc, &div_rc, divider_brush);
                     let footer_rc = RECT {
                         left: client.left,
                         top: footer_top + 1,
                         right: client.right,
                         bottom: client.bottom,
                     };
-                    FillRect(hdc, &footer_rc, st.footer_brush);
+                    FillRect(hdc, &footer_rc, footer_brush);
                     EndPaint(hwnd, &ps);
                 }
                 0
@@ -465,9 +464,8 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
             WM_NOTIFY => {
                 if lparam != 0 {
                     let nm = &*(lparam as *const NMHDR);
-                    if nm.hwndFrom == st.link_hwnd
-                        && (nm.code == NM_CLICK || nm.code == NM_RETURN)
-                    {
+                    let link_hwnd = (*ptr).link_hwnd;
+                    if nm.hwndFrom == link_hwnd && (nm.code == NM_CLICK || nm.code == NM_RETURN) {
                         open_external_url(GITHUB_RELEASES);
                         return 0;
                     }
@@ -477,14 +475,14 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
             WM_COMMAND => {
                 let id = (wparam & 0xFFFF) as isize;
                 if id == ID_SLOW_OK || id == 1 || id == 2 {
-                    st.done = true;
+                    (*ptr).done = true;
                     DestroyWindow(hwnd);
                     return 0;
                 }
                 0
             }
             WM_CLOSE => {
-                st.done = true;
+                (*ptr).done = true;
                 DestroyWindow(hwnd);
                 0
             }
@@ -903,33 +901,47 @@ fn host_bypassed_by_no_proxy(host: &str) -> bool {
     false
 }
 
-/// 解析环境变量代理（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）为 WinHTTP 可接受格式。
+/// 解析环境变量代理（`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`）为 WinHTTP 可接受格式；
+/// 跳过空值，忽略 WinHTTP 不支持的协议（如 `socks5://`）或含凭据的代理地址，自动回退系统代理。
 fn env_proxy_for_host(host: &str) -> Option<String> {
     if host_bypassed_by_no_proxy(host) {
         return None;
     }
-    let raw = std::env::var("HTTPS_PROXY")
-        .or_else(|_| std::env::var("https_proxy"))
-        .or_else(|_| std::env::var("ALL_PROXY"))
-        .or_else(|_| std::env::var("all_proxy"))
-        .or_else(|_| std::env::var("HTTP_PROXY"))
-        .or_else(|_| std::env::var("http_proxy"))
-        .ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
+    const VARS: [&str; 6] = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ];
+    for name in VARS {
+        let Ok(raw) = std::env::var(name) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let authority = if let Some((scheme, rest)) = trimmed.split_once("://") {
+            if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+                continue;
+            }
+            rest
+        } else {
+            trimmed
+        };
+        let authority = authority.trim_end_matches('/');
+        if authority.is_empty()
+            || authority.contains('@')
+            || authority.contains('/')
+            || authority.chars().any(char::is_whitespace)
+        {
+            continue;
+        }
+        return Some(authority.to_string());
     }
-    // 去掉 scheme 与末尾斜杠（WinHTTP 命名代理使用 host:port）
-    let stripped = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed)
-        .trim_end_matches('/');
-    if stripped.is_empty() {
-        None
-    } else {
-        Some(stripped.to_string())
-    }
+    None
 }
 
 /// 持有当前活跃 WinHTTP 请求句柄，支持取消时单次安全关闭以立即中止阻塞读取。
@@ -938,11 +950,24 @@ struct ActiveRequestGuard {
 }
 
 impl ActiveRequestGuard {
-    fn new(slot: Arc<Mutex<Option<isize>>>, handle: *mut c_void) -> Self {
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(handle as isize);
+    /// 在互斥锁内原子检查取消标记并登记请求句柄；若已取消则立即关闭句柄并返回 `None`。
+    fn try_register(
+        slot: Arc<Mutex<Option<isize>>>,
+        handle: *mut c_void,
+        cancelled: &AtomicBool,
+    ) -> Option<Self> {
+        let Ok(mut guard) = slot.lock() else {
+            unsafe { WinHttpCloseHandle(handle) };
+            return None;
+        };
+        if cancelled.load(Ordering::SeqCst) {
+            drop(guard);
+            unsafe { WinHttpCloseHandle(handle) };
+            return None;
         }
-        Self { slot }
+        *guard = Some(handle as isize);
+        drop(guard);
+        Some(Self { slot })
     }
 
     fn close_now(&self) {
@@ -1108,21 +1133,31 @@ fn fetch_release_json_winhttp(
         return TextFetchOutcome::Err;
     }
 
-    let req_guard = ActiveRequestGuard::new(active_req, h_request);
+    let Some(req_guard) = ActiveRequestGuard::try_register(active_req, h_request, cancelled) else {
+        unsafe {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+        }
+        return TextFetchOutcome::Cancelled;
+    };
     let headers_w = wide("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
     let header_len = (headers_w.len() - 1) as u32;
-    let sent = unsafe {
-        WinHttpSendRequest(
-            h_request,
-            headers_w.as_ptr(),
-            header_len,
-            null(),
-            0,
-            0,
-            0,
-        )
+    let sent = if cancelled.load(Ordering::SeqCst) {
+        0
+    } else {
+        unsafe {
+            WinHttpSendRequest(
+                h_request,
+                headers_w.as_ptr(),
+                header_len,
+                null(),
+                0,
+                0,
+                0,
+            )
+        }
     };
-    let received = if sent != 0 {
+    let received = if sent != 0 && !cancelled.load(Ordering::SeqCst) {
         unsafe { WinHttpReceiveResponse(h_request, null_mut()) }
     } else {
         0
@@ -1232,10 +1267,11 @@ fn fetch_expected_sha256(
     for _attempt in 0..3 {
         match fetch_release_json_winhttp(&direct_url, cancelled, active_req.clone(), 15_000, 15_000) {
             TextFetchOutcome::Ok(json) => {
-                return match elevator::extract_asset_sha256_from_release_json(&json, asset_name) {
-                    Ok(sha) => DigestFetchOutcome::Ok(sha),
-                    Err(_) => DigestFetchOutcome::Err,
-                };
+                match elevator::extract_asset_sha256_from_release_json(&json, asset_name) {
+                    Ok(sha) => return DigestFetchOutcome::Ok(sha),
+                    Err(elevator::DigestExtractError::Missing(_)) => return DigestFetchOutcome::Err,
+                    Err(elevator::DigestExtractError::Syntax(_)) => {}
+                }
             }
             TextFetchOutcome::Cancelled => return DigestFetchOutcome::Cancelled,
             TextFetchOutcome::Err => {}
@@ -1334,7 +1370,7 @@ where
     }
 
     unsafe {
-        WinHttpSetTimeouts(h_session, 0, 15_000, 30_000, 60_000);
+        WinHttpSetTimeouts(h_session, 15_000, 15_000, 30_000, 60_000);
         let tls12_13: u32 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
         if WinHttpSetOption(
             h_session,
@@ -1389,9 +1425,21 @@ where
         return DownloadOutcome::Failed(format!("WinHttpOpenRequest failed ({code})"));
     }
 
-    let req_guard = ActiveRequestGuard::new(active_req.clone(), h_request);
+    let Some(req_guard) =
+        ActiveRequestGuard::try_register(active_req.clone(), h_request, cancelled)
+    else {
+        unsafe {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+        }
+        return DownloadOutcome::Cancelled;
+    };
 
-    let sent = unsafe { WinHttpSendRequest(h_request, null(), 0, null(), 0, 0, 0) };
+    let sent = if cancelled.load(Ordering::SeqCst) {
+        0
+    } else {
+        unsafe { WinHttpSendRequest(h_request, null(), 0, null(), 0, 0, 0) }
+    };
     if sent == 0 {
         let code = unsafe { GetLastError() };
         drop(req_guard);
@@ -1406,7 +1454,11 @@ where
         };
     }
 
-    let received = unsafe { WinHttpReceiveResponse(h_request, null_mut()) };
+    let received = if cancelled.load(Ordering::SeqCst) {
+        0
+    } else {
+        unsafe { WinHttpReceiveResponse(h_request, null_mut()) }
+    };
     if received == 0 {
         let code = unsafe { GetLastError() };
         drop(req_guard);
@@ -1688,9 +1740,6 @@ fn launch_elevated_install_phase(
         let _ = std::fs::remove_file(&staged_exe);
         return Err(code == ERROR_CANCELLED);
     }
-    if !info.hProcess.is_null() {
-        unsafe { CloseHandle(info.hProcess) };
-    }
     Ok(())
 }
 
@@ -1897,6 +1946,7 @@ struct SharedState {
     downloaded_installer: Mutex<Option<(PathBuf, String)>>,
     staged_part: Mutex<Option<StagedPart>>,
     active_request: Arc<Mutex<Option<isize>>>,
+    mutex_handle: Mutex<Option<isize>>,
     cancelled: AtomicBool,
     force_close: AtomicBool,
     worker_running: AtomicBool,
@@ -1965,6 +2015,16 @@ impl SharedState {
             }
         }
     }
+
+    fn release_instance_mutex(&self) {
+        if let Ok(mut slot) = self.mutex_handle.lock() {
+            if let Some(raw) = slot.take() {
+                unsafe {
+                    CloseHandle(raw as HANDLE);
+                }
+            }
+        }
+    }
 }
 
 fn finish_download_outcome(shared: &Arc<SharedState>, hwnd: HWND, outcome: DownloadOutcome) {
@@ -1991,19 +2051,6 @@ fn finish_download_outcome(shared: &Arc<SharedState>, hwnd: HWND, outcome: Downl
                 ),
                 Some(100),
             );
-            // 窗口未置前时温和闪烁任务栏提醒下载完成
-            unsafe {
-                if GetForegroundWindow() != hwnd {
-                    let fw = FLASHWINFO {
-                        cbSize: size_of::<FLASHWINFO>() as u32,
-                        hwnd,
-                        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
-                        uCount: 3,
-                        dwTimeout: 0,
-                    };
-                    FlashWindowEx(&fw);
-                }
-            }
             shared.worker_running.store(false, Ordering::SeqCst);
             if shared.cancelled.load(Ordering::SeqCst) {
                 unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
@@ -2420,6 +2467,8 @@ fn spawn_install_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
                     Some(100),
                 );
 
+                // 启动新版主程序前先释放实例互斥锁，确保主程序启动清理能立即回收更新暂存文件
+                shared.release_instance_mutex();
                 launch_as_desktop_user(&target_exe, &shared.session.install_dir);
                 std::thread::sleep(Duration::from_millis(450));
                 shared.worker_running.store(false, Ordering::SeqCst);
@@ -2509,55 +2558,64 @@ struct WindowData {
 }
 
 impl WindowData {
-    unsafe fn rebuild_fonts(&mut self) {
-        if !self.font_heading.is_null() {
-            DeleteObject(self.font_heading as _);
-        }
-        if !self.font_body.is_null() {
-            DeleteObject(self.font_body as _);
-        }
-        if !self.font_btn.is_null() {
-            DeleteObject(self.font_btn as _);
-        }
-
-        let base_lf = system_message_font(self.dpi);
-        let (font_px, btn_h, btn_min_w, footer_h) = metrics_for_dpi(self.dpi);
-        self.font_px = font_px;
-        self.btn_h = btn_h;
-        self.btn_min_w = btn_min_w;
-        self.footer_h = footer_h;
-
-        let mut heading_lf = base_lf;
-        heading_lf.lfHeight = -((font_px * 4 + 1) / 3);
-        heading_lf.lfWeight = FW_SEMIBOLD as i32;
-        self.font_heading = CreateFontIndirectW(&heading_lf);
-
-        // 读取标题字体的真实行高（含上下行距与字形降部），防止高字号下底部被裁切
-        let mut measured_heading_h = font_px * 2;
-        let hdc = GetDC(null_mut());
-        if !hdc.is_null() {
-            let old = SelectObject(hdc, self.font_heading as _);
-            let mut tm: TEXTMETRICW = std::mem::zeroed();
-            if GetTextMetricsW(hdc, &mut tm) != 0 && tm.tmHeight > 0 {
-                measured_heading_h = tm.tmHeight + scale(2, self.dpi);
+    /// 按当前 DPI 重建字体并分发给子控件；在调用 `SendMessageW` 前释放对 `WindowData` 的可变借用。
+    unsafe fn rebuild_fonts_ptr(ptr: *mut WindowData) {
+        let (font_btn, ctrls) = {
+            let data = &mut *ptr;
+            if !data.font_heading.is_null() {
+                DeleteObject(data.font_heading as _);
             }
-            SelectObject(hdc, old);
-            ReleaseDC(null_mut(), hdc);
-        }
-        self.heading_h = measured_heading_h;
+            if !data.font_body.is_null() {
+                DeleteObject(data.font_body as _);
+            }
+            if !data.font_btn.is_null() {
+                DeleteObject(data.font_btn as _);
+            }
 
-        // 直接沿用系统 NONCLIENTMETRICSW::lfMessageFont，与系统对话框及 MessageBoxW 字号完全一致
-        self.font_body = CreateFontIndirectW(&base_lf);
-        self.font_btn = CreateFontIndirectW(&base_lf);
+            let base_lf = system_message_font(data.dpi);
+            let (font_px, btn_h, btn_min_w, footer_h) = metrics_for_dpi(data.dpi);
+            data.font_px = font_px;
+            data.btn_h = btn_h;
+            data.btn_min_w = btn_min_w;
+            data.footer_h = footer_h;
 
-        for ctrl in [
-            self.link_hwnd,
-            self.btn_primary,
-            self.btn_secondary,
-            self.btn_tertiary,
-        ] {
+            let mut heading_lf = base_lf;
+            heading_lf.lfHeight = -((font_px * 4 + 1) / 3);
+            heading_lf.lfWeight = FW_SEMIBOLD as i32;
+            data.font_heading = CreateFontIndirectW(&heading_lf);
+
+            // 读取标题字体的真实行高（含上下行距与字形降部），防止高字号下底部被裁切
+            let mut measured_heading_h = font_px * 2;
+            let hdc = GetDC(null_mut());
+            if !hdc.is_null() {
+                let old = SelectObject(hdc, data.font_heading as _);
+                let mut tm: TEXTMETRICW = std::mem::zeroed();
+                if GetTextMetricsW(hdc, &mut tm) != 0 && tm.tmHeight > 0 {
+                    measured_heading_h = tm.tmHeight + scale(2, data.dpi);
+                }
+                SelectObject(hdc, old);
+                ReleaseDC(null_mut(), hdc);
+            }
+            data.heading_h = measured_heading_h;
+
+            // 直接沿用系统 NONCLIENTMETRICSW::lfMessageFont，与系统对话框及 MessageBoxW 字号完全一致
+            data.font_body = CreateFontIndirectW(&base_lf);
+            data.font_btn = CreateFontIndirectW(&base_lf);
+
+            (
+                data.font_btn,
+                [
+                    data.link_hwnd,
+                    data.btn_primary,
+                    data.btn_secondary,
+                    data.btn_tertiary,
+                ],
+            )
+        };
+
+        for ctrl in ctrls {
             if !ctrl.is_null() {
-                SendMessageW(ctrl, WM_SETFONT, self.font_btn as WPARAM, TRUE as LPARAM);
+                SendMessageW(ctrl, WM_SETFONT, font_btn as WPARAM, TRUE as LPARAM);
             }
         }
     }
@@ -2570,131 +2628,199 @@ impl WindowData {
         }
     }
 
-    unsafe fn measure_text_size(&self, hwnd: HWND, text: &str) -> (i32, i32) {
+    unsafe fn measure_text_size(dpi: u32, font_btn: HFONT, hwnd: HWND, text: &str) -> (i32, i32) {
         let w = wide(text);
         let len = (w.len().saturating_sub(1)) as i32;
         if len <= 0 {
-            return (scale(80, self.dpi), scale(16, self.dpi));
+            return (scale(80, dpi), scale(16, dpi));
         }
         let hdc = GetDC(hwnd);
         if hdc.is_null() {
-            return (scale(80, self.dpi), scale(16, self.dpi));
+            return (scale(80, dpi), scale(16, dpi));
         }
-        let old = SelectObject(hdc, self.font_btn as _);
+        let old = SelectObject(hdc, font_btn as _);
         let mut sz = SIZE { cx: 0, cy: 0 };
         let ok = GetTextExtentPoint32W(hdc, w.as_ptr(), len, &mut sz);
         SelectObject(hdc, old);
         ReleaseDC(hwnd, hdc);
         if ok != 0 {
-            (sz.cx + scale(4, self.dpi), sz.cy + scale(2, self.dpi))
+            (sz.cx + scale(4, dpi), sz.cy + scale(2, dpi))
         } else {
-            (scale(80, self.dpi), scale(16, self.dpi))
+            (scale(80, dpi), scale(16, dpi))
         }
     }
 
-    unsafe fn measure_btn_width(&self, hwnd: HWND, btn: HWND, extra_logical: i32) -> i32 {
+    unsafe fn measure_btn_width(
+        dpi: u32,
+        font_btn: HFONT,
+        btn_min_w: i32,
+        hwnd: HWND,
+        btn: HWND,
+        extra_logical: i32,
+    ) -> i32 {
         let mut text_buf = [0u16; 128];
         let len = GetWindowTextW(btn, text_buf.as_mut_ptr(), text_buf.len() as i32);
-        let min_px = self.btn_min_w;
         if len <= 0 {
-            return min_px;
+            return btn_min_w;
         }
         let hdc = GetDC(hwnd);
         if hdc.is_null() {
-            return min_px;
+            return btn_min_w;
         }
-        let old = SelectObject(hdc, self.font_btn as _);
+        let old = SelectObject(hdc, font_btn as _);
         let mut sz = SIZE { cx: 0, cy: 0 };
         let ok = GetTextExtentPoint32W(hdc, text_buf.as_ptr(), len, &mut sz);
         SelectObject(hdc, old);
         ReleaseDC(hwnd, hdc);
         if ok != 0 {
-            (sz.cx + scale(26 + extra_logical, self.dpi)).max(min_px)
+            (sz.cx + scale(26 + extra_logical, dpi)).max(btn_min_w)
         } else {
-            min_px
+            btn_min_w
         }
     }
 
-    unsafe fn layout(&mut self, hwnd: HWND) {
+    unsafe fn layout_ptr(ptr: *mut WindowData, hwnd: HWND) {
+        let (
+            dpi,
+            footer_h,
+            btn_h,
+            btn_min_w,
+            font_btn,
+            progress_hwnd,
+            link_hwnd,
+            btn_primary,
+            btn_secondary,
+            btn_tertiary,
+            phase,
+            primary_has_shield,
+            left_link_label,
+        ) = {
+            let data = &*ptr;
+            (
+                data.dpi,
+                data.footer_h,
+                data.btn_h,
+                data.btn_min_w,
+                data.font_btn,
+                data.progress_hwnd,
+                data.link_hwnd,
+                data.btn_primary,
+                data.btn_secondary,
+                data.btn_tertiary,
+                data.phase,
+                data.primary_has_shield,
+                data.left_link_label(),
+            )
+        };
+
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let cw = rc.right - rc.left;
         let ch = rc.bottom - rc.top;
-        let pad_x = scale(20, self.dpi);
-        let footer_h = self.footer_h;
+        let pad_x = scale(20, dpi);
         let footer_top = ch - footer_h;
 
-        let prog_h = scale(15, self.dpi);
-        let prog_y = footer_top - scale(18, self.dpi) - prog_h;
-        if !self.progress_hwnd.is_null() {
-            MoveWindow(self.progress_hwnd, pad_x, prog_y, cw - pad_x * 2, prog_h, TRUE);
+        let prog_h = scale(15, dpi);
+        let prog_y = footer_top - scale(18, dpi) - prog_h;
+        if !progress_hwnd.is_null() {
+            MoveWindow(progress_hwnd, pad_x, prog_y, cw - pad_x * 2, prog_h, TRUE);
         }
 
         // 与系统对话框一致的按钮高度与间距（跟随系统消息字体与 DPI 缩放）
-        let btn_h = self.btn_h;
         let btn_y = footer_top + (footer_h - btn_h) / 2;
-        let gap = scale(8, self.dpi);
+        let gap = scale(8, dpi);
 
         // 底部左侧文字链接（下载中 / 校验中 / 下载失败显示）
         if matches!(
-            self.phase,
+            phase,
             Phase::Downloading
                 | Phase::Verifying
                 | Phase::DownloadFailed
                 | Phase::DownloadHashMismatch
                 | Phase::DownloadHashUnavailable
-        ) && !self.link_hwnd.is_null()
+        ) && !link_hwnd.is_null()
         {
-            let label = self.left_link_label();
-            let (lw, lh) = self.measure_text_size(hwnd, &label);
+            let (lw, lh) = Self::measure_text_size(dpi, font_btn, hwnd, &left_link_label);
             let link_y = footer_top + (footer_h - lh) / 2;
-            MoveWindow(self.link_hwnd, pad_x, link_y, lw, lh, TRUE);
+            MoveWindow(link_hwnd, pad_x, link_y, lw, lh, TRUE);
         }
 
         // 底部右侧按钮：从右向左排布可见按钮
         let mut right = cw - pad_x;
-        let buttons: &[HWND] = match self.phase {
+        let buttons: &[HWND] = match phase {
             Phase::Downloading | Phase::Waiting | Phase::Installing | Phase::ClosingApps => {
-                &[self.btn_secondary]
+                &[btn_secondary]
             }
-            Phase::DownloadReady => &[self.btn_primary],
+            Phase::DownloadReady => &[btn_primary],
             Phase::DownloadFailed
             | Phase::DownloadHashMismatch
             | Phase::DownloadHashUnavailable
             | Phase::InstallHashFailed
-            | Phase::AppsRunning => &[self.btn_secondary, self.btn_primary],
-            Phase::Failed => &[self.btn_tertiary, self.btn_secondary, self.btn_primary],
+            | Phase::AppsRunning => &[btn_secondary, btn_primary],
+            Phase::Failed => &[btn_tertiary, btn_secondary, btn_primary],
             Phase::Verifying | Phase::Done => &[],
         };
 
         for &btn in buttons {
-            let shield_extra = if btn == self.btn_primary && self.primary_has_shield {
+            let shield_extra = if btn == btn_primary && primary_has_shield {
                 20
             } else {
                 0
             };
-            let w = self.measure_btn_width(hwnd, btn, shield_extra);
+            let w = Self::measure_btn_width(dpi, font_btn, btn_min_w, hwnd, btn, shield_extra);
             right -= w;
             MoveWindow(btn, right, btn_y, w, btn_h, TRUE);
             right -= gap;
         }
     }
 
-    unsafe fn sync_ui(&mut self, hwnd: HWND) {
-        let snap = self
-            .shared
-            .snapshot
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| UiSnapshot {
-                phase: self.phase,
-                heading: String::new(),
-                status: String::new(),
-                progress: None,
-            });
-        let phase_changed = self.prev_phase != Some(snap.phase);
-        self.phase = snap.phase;
-        self.prev_phase = Some(snap.phase);
+    unsafe fn sync_ui_ptr(ptr: *mut WindowData, hwnd: HWND) {
+        let (
+            shared,
+            snap,
+            phase_changed,
+            progress_hwnd,
+            link_hwnd,
+            btn_primary,
+            btn_secondary,
+            btn_tertiary,
+            prev_marquee,
+            prev_shield,
+            left_link_label,
+            dpi,
+            footer_h,
+        ) = {
+            let data = &mut *ptr;
+            let snap = data
+                .shared
+                .snapshot
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_else(|_| UiSnapshot {
+                    phase: data.phase,
+                    heading: String::new(),
+                    status: String::new(),
+                    progress: None,
+                });
+            let phase_changed = data.prev_phase != Some(snap.phase);
+            data.phase = snap.phase;
+            data.prev_phase = Some(snap.phase);
+            (
+                data.shared.clone(),
+                snap,
+                phase_changed,
+                data.progress_hwnd,
+                data.link_hwnd,
+                data.btn_primary,
+                data.btn_secondary,
+                data.btn_tertiary,
+                data.marquee_on,
+                data.primary_has_shield,
+                data.left_link_label(),
+                data.dpi,
+                data.footer_h,
+            )
+        };
 
         let is_error = matches!(
             snap.phase,
@@ -2706,37 +2832,39 @@ impl WindowData {
         );
 
         // 进度条模式与数值
+        let mut marquee_on = prev_marquee;
         match snap.progress {
             None => {
-                let style = GetWindowLongPtrW(self.progress_hwnd, -16);
+                let style = GetWindowLongPtrW(progress_hwnd, -16);
                 if (style & PBS_MARQUEE as isize) == 0 {
-                    SetWindowLongPtrW(self.progress_hwnd, -16, style | PBS_MARQUEE as isize);
+                    SetWindowLongPtrW(progress_hwnd, -16, style | PBS_MARQUEE as isize);
                 }
-                SendMessageW(self.progress_hwnd, PBM_SETSTATE, PBST_NORMAL as WPARAM, 0);
-                if !self.marquee_on {
-                    SendMessageW(self.progress_hwnd, PBM_SETMARQUEE, 1, 30);
-                    self.marquee_on = true;
+                SendMessageW(progress_hwnd, PBM_SETSTATE, PBST_NORMAL as WPARAM, 0);
+                if !marquee_on {
+                    SendMessageW(progress_hwnd, PBM_SETMARQUEE, 1, 30);
+                    marquee_on = true;
                 }
             }
             Some(pct) => {
-                if self.marquee_on {
-                    SendMessageW(self.progress_hwnd, PBM_SETMARQUEE, 0, 0);
-                    self.marquee_on = false;
+                if marquee_on {
+                    SendMessageW(progress_hwnd, PBM_SETMARQUEE, 0, 0);
+                    marquee_on = false;
                 }
-                let style = GetWindowLongPtrW(self.progress_hwnd, -16);
+                let style = GetWindowLongPtrW(progress_hwnd, -16);
                 if (style & PBS_MARQUEE as isize) != 0 {
-                    SetWindowLongPtrW(self.progress_hwnd, -16, style & !(PBS_MARQUEE as isize));
+                    SetWindowLongPtrW(progress_hwnd, -16, style & !(PBS_MARQUEE as isize));
                 }
-                SendMessageW(self.progress_hwnd, PBM_SETRANGE32, 0, 100);
-                SendMessageW(self.progress_hwnd, PBM_SETPOS, pct.min(100) as WPARAM, 0);
+                SendMessageW(progress_hwnd, PBM_SETRANGE32, 0, 100);
+                SendMessageW(progress_hwnd, PBM_SETPOS, pct.min(100) as WPARAM, 0);
                 SendMessageW(
-                    self.progress_hwnd,
+                    progress_hwnd,
                     PBM_SETSTATE,
                     if is_error { PBST_ERROR } else { PBST_NORMAL } as WPARAM,
                     0,
                 );
             }
         }
+        (*ptr).marquee_on = marquee_on;
 
         // 仅在阶段切换时重配按钮、系统关闭键与焦点，避免下载进度刷新造成按钮闪烁
         if phase_changed {
@@ -2761,21 +2889,21 @@ impl WindowData {
                 );
             }
 
-            let want_shield = snap.phase == Phase::DownloadReady
-                && self.shared.session.mode != ElevatorMode::Install;
-            if self.primary_has_shield != want_shield {
-                self.primary_has_shield = want_shield;
+            let want_shield =
+                snap.phase == Phase::DownloadReady && shared.session.mode != ElevatorMode::Install;
+            if prev_shield != want_shield {
+                (*ptr).primary_has_shield = want_shield;
                 SendMessageW(
-                    self.btn_primary,
+                    btn_primary,
                     BCM_SETSHIELD,
                     0,
                     if want_shield { 1 } else { 0 },
                 );
             }
 
-            let s = &self.shared.strings;
+            let s = &shared.strings;
             let set_default_btn = |target: HWND| {
-                for btn in [self.btn_primary, self.btn_secondary, self.btn_tertiary] {
+                for btn in [btn_primary, btn_secondary, btn_tertiary] {
                     let style = if btn == target {
                         BS_DEFPUSHBUTTON
                     } else {
@@ -2783,7 +2911,7 @@ impl WindowData {
                     };
                     SendMessageW(btn, BM_SETSTYLE, style as WPARAM, TRUE as LPARAM);
                 }
-                if !target.is_null() {
+                if !target.is_null() && IsWindowEnabled(hwnd) != 0 {
                     SetFocus(target);
                 }
             };
@@ -2796,136 +2924,136 @@ impl WindowData {
                     | Phase::DownloadHashUnavailable
             );
             if show_link {
-                let markup = format!("<a>{}</a>", self.left_link_label());
-                set_btn_text(self.link_hwnd, &markup);
-                ShowWindow(self.link_hwnd, SW_SHOW);
+                let markup = format!("<a>{left_link_label}</a>");
+                set_btn_text(link_hwnd, &markup);
+                ShowWindow(link_hwnd, SW_SHOW);
             } else {
-                ShowWindow(self.link_hwnd, SW_HIDE);
+                ShowWindow(link_hwnd, SW_HIDE);
             }
 
             match snap.phase {
                 Phase::Downloading => {
-                    ShowWindow(self.btn_primary, SW_HIDE);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(self.btn_secondary, TRUE);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
+                    ShowWindow(btn_primary, SW_HIDE);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
+                    EnableWindow(btn_secondary, TRUE);
+                    ShowWindow(btn_secondary, SW_SHOW);
                     set_default_btn(null_mut());
                 }
                 Phase::Verifying => {
-                    ShowWindow(self.btn_primary, SW_HIDE);
-                    ShowWindow(self.btn_secondary, SW_HIDE);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
+                    ShowWindow(btn_primary, SW_HIDE);
+                    ShowWindow(btn_secondary, SW_HIDE);
+                    ShowWindow(btn_tertiary, SW_HIDE);
                     set_default_btn(null_mut());
                 }
                 Phase::DownloadReady => {
-                    set_btn_text(self.btn_primary, &s.get("btnRestart", "Restart"));
-                    EnableWindow(self.btn_primary, TRUE);
-                    ShowWindow(self.btn_primary, SW_SHOW);
-                    ShowWindow(self.btn_secondary, SW_HIDE);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_default_btn(self.btn_primary);
+                    set_btn_text(btn_primary, &s.get("btnRestart", "Restart"));
+                    EnableWindow(btn_primary, TRUE);
+                    ShowWindow(btn_primary, SW_SHOW);
+                    ShowWindow(btn_secondary, SW_HIDE);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_default_btn(btn_primary);
+                    if GetForegroundWindow() != hwnd {
+                        let fw = FLASHWINFO {
+                            cbSize: size_of::<FLASHWINFO>() as u32,
+                            hwnd,
+                            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+                            uCount: 3,
+                            dwTimeout: 0,
+                        };
+                        FlashWindowEx(&fw);
+                    }
                 }
                 Phase::DownloadFailed => {
-                    set_btn_text(self.btn_primary, &s.get("btnRetry", "Retry"));
-                    set_btn_text(self.btn_secondary, &s.get("btnClose", "Close"));
-                    EnableWindow(self.btn_primary, TRUE);
-                    EnableWindow(self.btn_secondary, TRUE);
-                    ShowWindow(self.btn_primary, SW_SHOW);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_default_btn(self.btn_primary);
+                    set_btn_text(btn_primary, &s.get("btnRetry", "Retry"));
+                    set_btn_text(btn_secondary, &s.get("btnClose", "Close"));
+                    EnableWindow(btn_primary, TRUE);
+                    EnableWindow(btn_secondary, TRUE);
+                    ShowWindow(btn_primary, SW_SHOW);
+                    ShowWindow(btn_secondary, SW_SHOW);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_default_btn(btn_primary);
                 }
                 Phase::DownloadHashMismatch | Phase::InstallHashFailed => {
-                    set_btn_text(self.btn_primary, &s.get("btnRedownload", "Redownload"));
-                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(
-                        self.btn_primary,
-                        if self.shared.session.download_url.is_empty() {
-                            FALSE
-                        } else {
-                            TRUE
-                        },
-                    );
-                    EnableWindow(self.btn_secondary, TRUE);
-                    ShowWindow(self.btn_primary, SW_SHOW);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_default_btn(if self.shared.session.download_url.is_empty() {
-                        self.btn_secondary
-                    } else {
-                        self.btn_primary
-                    });
+                    set_btn_text(btn_primary, &s.get("btnRedownload", "Redownload"));
+                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
+                    let has_url = !shared.session.download_url.is_empty();
+                    EnableWindow(btn_primary, if has_url { TRUE } else { FALSE });
+                    EnableWindow(btn_secondary, TRUE);
+                    ShowWindow(btn_primary, SW_SHOW);
+                    ShowWindow(btn_secondary, SW_SHOW);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_default_btn(if has_url { btn_primary } else { btn_secondary });
                 }
                 Phase::DownloadHashUnavailable => {
-                    set_btn_text(self.btn_primary, &s.get("btnRetry", "Retry"));
-                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(self.btn_primary, TRUE);
-                    EnableWindow(self.btn_secondary, TRUE);
-                    ShowWindow(self.btn_primary, SW_SHOW);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_default_btn(self.btn_primary);
+                    set_btn_text(btn_primary, &s.get("btnRetry", "Retry"));
+                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
+                    EnableWindow(btn_primary, TRUE);
+                    EnableWindow(btn_secondary, TRUE);
+                    ShowWindow(btn_primary, SW_SHOW);
+                    ShowWindow(btn_secondary, SW_SHOW);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_default_btn(btn_primary);
                 }
                 Phase::Waiting => {
-                    ShowWindow(self.btn_primary, SW_HIDE);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(self.btn_secondary, TRUE);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
+                    ShowWindow(btn_primary, SW_HIDE);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
+                    EnableWindow(btn_secondary, TRUE);
+                    ShowWindow(btn_secondary, SW_SHOW);
                     set_default_btn(null_mut());
                 }
                 Phase::AppsRunning => {
                     set_btn_text(
-                        self.btn_primary,
+                        btn_primary,
                         &s.get("btnCloseAndContinue", "Close & Continue"),
                     );
-                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(self.btn_primary, TRUE);
-                    EnableWindow(self.btn_secondary, TRUE);
-                    ShowWindow(self.btn_primary, SW_SHOW);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_default_btn(self.btn_primary);
+                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
+                    EnableWindow(btn_primary, TRUE);
+                    EnableWindow(btn_secondary, TRUE);
+                    ShowWindow(btn_primary, SW_SHOW);
+                    ShowWindow(btn_secondary, SW_SHOW);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_default_btn(btn_primary);
                 }
                 Phase::ClosingApps | Phase::Installing => {
-                    ShowWindow(self.btn_primary, SW_HIDE);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
-                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(self.btn_secondary, FALSE);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
+                    ShowWindow(btn_primary, SW_HIDE);
+                    ShowWindow(btn_tertiary, SW_HIDE);
+                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
+                    EnableWindow(btn_secondary, FALSE);
+                    ShowWindow(btn_secondary, SW_SHOW);
                     set_default_btn(null_mut());
                 }
                 Phase::Done => {
-                    ShowWindow(self.btn_primary, SW_HIDE);
-                    ShowWindow(self.btn_secondary, SW_HIDE);
-                    ShowWindow(self.btn_tertiary, SW_HIDE);
+                    ShowWindow(btn_primary, SW_HIDE);
+                    ShowWindow(btn_secondary, SW_HIDE);
+                    ShowWindow(btn_tertiary, SW_HIDE);
                     set_default_btn(null_mut());
                 }
                 Phase::Failed => {
-                    set_btn_text(self.btn_primary, &s.get("btnRetry", "Retry"));
-                    set_btn_text(self.btn_secondary, &s.get("btnManual", "Install Manually"));
-                    set_btn_text(self.btn_tertiary, &s.get("btnClose", "Close"));
-                    EnableWindow(self.btn_primary, TRUE);
-                    EnableWindow(self.btn_secondary, TRUE);
-                    EnableWindow(self.btn_tertiary, TRUE);
-                    ShowWindow(self.btn_primary, SW_SHOW);
-                    ShowWindow(self.btn_secondary, SW_SHOW);
-                    ShowWindow(self.btn_tertiary, SW_SHOW);
-                    set_default_btn(self.btn_primary);
+                    set_btn_text(btn_primary, &s.get("btnRetry", "Retry"));
+                    set_btn_text(btn_secondary, &s.get("btnManual", "Install Manually"));
+                    set_btn_text(btn_tertiary, &s.get("btnClose", "Close"));
+                    EnableWindow(btn_primary, TRUE);
+                    EnableWindow(btn_secondary, TRUE);
+                    EnableWindow(btn_tertiary, TRUE);
+                    ShowWindow(btn_primary, SW_SHOW);
+                    ShowWindow(btn_secondary, SW_SHOW);
+                    ShowWindow(btn_tertiary, SW_SHOW);
+                    set_default_btn(btn_primary);
                 }
             }
 
-            self.layout(hwnd);
-            InvalidateRect(self.btn_primary, null(), TRUE);
-            InvalidateRect(self.btn_secondary, null(), TRUE);
-            InvalidateRect(self.btn_tertiary, null(), TRUE);
+            Self::layout_ptr(ptr, hwnd);
+            InvalidateRect(btn_primary, null(), TRUE);
+            InvalidateRect(btn_secondary, null(), TRUE);
+            InvalidateRect(btn_tertiary, null(), TRUE);
         }
 
         // 重绘顶部文字区（不擦除子控件，避免闪烁）
         let mut text_rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut text_rc);
-        text_rc.bottom = (text_rc.bottom - self.footer_h - scale(36, self.dpi)).max(0);
+        text_rc.bottom = (text_rc.bottom - footer_h - scale(36, dpi)).max(0);
         InvalidateRect(hwnd, &text_rc, FALSE);
     }
 
@@ -3115,13 +3243,13 @@ unsafe extern "system" fn wnd_proc(
         let data_ptr = payload.data;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, data_ptr as isize);
         *payload.adopted = true;
-        let data = &mut *data_ptr;
-        data.dpi = window_dpi(hwnd);
-        data.rebuild_fonts();
+        let dpi = window_dpi(hwnd);
+        (*data_ptr).dpi = dpi;
+        WindowData::rebuild_fonts_ptr(data_ptr);
 
         let hinst = GetModuleHandleW(null());
-        let icon_px = scale(40, data.dpi);
-        data.icon_large = LoadImageW(
+        let icon_px = scale(40, dpi);
+        let icon_large = LoadImageW(
             hinst,
             APP_ICON_ID as *const u16,
             IMAGE_ICON,
@@ -3129,8 +3257,9 @@ unsafe extern "system" fn wnd_proc(
             icon_px,
             0,
         ) as HICON;
+        (*data_ptr).icon_large = icon_large;
 
-        data.progress_hwnd = CreateWindowExW(
+        let progress_hwnd = CreateWindowExW(
             0,
             PROGRESS_CLASSW,
             null(),
@@ -3146,7 +3275,7 @@ unsafe extern "system" fn wnd_proc(
         );
 
         let link_class = wide("SysLink");
-        data.link_hwnd = CreateWindowExW(
+        let link_hwnd = CreateWindowExW(
             0,
             link_class.as_ptr(),
             null(),
@@ -3178,20 +3307,24 @@ unsafe extern "system" fn wnd_proc(
                 null(),
             )
         };
-        data.btn_primary = make_btn(ID_BTN_PRIMARY, BS_DEFPUSHBUTTON as u32);
-        data.btn_secondary = make_btn(ID_BTN_SECONDARY, BS_PUSHBUTTON as u32);
-        data.btn_tertiary = make_btn(ID_BTN_TERTIARY, BS_PUSHBUTTON as u32);
-        for ctrl in [
-            data.link_hwnd,
-            data.btn_primary,
-            data.btn_secondary,
-            data.btn_tertiary,
-        ] {
-            SendMessageW(ctrl, WM_SETFONT, data.font_btn as WPARAM, TRUE as LPARAM);
+        let btn_primary = make_btn(ID_BTN_PRIMARY, BS_DEFPUSHBUTTON as u32);
+        let btn_secondary = make_btn(ID_BTN_SECONDARY, BS_PUSHBUTTON as u32);
+        let btn_tertiary = make_btn(ID_BTN_TERTIARY, BS_PUSHBUTTON as u32);
+        let font_btn = {
+            let data = &mut *data_ptr;
+            data.progress_hwnd = progress_hwnd;
+            data.link_hwnd = link_hwnd;
+            data.btn_primary = btn_primary;
+            data.btn_secondary = btn_secondary;
+            data.btn_tertiary = btn_tertiary;
+            data.font_btn
+        };
+        for ctrl in [link_hwnd, btn_primary, btn_secondary, btn_tertiary] {
+            SendMessageW(ctrl, WM_SETFONT, font_btn as WPARAM, TRUE as LPARAM);
         }
 
-        data.sync_ui(hwnd);
-        let shared = data.shared.clone();
+        WindowData::sync_ui_ptr(data_ptr, hwnd);
+        let shared = (*data_ptr).shared.clone();
         match shared.session.mode {
             ElevatorMode::Download => spawn_download_worker(shared, hwnd as isize),
             ElevatorMode::Install => spawn_install_worker(shared, hwnd as isize),
@@ -3245,21 +3378,22 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_PAINT => {
-            (&mut *ptr).paint(hwnd);
+            (&*ptr).paint(hwnd);
             0
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi >= 72 {
-                let data = &mut *ptr;
-                data.dpi = new_dpi;
-                data.rebuild_fonts();
-                if !data.icon_large.is_null() {
-                    DestroyIcon(data.icon_large);
+                let suggested = *(lparam as *const RECT);
+                (*ptr).dpi = new_dpi;
+                WindowData::rebuild_fonts_ptr(ptr);
+                let old_icon = (*ptr).icon_large;
+                if !old_icon.is_null() {
+                    DestroyIcon(old_icon);
                 }
                 let hinst = GetModuleHandleW(null());
-                let icon_px = scale(40, data.dpi);
-                data.icon_large = LoadImageW(
+                let icon_px = scale(40, new_dpi);
+                (*ptr).icon_large = LoadImageW(
                     hinst,
                     APP_ICON_ID as *const u16,
                     IMAGE_ICON,
@@ -3267,7 +3401,6 @@ unsafe extern "system" fn wnd_proc(
                     icon_px,
                     0,
                 ) as HICON;
-                let suggested = &*(lparam as *const RECT);
                 SetWindowPos(
                     hwnd,
                     null_mut(),
@@ -3277,13 +3410,13 @@ unsafe extern "system" fn wnd_proc(
                     suggested.bottom - suggested.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                data.layout(hwnd);
+                WindowData::layout_ptr(ptr, hwnd);
                 InvalidateRect(hwnd, null(), TRUE);
             }
             0
         }
         WM_APP_STATE => {
-            (&mut *ptr).sync_ui(hwnd);
+            WindowData::sync_ui_ptr(ptr, hwnd);
             0
         }
         WM_APP_EXIT => {
@@ -3381,7 +3514,13 @@ unsafe extern "system" fn wnd_proc(
                     spawn_install_worker(shared, hwnd as isize);
                 }
                 (Phase::Failed, ID_BTN_SECONDARY) => {
-                    launch_installer_interactive(&shared.session.installer);
+                    let installer_path = shared
+                        .downloaded_installer
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|(p, _)| p.clone()))
+                        .unwrap_or_else(|| shared.session.installer.clone());
+                    launch_installer_interactive(&installer_path);
                     if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 0;
                     }
@@ -3715,15 +3854,18 @@ fn main() {
         downloaded_installer: Mutex::new(None),
         staged_part: Mutex::new(None),
         active_request: Arc::new(Mutex::new(None)),
+        mutex_handle: Mutex::new(if mutex_handle.is_null() {
+            None
+        } else {
+            Some(mutex_handle as isize)
+        }),
         cancelled: AtomicBool::new(false),
         force_close: AtomicBool::new(false),
         worker_running: AtomicBool::new(false),
         exit_code: Mutex::new(0),
     });
 
-    let code = run_window(shared);
-    if !mutex_handle.is_null() {
-        unsafe { CloseHandle(mutex_handle) };
-    }
+    let code = run_window(shared.clone());
+    shared.release_instance_mutex();
     std::process::exit(code);
 }

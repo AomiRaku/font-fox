@@ -28,30 +28,73 @@ impl InactiveSet {
     }
 
     /// 仅匹配单个样式的候选键（排除纯家族名，避免牵连同族其他样式）。
-    fn style_keys(entry: &FontEntry) -> Vec<String> {
-        let family_key = normalize(&entry.family);
+    fn style_keys_from(
+        family: &str,
+        display_name: &str,
+        full_name: &str,
+        file_name: &str,
+    ) -> Vec<String> {
+        let family_key = normalize(family);
         let mut out = Vec::with_capacity(3);
-        for value in [&entry.display_name, &entry.full_name] {
+        for value in [display_name, full_name] {
             let key = normalize(value);
             if !key.is_empty() && key != family_key && !out.contains(&key) {
                 out.push(key);
             }
         }
-        let file_key = normalize(&entry.file_name);
+        let file_key = normalize(file_name);
         if !file_key.is_empty() && !out.contains(&file_key) {
             out.push(file_key);
         }
         out
     }
 
+    fn style_keys(entry: &FontEntry) -> Vec<String> {
+        Self::style_keys_from(
+            &entry.family,
+            &entry.display_name,
+            &entry.full_name,
+            &entry.file_name,
+        )
+    }
+
     /// 用于比对的候选键：样式键 + 兼容系统设置的家族名键。
-    fn candidate_keys(entry: &FontEntry) -> Vec<String> {
-        let mut out = Self::style_keys(entry);
-        let family_key = normalize(&entry.family);
+    fn candidate_keys_from(
+        family: &str,
+        display_name: &str,
+        full_name: &str,
+        file_name: &str,
+    ) -> Vec<String> {
+        let mut out = Self::style_keys_from(family, display_name, full_name, file_name);
+        let family_key = normalize(family);
         if !family_key.is_empty() && !out.contains(&family_key) {
             out.push(family_key);
         }
         out
+    }
+
+    fn candidate_keys(entry: &FontEntry) -> Vec<String> {
+        Self::candidate_keys_from(
+            &entry.family,
+            &entry.display_name,
+            &entry.full_name,
+            &entry.file_name,
+        )
+    }
+
+    pub fn contains_meta(
+        &self,
+        family: &str,
+        display_name: &str,
+        full_name: &str,
+        file_name: &str,
+    ) -> bool {
+        if self.keys.is_empty() {
+            return false;
+        }
+        Self::candidate_keys_from(family, display_name, full_name, file_name)
+            .iter()
+            .any(|k| self.keys.contains(k))
     }
 
     pub fn contains(&self, entry: &FontEntry) -> bool {
@@ -133,6 +176,41 @@ pub fn show(entries: &[FontEntry]) -> Result<usize, String> {
     let family_keys: Vec<String> = entries
         .iter()
         .map(|entry| normalize(&entry.family))
+        .collect();
+
+    apply(|items| {
+        let before = items.len();
+        let existing: HashSet<String> = items.iter().map(|s| normalize(s)).collect();
+        let mut to_remove: HashSet<String> = HashSet::new();
+        for (styles, family) in style_sets.iter().zip(family_keys.iter()) {
+            for key in styles {
+                if existing.contains(key) {
+                    to_remove.insert(key.clone());
+                }
+            }
+            if !family.is_empty() && existing.contains(family) {
+                to_remove.insert(family.clone());
+            }
+        }
+        items.retain(|item| !to_remove.contains(&normalize(item)));
+        before - items.len()
+    })
+}
+
+/// 按字体元信息从 `Inactive Fonts` 移除命中的隐藏条目（覆盖安装已停用字体时调用）。
+pub fn show_meta(targets: &[(&str, &str, &str, &str)]) -> Result<usize, String> {
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let style_sets: Vec<Vec<String>> = targets
+        .iter()
+        .map(|&(family, display_name, full_name, file_name)| {
+            InactiveSet::style_keys_from(family, display_name, full_name, file_name)
+        })
+        .collect();
+    let family_keys: Vec<String> = targets
+        .iter()
+        .map(|&(family, _, _, _)| normalize(family))
         .collect();
 
     apply(|items| {
@@ -250,5 +328,17 @@ mod tests {
         assert_eq!(InactiveSet::identifier_for(&e), "Foo Family Regular");
         let regular = entry("Arial", "Arial", "arial.ttf");
         assert_eq!(InactiveSet::identifier_for(&regular), "arial.ttf");
+    }
+
+    #[test]
+    fn contains_meta_matches_style_file_and_family_keys() {
+        let set = InactiveSet {
+            keys: ["inter bold".to_string(), "myfont.ttf".to_string()]
+                .into_iter()
+                .collect(),
+        };
+        assert!(set.contains_meta("Inter", "Inter Bold", "Inter Bold", "Inter-Bold.ttf"));
+        assert!(!set.contains_meta("Inter", "Inter Regular", "Inter Regular", "Inter-Regular.ttf"));
+        assert!(set.contains_meta("MyFont", "MyFont", "MyFont", "MyFont.ttf"));
     }
 }

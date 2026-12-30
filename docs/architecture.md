@@ -122,7 +122,7 @@
 | `scan_install_sources` | `paths, isFolder` | （安装程序）扫描并解析候选字体列表（名称、样式、版本、大小、格式、目标注册表名等） |
 | `scan_dropped_paths` | `paths` | （安装程序）校验拖入路径（仅允许多个文件或单个文件夹）并扫描候选字体 |
 | `begin_install_session` | `asSystem` | （安装程序）初始化安装会话；安装为系统字体且未提权时拉起单个提权工作子进程（取消 UAC 返回 `ELEVATION_CANCELLED`） |
-| `install_font_item` | `candidate, asSystem, overwrite` | （安装程序）安装单个字体：返回 `installed` / `duplicate`（含已有版本与大小） / `error` |
+| `install_font_item` | `candidate, asSystem, overwrite` | （安装程序）安装单个字体：返回 `installed` / `duplicate`（含已有版本、大小与是否处于停用状态） / `error`；覆盖处于停用状态的字体时同步清理隔离副本/记录与 `Inactive Fonts` 条目以恢复启用 |
 | `end_install_session` | `installedCount` | （安装程序）结束安装会话、关闭提权子进程并按需在后台广播 `WM_FONTCHANGE` |
 | `get_settings` / `save_settings` | `settings` | 设置结构 |
 | `load_library` / `save_library` | `library` | 收藏与字体单 |
@@ -149,7 +149,7 @@
 | `reset_user_data` | — | 删除 `%USERPROFILE%\.FontFox\` 全部内容 |
 | `restart_app` | — | 重启应用 |
 | `set_disable_mode` | `mode`（`windows` / `dynamic`） | `{ mode, migrated, failed, errors }`；内部完成当前模式恢复 → 切换 → 按目标模式重新停用，任一步失败则回滚并保持当前模式 |
-| `reconcile_disabled` | `force?` | `{ extra, missing }`：隔离目录多出的文件、清单里丢失的文件 |
+| `reconcile_disabled` | `force?` | `{ extra, missing, reinstalledCount }`：隔离目录多出的文件、清单里丢失的文件、启动对账自动合并恢复的手动重复安装字体数量 |
 | `adopt_disabled_files` | `paths` | 收编为禁用记录的数量 |
 | `drop_missing_disabled` | `ids` | 移除失效记录的数量 |
 | `remove_extra_disabled` | `paths` | 删除隔离目录中未登记文件的数量（仅限隔离目录内） |

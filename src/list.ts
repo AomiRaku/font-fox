@@ -15,6 +15,8 @@ export class VirtualList {
   private total = 0;
   private frame = 0;
   private rendered = "";
+  /** 当前正在播放的展开/收起残影清理回调，重绘前统一清理以防残留节点遮挡或隐藏真实行。 */
+  private ghostCleanups: Array<() => void> = [];
   /** 上一次渲染时每一行的位置，用于展开/收起时的位移动画。 */
   private prevTops = new Map<string, number>();
   /** 下一次渲染是否要补一段动画（只由展开/收起触发）。 */
@@ -142,12 +144,19 @@ export class VirtualList {
     return low;
   }
 
+  private clearGhosts(): void {
+    if (this.ghostCleanups.length === 0) return;
+    const cleanups = this.ghostCleanups.splice(0);
+    for (const cleanup of cleanups) cleanup();
+  }
+
   private render(): void {
     const { rows, offsets } = this;
     const scrollTop = this.viewport.scrollTop;
     const viewHeight = this.viewport.clientHeight;
 
     if (rows.length === 0) {
+      this.clearGhosts();
       this.container.textContent = "";
       this.rendered = "";
       return;
@@ -164,6 +173,7 @@ export class VirtualList {
     if (signature === this.rendered && this.container.childElementCount > 0) {
       return;
     }
+    this.clearGhosts();
     this.rendered = signature;
 
     const animate = this.animateNext;
@@ -303,12 +313,21 @@ export class VirtualList {
         fill: "forwards",
       },
     );
+    let cleaned = false;
+    let timer = 0;
     const finish = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      window.clearTimeout(timer);
+      const idx = this.ghostCleanups.indexOf(finish);
+      if (idx >= 0) this.ghostCleanups.splice(idx, 1);
+      anim.cancel();
       ghost.remove();
       for (const node of nodes) node.style.visibility = "";
     };
+    this.ghostCleanups.push(finish);
     anim.addEventListener("finish", finish);
-    window.setTimeout(finish, 400);
+    timer = window.setTimeout(finish, 400);
   }
 
   /** 收起：被移除的行作为一个整体向上平移并淡出。 */
@@ -351,7 +370,19 @@ export class VirtualList {
         fill: "forwards",
       },
     );
-    window.setTimeout(() => ghost.remove(), 400);
-    anim.addEventListener("finish", () => ghost.remove());
+    let cleaned = false;
+    let timer = 0;
+    const finish = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      window.clearTimeout(timer);
+      const idx = this.ghostCleanups.indexOf(finish);
+      if (idx >= 0) this.ghostCleanups.splice(idx, 1);
+      anim.cancel();
+      ghost.remove();
+    };
+    this.ghostCleanups.push(finish);
+    timer = window.setTimeout(finish, 400);
+    anim.addEventListener("finish", finish);
   }
 }

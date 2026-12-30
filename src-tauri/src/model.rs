@@ -228,7 +228,7 @@ pub struct Settings {
     #[serde(default)]
     pub update_dismissed_date: String,
     /// 右侧详情面板是否展开。
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub detail_open: bool,
     /// 紧凑列表模式下选中 / 取消选择时是否自动显示 / 隐藏侧栏。
     #[serde(default)]
@@ -303,7 +303,7 @@ impl Default for Settings {
             auto_check_updates: true,
             update_source: default_update_source(),
             update_dismissed_date: String::new(),
-            detail_open: true,
+            detail_open: false,
             auto_detail: false,
             dbl_click_show_detail: false,
             drop_action: default_drop_action(),

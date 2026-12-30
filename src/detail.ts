@@ -333,6 +333,7 @@ function axisControl(
   };
 
   const startDrag = (event: PointerEvent, jump: boolean): void => {
+    if (event.button !== 0) return;
     event.preventDefault();
     dragging = true;
     slider.classList.add("is-dragging");

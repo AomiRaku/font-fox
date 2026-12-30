@@ -216,11 +216,7 @@ fn focus_existing_elevator() -> bool {
     }
 }
 
-/// 删除上次更新遗留的安装包与暂存文件。启动时调用；若有更新进程正在运行则跳过。
-pub fn cleanup_stale_updates() {
-    if is_elevator_running() {
-        return;
-    }
+fn remove_update_dir_files() {
     let dir = update_dir();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -231,6 +227,23 @@ pub fn cleanup_stale_updates() {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// 删除上次更新遗留的安装包与暂存文件。启动时调用；若刚拉起主程序时更新器尚未退出，短暂等待后再清理。
+pub fn cleanup_stale_updates() {
+    if !is_elevator_running() {
+        remove_update_dir_files();
+        return;
+    }
+    std::thread::spawn(|| {
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(250));
+            if !is_elevator_running() {
+                remove_update_dir_files();
+                return;
+            }
+        }
+    });
 }
 
 fn update_dir() -> PathBuf {
@@ -247,7 +260,7 @@ fn quote_arg(value: &str) -> String {
 }
 
 fn launch_elevator_download(source: &str, version: &str) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
 
     const SW_SHOWNORMAL: i32 = 1;
@@ -331,9 +344,6 @@ fn launch_elevator_download(source: &str, version: &str) -> Result<(), String> {
         let code = unsafe { GetLastError() };
         let _ = std::fs::remove_file(&session_path);
         return Err(format!("Unable to start FontFox Elevator (error code {code})."));
-    }
-    if !info.hProcess.is_null() {
-        unsafe { CloseHandle(info.hProcess) };
     }
     Ok(())
 }

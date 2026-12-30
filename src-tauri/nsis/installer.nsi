@@ -541,7 +541,7 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-viewer.exe" "${PRODUCTNAME}"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\fontfox-elevator.exe" "${PRODUCTNAME}"
 
-  ; Copy main executable (companion binaries are packaged via {{#each binaries}} below)
+  ; Copy main executable (companion binaries are packaged by the binaries loop below)
   File "${MAINBINARYSRCPATH}"
 
   ; Copy resources
@@ -698,7 +698,7 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  ; Delete main executable (companion binaries are deleted via {{#each binaries}} below)
+  ; Delete main executable (companion binaries are deleted by the binaries loop below)
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete resources

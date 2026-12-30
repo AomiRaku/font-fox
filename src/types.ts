@@ -243,6 +243,7 @@ export type InstallItemResult =
       existingVersion: string;
       existingSize: number;
       existingFileName: string;
+      existingDisabled: boolean;
     }
   | { status: "error"; message: string };
 
@@ -343,7 +344,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoCheckUpdates: true,
   updateSource: "github",
   updateDismissedDate: "",
-  detailOpen: true,
+  detailOpen: false,
   autoDetail: false,
   dblClickShowDetail: false,
   devTools: false,

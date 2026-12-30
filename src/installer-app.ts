@@ -254,6 +254,7 @@ function dismissModal(overlay: HTMLElement): void {
   for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
     detachOverlayScrollbar(listEl);
   }
+  overlay.inert = true;
   overlay.classList.remove("modal--in");
   window.setTimeout(() => overlay.remove(), 140);
   if (removed?.prevFocus?.isConnected) removed.prevFocus.focus();
@@ -371,12 +372,39 @@ async function boot(): Promise<void> {
   });
 
   document.addEventListener("contextmenu", (event) => event.preventDefault());
-  document.addEventListener("keydown", (event) => {
-    const mod = event.ctrlKey || event.metaKey;
-    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") {
-      event.preventDefault();
-    }
-  }, true);
+  document.addEventListener(
+    "wheel",
+    (event) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    },
+    { passive: false },
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        return;
+      }
+      const isReload = event.key === "F5" || (mod && event.key.toLowerCase() === "r");
+      const isDevTools = event.key === "F12" || event.key === "F15";
+      if (isReload) {
+        event.preventDefault();
+        if (settings.devTools && !closeIntercept) {
+          window.location.reload();
+        }
+        return;
+      }
+      if (isDevTools) {
+        event.preventDefault();
+        if (settings.devTools) {
+          void api.openDevTools();
+        }
+      }
+    },
+    true,
+  );
 
   dom.winMin.addEventListener("click", () => {
     void appWindow.minimize();

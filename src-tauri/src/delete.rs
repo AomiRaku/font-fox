@@ -75,10 +75,29 @@ fn register_pending(path: &Path, label: &str) {
     save_pending_locked(&items);
 }
 
+/// 将被占用而暂时无法删除的冗余字体文件记入待清理清单，供下次启动自动清理。
+pub fn enqueue_pending_file(path: &Path, label: &str) {
+    register_pending(path, label);
+}
+
 /// 待清理清单（供 UI 展示）。
 pub fn pending_items() -> Vec<PendingDelete> {
     let _guard = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     load_pending()
+}
+
+/// 返回待清理清单中所有路径的规范化小写集合（供隔离目录对账过滤待删文件）。
+pub fn pending_paths() -> HashSet<String> {
+    pending_items()
+        .into_iter()
+        .map(|item| {
+            let path = Path::new(&item.path);
+            path.canonicalize()
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .to_lowercase()
+        })
+        .collect()
 }
 
 fn remove_gdi_font(path: &Path) {
@@ -153,7 +172,23 @@ fn try_remove_file(path: &Path) -> FileDeleteOutcome {
                 Some(ERROR_SHARING_VIOLATION)
                 | Some(ERROR_LOCK_VIOLATION)
                 | Some(ERROR_USER_MAPPED_FILE) => FileDeleteOutcome::Locked,
-                Some(ERROR_ACCESS_DENIED) => FileDeleteOutcome::Denied,
+                Some(ERROR_ACCESS_DENIED) => {
+                    // 文件被内存映射时，Windows 对 DeleteFileW 常返回 ERROR_ACCESS_DENIED（STATUS_CANNOT_DELETE）；
+                    // 若能以 DELETE 权限打开句柄，说明具备 ACL 删除权限，只是被其他进程/预览映射占用。
+                    use std::os::windows::fs::OpenOptionsExt;
+                    const DELETE_ACCESS: u32 = 0x0001_0000;
+                    const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+                    if std::fs::OpenOptions::new()
+                        .access_mode(DELETE_ACCESS)
+                        .share_mode(SHARE_ALL)
+                        .open(path)
+                        .is_ok()
+                    {
+                        FileDeleteOutcome::Locked
+                    } else {
+                        FileDeleteOutcome::Denied
+                    }
+                }
                 _ => FileDeleteOutcome::Denied,
             }
         }

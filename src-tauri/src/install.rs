@@ -66,6 +66,7 @@ pub struct DuplicateInfo {
     pub existing_version: String,
     pub existing_size: u64,
     pub existing_file_name: String,
+    pub existing_disabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +200,61 @@ fn installer_handoff_file() -> PathBuf {
     std::env::temp_dir().join("fontfox-installer-handoff.json")
 }
 
+/// 跨进程互斥锁，串行化独立安装程序交接文件的读写与删除。
+struct HandoffLock(windows_sys::Win32::Foundation::HANDLE);
+
+impl HandoffLock {
+    fn acquire() -> Option<Self> {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+
+        let name: Vec<u16> = "Local\\FontFoxInstallerHandoffLock\0"
+            .encode_utf16()
+            .collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return None;
+        }
+        let status = unsafe { WaitForSingleObject(handle, 3_000) };
+        if status == WAIT_OBJECT_0 || status == WAIT_ABANDONED {
+            Some(Self(handle))
+        } else {
+            unsafe { CloseHandle(handle) };
+            None
+        }
+    }
+}
+
+impl Drop for HandoffLock {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::ReleaseMutex;
+
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// 判断路径是否为主程序生成的 `--paths-file` 临时 JSON 文件，防止误删任意外部路径。
+fn is_managed_paths_file(path: &Path) -> bool {
+    let Ok(temp_dir) = std::env::temp_dir().canonicalize() else {
+        return false;
+    };
+    let Ok(canon) = path.canonicalize() else {
+        return false;
+    };
+    if canon.parent() != Some(temp_dir.as_path()) {
+        return false;
+    }
+    canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| name.starts_with("fontfox-drop-") && name.ends_with(".json"))
+        .unwrap_or(false)
+}
+
 /// 解析命令行传入的待安装路径（支持 `--paths-file <json>` 与直接拖放到 exe 的位置参数）。
 pub fn parse_cli_paths(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -206,7 +262,8 @@ pub fn parse_cli_paths(args: &[String]) -> Vec<String> {
     while let Some(arg) = iter.next() {
         if arg == PATHS_FILE_FLAG {
             if let Some(file_path) = iter.next() {
-                if let Ok(raw) = fs::read_to_string(file_path) {
+                let path = Path::new(file_path);
+                if let Ok(raw) = fs::read_to_string(path) {
                     if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
                         for item in list {
                             if !item.trim().is_empty() {
@@ -215,7 +272,9 @@ pub fn parse_cli_paths(args: &[String]) -> Vec<String> {
                         }
                     }
                 }
-                let _ = fs::remove_file(file_path);
+                if is_managed_paths_file(path) {
+                    let _ = fs::remove_file(path);
+                }
             }
             continue;
         }
@@ -227,6 +286,7 @@ pub fn parse_cli_paths(args: &[String]) -> Vec<String> {
 }
 
 fn write_handoff_paths(paths: &[String]) {
+    let _lock = HandoffLock::acquire();
     let target = installer_handoff_file();
     let mut merged: Vec<String> = fs::read_to_string(&target)
         .ok()
@@ -249,6 +309,7 @@ fn write_handoff_paths(paths: &[String]) {
 }
 
 fn take_handoff_paths() -> Vec<String> {
+    let _lock = HandoffLock::acquire();
     let target = installer_handoff_file();
     let Ok(raw) = fs::read_to_string(&target) else {
         return Vec::new();
@@ -878,15 +939,23 @@ fn remove_font_resource(path: &Path) {
     }
 }
 
+#[derive(Debug, Clone)]
+struct InactiveTarget {
+    family: String,
+    display_name: String,
+    full_name: String,
+    file_name: String,
+}
+
 struct ExistingMatch {
     info: DuplicateInfo,
     old_value_name: Option<String>,
     old_file_name: Option<String>,
-    quarantine_id: Option<String>,
-    quarantine_path: Option<PathBuf>,
+    old_inactive_target: Option<InactiveTarget>,
+    quarantine_cleanup: Vec<(String, PathBuf)>,
 }
 
-fn inspect_existing_file(path: &Path, fallback_name: &str) -> DuplicateInfo {
+fn inspect_existing_file(path: &Path, fallback_name: &str) -> (DuplicateInfo, InactiveTarget) {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let file_name = path
         .file_name()
@@ -897,6 +966,16 @@ fn inspect_existing_file(path: &Path, fallback_name: &str) -> DuplicateInfo {
     } else {
         parse::read_meta(path, fallback_name)
     };
+    let family = meta
+        .as_ref()
+        .map(|m| m.family.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_name.to_string());
+    let full_name = meta
+        .as_ref()
+        .map(|m| m.full_name.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_name.to_string());
     let name = meta
         .as_ref()
         .map(|m| {
@@ -915,12 +994,37 @@ fn inspect_existing_file(path: &Path, fallback_name: &str) -> DuplicateInfo {
         .map(|m| m.version.trim().to_string())
         .unwrap_or_default();
 
-    DuplicateInfo {
+    let info = DuplicateInfo {
         existing_name: name,
         existing_version: version,
         existing_size: size,
-        existing_file_name: file_name,
-    }
+        existing_file_name: file_name.clone(),
+        existing_disabled: false,
+    };
+    let target = InactiveTarget {
+        family,
+        display_name: fallback_name.to_string(),
+        full_name,
+        file_name,
+    };
+    (info, target)
+}
+
+fn matching_quarantine_records(candidate: &InstallCandidate) -> Vec<crate::mode::DisabledRecord> {
+    let cand_stripped = registry::strip_type_suffix(&candidate.value_name);
+    crate::mode::records()
+        .into_iter()
+        .filter(|record| {
+            let rec_stripped = registry::strip_type_suffix(&record.value_name);
+            let rec_file = Path::new(&record.source_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            record.value_name.eq_ignore_ascii_case(&candidate.value_name)
+                || (!cand_stripped.is_empty() && rec_stripped.eq_ignore_ascii_case(&cand_stripped))
+                || rec_file.eq_ignore_ascii_case(&candidate.file_name)
+        })
+        .collect()
 }
 
 /// 在目标作用域内检查是否存在重复字体（注册表、目标目录文件或用户隔离清单）。
@@ -928,6 +1032,7 @@ fn find_existing(candidate: &InstallCandidate, scope: Scope) -> Option<ExistingM
     let target_dir = target_dir_for(scope);
     let target_path = target_dir.join(&candidate.file_name);
     let cand_stripped = registry::strip_type_suffix(&candidate.value_name);
+    let inactive_set = crate::inactive::InactiveSet::load();
 
     // 1. 查注册表（只读，无需提权）
     if let Ok(values) = registry::read_font_values(scope) {
@@ -946,19 +1051,40 @@ fn find_existing(candidate: &InstallCandidate, scope: Scope) -> Option<ExistingM
                 continue;
             }
             if resolved.is_file() {
-                let info = inspect_existing_file(&resolved, &existing_stripped);
+                let (mut info, target) = inspect_existing_file(&resolved, &existing_stripped);
+                info.existing_disabled = inactive_set.contains_meta(
+                    &target.family,
+                    &target.display_name,
+                    &target.full_name,
+                    &target.file_name,
+                );
                 let old_file_name = resolved
                     .parent()
                     .filter(|p| paths_equal(p, &target_dir))
                     .and_then(|_| resolved.file_name())
                     .map(|n| n.to_string_lossy().to_string())
                     .filter(|n| !n.eq_ignore_ascii_case(&candidate.file_name));
+                let quarantine_cleanup = if scope == Scope::User {
+                    matching_quarantine_records(candidate)
+                        .into_iter()
+                        .filter_map(|record| {
+                            let qpath = PathBuf::from(&record.quarantine_path);
+                            if !qpath.is_file() || crate::mode::files_identical(&qpath, &resolved) {
+                                Some((record.id, qpath))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 return Some(ExistingMatch {
                     info,
                     old_value_name: Some(value.name),
                     old_file_name,
-                    quarantine_id: None,
-                    quarantine_path: None,
+                    old_inactive_target: Some(target),
+                    quarantine_cleanup,
                 });
             }
         }
@@ -966,45 +1092,97 @@ fn find_existing(candidate: &InstallCandidate, scope: Scope) -> Option<ExistingM
 
     // 2. 查目标目录内未登记的同名文件
     if target_path.is_file() {
-        let info = inspect_existing_file(&target_path, &candidate.display_name);
+        let (mut info, target) = inspect_existing_file(&target_path, &candidate.display_name);
+        let mut disabled = inactive_set.contains_meta(
+            &target.family,
+            &target.display_name,
+            &target.full_name,
+            &target.file_name,
+        );
+        let mut quarantine_cleanup = Vec::new();
+        if scope == Scope::User {
+            for record in matching_quarantine_records(candidate) {
+                let qpath = PathBuf::from(&record.quarantine_path);
+                if qpath.is_file() {
+                    disabled = true;
+                }
+                quarantine_cleanup.push((record.id, qpath));
+            }
+        }
+        info.existing_disabled = disabled;
         return Some(ExistingMatch {
             info,
             old_value_name: None,
             old_file_name: None,
-            quarantine_id: None,
-            quarantine_path: None,
+            old_inactive_target: Some(target),
+            quarantine_cleanup,
         });
     }
 
     // 3. 用户作用域查隔离清单（避免与已停用字体冲突）
     if scope == Scope::User {
-        for record in crate::mode::records() {
-            let rec_stripped = registry::strip_type_suffix(&record.value_name);
-            let rec_file = Path::new(&record.source_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            let matched = record.value_name.eq_ignore_ascii_case(&candidate.value_name)
-                || (!cand_stripped.is_empty() && rec_stripped.eq_ignore_ascii_case(&cand_stripped))
-                || rec_file.eq_ignore_ascii_case(&candidate.file_name);
-            if !matched {
-                continue;
-            }
-            let qpath = PathBuf::from(&record.quarantine_path);
-            if qpath.is_file() {
-                let info = inspect_existing_file(&qpath, &record.display_name);
-                return Some(ExistingMatch {
-                    info,
-                    old_value_name: Some(record.value_name),
-                    old_file_name: None,
-                    quarantine_id: Some(record.id),
-                    quarantine_path: Some(qpath),
-                });
-            }
+        let matched = matching_quarantine_records(candidate);
+        if let Some(first) = matched
+            .iter()
+            .find(|record| Path::new(&record.quarantine_path).is_file())
+            .cloned()
+        {
+            let qpath = PathBuf::from(&first.quarantine_path);
+            let (mut info, target) = inspect_existing_file(&qpath, &first.display_name);
+            info.existing_disabled = true;
+            let quarantine_cleanup = matched
+                .into_iter()
+                .map(|record| (record.id, PathBuf::from(record.quarantine_path)))
+                .collect();
+            return Some(ExistingMatch {
+                info,
+                old_value_name: Some(first.value_name),
+                old_file_name: None,
+                old_inactive_target: Some(target),
+                quarantine_cleanup,
+            });
         }
     }
 
     None
+}
+
+/// 覆盖或安装完成后清理对应隔离副本、失效隔离记录与 `Inactive Fonts` 条目，确保字体处于启用状态。
+fn cleanup_disabled_state_after_install(
+    target_path: &Path,
+    quarantine_cleanup: &[(String, PathBuf)],
+    dangling_ids: &[String],
+    old_inactive: Option<&InactiveTarget>,
+    candidate_inactive: &InactiveTarget,
+) {
+    let mut ids_to_drop: Vec<String> = Vec::with_capacity(quarantine_cleanup.len() + dangling_ids.len());
+    for (qid, qpath) in quarantine_cleanup {
+        if !paths_equal(qpath, target_path) && qpath.exists() && fs::remove_file(qpath).is_err() {
+            crate::delete::enqueue_pending_file(qpath, &candidate_inactive.display_name);
+        }
+        ids_to_drop.push(qid.clone());
+    }
+    ids_to_drop.extend(dangling_ids.iter().cloned());
+    if !ids_to_drop.is_empty() {
+        let _ = crate::mode::drop_missing(&ids_to_drop);
+    }
+
+    let mut inactive_targets: Vec<(&str, &str, &str, &str)> = Vec::with_capacity(2);
+    if let Some(old) = old_inactive {
+        inactive_targets.push((
+            &old.family,
+            &old.display_name,
+            &old.full_name,
+            &old.file_name,
+        ));
+    }
+    inactive_targets.push((
+        &candidate_inactive.family,
+        &candidate_inactive.display_name,
+        &candidate_inactive.full_name,
+        &candidate_inactive.file_name,
+    ));
+    let _ = crate::inactive::show_meta(&inactive_targets);
 }
 
 fn friendly_io_error(err: &std::io::Error) -> String {
@@ -1044,6 +1222,44 @@ fn apply_font_install(
     if !same_file {
         if existed_before && !overwrite {
             return Err("Target font file already exists.".to_string());
+        }
+        if scope == Scope::System && existed_before {
+            let raster = target_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("fon"))
+                .unwrap_or(false);
+            let existing_meta = if raster {
+                None
+            } else {
+                parse::read_meta(&target_path, value_name)
+            };
+            let mut family_names: Vec<String> = Vec::new();
+            if let Some(meta) = existing_meta.as_ref() {
+                if !meta.family.is_empty() {
+                    family_names.push(meta.family.clone());
+                }
+                for name in &meta.families {
+                    if !name.is_empty() {
+                        family_names.push(name.clone());
+                    }
+                }
+            }
+            let system_owned = crate::ownership::is_system_owned(&target_path);
+            let protection = crate::system_fonts::evaluate(
+                Scope::System,
+                system_owned,
+                file_name,
+                &family_names,
+                raster,
+            );
+            if protection.is_protected() {
+                return Err(format!(
+                    "Cannot overwrite protected system font “{}” ({}).",
+                    file_name,
+                    crate::system_fonts::describe(protection)
+                ));
+            }
         }
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1296,9 +1512,26 @@ pub fn install_item(
 
     let old_value_name = existing.as_ref().and_then(|e| e.old_value_name.clone());
     let old_file_name = existing.as_ref().and_then(|e| e.old_file_name.clone());
-    let quarantine_cleanup = existing.as_ref().and_then(|e| {
-        Some((e.quarantine_id.clone()?, e.quarantine_path.clone()?))
-    });
+    let old_inactive_target = existing.as_ref().and_then(|e| e.old_inactive_target.clone());
+    let quarantine_cleanup = existing
+        .as_ref()
+        .map(|e| e.quarantine_cleanup.clone())
+        .unwrap_or_default();
+    let dangling_ids: Vec<String> = if existing.is_none() && scope == Scope::User {
+        matching_quarantine_records(candidate)
+            .into_iter()
+            .filter(|record| !Path::new(&record.quarantine_path).is_file())
+            .map(|record| record.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let candidate_inactive = InactiveTarget {
+        family: candidate.family.clone(),
+        display_name: candidate.display_name.clone(),
+        full_name: candidate.display_name.clone(),
+        file_name: candidate.file_name.clone(),
+    };
 
     if scope == Scope::System && !registry::is_elevated() {
         let mut guard = match state.worker.lock() {
@@ -1326,6 +1559,13 @@ pub fn install_item(
             Ok(resp) if resp.ok => {
                 let target_path = registry::system_font_dir().join(&candidate.file_name);
                 add_font_resource(&target_path);
+                cleanup_disabled_state_after_install(
+                    &target_path,
+                    &quarantine_cleanup,
+                    &dangling_ids,
+                    old_inactive_target.as_ref(),
+                    &candidate_inactive,
+                );
                 state.mark_installed();
                 InstallItemResult::Installed
             }
@@ -1347,11 +1587,14 @@ pub fn install_item(
             overwrite,
             true,
         ) {
-            Ok(_) => {
-                if let Some((qid, qpath)) = quarantine_cleanup {
-                    let _ = crate::mode::drop_missing(&[qid]);
-                    let _ = fs::remove_file(qpath);
-                }
+            Ok(target_path) => {
+                cleanup_disabled_state_after_install(
+                    &target_path,
+                    &quarantine_cleanup,
+                    &dangling_ids,
+                    old_inactive_target.as_ref(),
+                    &candidate_inactive,
+                );
                 state.mark_installed();
                 InstallItemResult::Installed
             }
@@ -1379,6 +1622,10 @@ pub fn run_elevated_worker(session_dir: &Path) -> i32 {
     } else {
         std::ptr::null_mut()
     };
+    if parent_pid == 0 || parent_handle.is_null() {
+        let _ = fs::remove_dir_all(session_dir);
+        return 1;
+    }
 
     if fs::write(session_dir.join("ready"), b"1").is_err() {
         if !parent_handle.is_null() {
@@ -1522,6 +1769,7 @@ mod tests {
                 existing_version: "1.0".to_string(),
                 existing_size: 2048,
                 existing_file_name: "demo.ttf".to_string(),
+                existing_disabled: true,
             },
         };
         let val = serde_json::to_value(&dup).expect("serialize duplicate");
@@ -1530,6 +1778,7 @@ mod tests {
         assert_eq!(val["existingVersion"], "1.0");
         assert_eq!(val["existingSize"], 2048);
         assert_eq!(val["existingFileName"], "demo.ttf");
+        assert_eq!(val["existingDisabled"], true);
     }
 
     #[test]
@@ -1567,7 +1816,7 @@ mod tests {
     #[test]
     fn parses_cli_paths_from_file_and_bare_args() {
         let file = std::env::temp_dir().join(format!(
-            "fontfox-cli-paths-test-{}.json",
+            "fontfox-drop-test-{}.json",
             std::process::id()
         ));
         fs::write(&file, r#"["C:\\Fonts\\a.ttf","C:\\Fonts\\b.otf"]"#).expect("write json");
@@ -1588,5 +1837,20 @@ mod tests {
             ]
         );
         assert!(!file.exists());
+
+        // 非托管的外部 JSON 文件仅读取不删除
+        let external = std::env::temp_dir().join(format!(
+            "user-other-file-{}.json",
+            std::process::id()
+        ));
+        fs::write(&external, r#"["C:\\Fonts\\d.ttf"]"#).expect("write external");
+        let parsed_ext = parse_cli_paths(&[
+            "fontfox-installer.exe".to_string(),
+            PATHS_FILE_FLAG.to_string(),
+            external.to_string_lossy().to_string(),
+        ]);
+        assert_eq!(parsed_ext, vec!["C:\\Fonts\\d.ttf".to_string()]);
+        assert!(external.exists());
+        let _ = fs::remove_file(&external);
     }
 }

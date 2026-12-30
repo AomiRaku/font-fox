@@ -283,6 +283,19 @@ pub fn mirror_prefix_from_download_url(url: &str) -> Option<&'static str> {
 
 /// 构造用于获取 GitHub Release 官方 `assets[].digest` 的直连 API URL 与可选镜像回退 URL。
 pub fn release_api_urls_for_download(download_url: &str, version: &str) -> (String, Option<String>) {
+    #[cfg(debug_assertions)]
+    if let Some(rest) = download_url.strip_prefix("http://127.0.0.1:") {
+        if let Some((port, path)) = rest.split_once('/') {
+            let origin = format!("http://127.0.0.1:{port}");
+            let direct = format!("{origin}/api/direct/v{version}");
+            let mirror = if path.starts_with("mirror/") {
+                Some(format!("{origin}/api/mirror/v{version}"))
+            } else {
+                None
+            };
+            return (direct, mirror);
+        }
+    }
     let direct = format!("{GITHUB_RELEASE_API_BASE}/v{version}");
     let mirror = mirror_prefix_from_download_url(download_url).map(|prefix| format!("{prefix}{direct}"));
     (direct, mirror)
@@ -320,6 +333,23 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     Ok(bytes_to_hex(&hasher.finalize()))
 }
 
+/// 解析 GitHub Release 官方 `digest` 时的错误分类。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DigestExtractError {
+    /// 响应体不是合法的 Release JSON（例如劫持页、代理错误页或截断响应），可按网络异常处理。
+    Syntax(String),
+    /// 响应体是合法的 Release JSON，但其中未找到目标附件或合法 SHA-256 摘要。
+    Missing(String),
+}
+
+impl std::fmt::Display for DigestExtractError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Syntax(msg) | Self::Missing(msg) => f.write_str(msg),
+        }
+    }
+}
+
 enum JsonVal {
     Null,
     Bool,
@@ -330,6 +360,7 @@ enum JsonVal {
 }
 
 struct JsonParser<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
@@ -339,6 +370,7 @@ impl<'a> JsonParser<'a> {
     fn new(input: &'a str) -> Self {
         let trimmed = input.trim_start_matches('\u{feff}');
         Self {
+            src: trimmed,
             bytes: trimmed.as_bytes(),
             pos: 0,
             depth: 0,
@@ -488,11 +520,15 @@ impl<'a> JsonParser<'a> {
                     _ => return Err("Unsupported JSON escape".to_string()),
                 }
             } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "Invalid UTF-8 in JSON string".to_string())?;
-                let ch = rest.chars().next().ok_or_else(|| "Unexpected EOF".to_string())?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                let start = self.pos;
+                while self.pos < self.bytes.len() {
+                    let cur = self.bytes[self.pos];
+                    if cur == b'"' || cur == b'\\' {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                out.push_str(&self.src[start..self.pos]);
             }
         }
         Err("Unterminated JSON string".to_string())
@@ -567,18 +603,24 @@ impl<'a> JsonParser<'a> {
 pub fn extract_asset_sha256_from_release_json(
     json: &str,
     asset_name: &str,
-) -> Result<String, String> {
+) -> Result<String, DigestExtractError> {
     let mut parser = JsonParser::new(json);
-    let root = parser.parse_value()?;
+    let root = parser.parse_value().map_err(DigestExtractError::Syntax)?;
     let JsonVal::Object(fields) = root else {
-        return Err("Release API payload is not a JSON object".to_string());
+        return Err(DigestExtractError::Syntax(
+            "Release API payload is not a JSON object".to_string(),
+        ));
     };
     let assets = fields
         .iter()
         .find_map(|(k, v)| (k == "assets").then_some(v))
-        .ok_or_else(|| "Release API payload is missing assets array".to_string())?;
+        .ok_or_else(|| {
+            DigestExtractError::Syntax("Release API payload is missing assets array".to_string())
+        })?;
     let JsonVal::Array(items) = assets else {
-        return Err("Release API assets field is not an array".to_string());
+        return Err(DigestExtractError::Syntax(
+            "Release API assets field is not an array".to_string(),
+        ));
     };
     for item in items {
         let JsonVal::Object(asset_fields) = item else {
@@ -597,18 +639,28 @@ pub fn extract_asset_sha256_from_release_json(
                 ("digest", JsonVal::Str(s)) => Some(s.as_str()),
                 _ => None,
             })
-            .ok_or_else(|| "Release asset does not publish a SHA-256 digest".to_string())?;
+            .ok_or_else(|| {
+                DigestExtractError::Missing(
+                    "Release asset does not publish a SHA-256 digest".to_string(),
+                )
+            })?;
         let hex = digest
             .trim()
             .strip_prefix("sha256:")
             .or_else(|| digest.trim().strip_prefix("SHA256:"))
-            .ok_or_else(|| "Unsupported release asset digest algorithm".to_string())?;
+            .ok_or_else(|| {
+                DigestExtractError::Missing("Unsupported release asset digest algorithm".to_string())
+            })?;
         if !is_valid_sha256_hex(hex) {
-            return Err("Release asset SHA-256 digest is malformed".to_string());
+            return Err(DigestExtractError::Missing(
+                "Release asset SHA-256 digest is malformed".to_string(),
+            ));
         }
         return Ok(hex.to_ascii_lowercase());
     }
-    Err(format!("Release asset “{asset_name}” was not found in release metadata"))
+    Err(DigestExtractError::Missing(format!(
+        "Release asset “{asset_name}” was not found in release metadata"
+    )))
 }
 
 fn is_valid_download_url(url: &str) -> bool {

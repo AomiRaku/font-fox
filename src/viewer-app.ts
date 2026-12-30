@@ -181,6 +181,7 @@ function dismissModal(overlay: HTMLElement): void {
   const idx = modalStack.findIndex((entry) => entry.overlay === overlay);
   const removed = idx >= 0 ? modalStack.splice(idx, 1)[0] : null;
   detachOverlayScrollbar(overlay.querySelector<HTMLElement>(".modal__body"));
+  overlay.inert = true;
   overlay.classList.remove("modal--in");
   window.setTimeout(() => overlay.remove(), 140);
   if (removed?.prevFocus?.isConnected) removed.prevFocus.focus();
@@ -289,7 +290,10 @@ function showAssocOverriddenDialog(formats: string[]): void {
       t("settings.assocOpenSystemButton"),
     ) as HTMLButtonElement;
     openBtn.type = "button";
+    let settled = false;
     openBtn.addEventListener("click", () => {
+      if (settled) return;
+      settled = true;
       dismiss();
       void api.openDefaultAppsSettings().catch((err) => {
         showAlert(t("dialog.errorTitle"), errorText(err));
@@ -443,8 +447,14 @@ function bindInputMenu(input: HTMLInputElement): void {
         run: () => {
           void readText()
             .then((clip) => {
-              if (!clip) return;
-              input.setRangeText(clip, start, end, "end");
+              if (!clip || !input.isConnected) return;
+              const from = Math.min(start, input.value.length);
+              const to = Math.min(end, input.value.length);
+              const max = input.maxLength > 0 ? input.maxLength : Infinity;
+              const remaining = Math.max(0, max - (input.value.length - (to - from)));
+              const text = Number.isFinite(remaining) ? clip.slice(0, remaining) : clip;
+              input.focus();
+              input.setRangeText(text, from, to, "end");
               input.dispatchEvent(new Event("input", { bubbles: true }));
             })
             .catch(() => undefined);

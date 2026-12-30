@@ -471,7 +471,12 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
 
   function askDuplicate(
     candidate: InstallCandidate,
-    existing: { existingName: string; existingVersion: string; existingSize: number },
+    existing: {
+      existingName: string;
+      existingVersion: string;
+      existingSize: number;
+      existingDisabled: boolean;
+    },
     onRegisterDismiss?: (dismiss: () => void) => void,
   ): Promise<{ overwrite: boolean; applyAll: boolean; cancelled?: boolean }> {
     return new Promise((resolve) => {
@@ -479,7 +484,15 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       const { overlay, body, footer } = shell;
 
       const name = candidateLabel(candidate);
-      body.appendChild(el("p", "modal__lead", t("install.duplicateLead", { name })));
+      body.appendChild(
+        el(
+          "p",
+          "modal__lead",
+          t(existing.existingDisabled ? "install.duplicateDisabledLead" : "install.duplicateLead", {
+            name,
+          }),
+        ),
+      );
 
       const compare = el("div", "install-compare");
       const buildCard = (heading: string, version: string, size: number): HTMLElement => {
@@ -682,12 +695,8 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
       if (closed) return;
       closed = true;
       host.dismissModal(overlay);
-      const notify =
-        installed.length > 0
-          ? api.notifyInstallDone().catch(() => undefined)
-          : Promise.resolve();
       if (launchedWithPaths) {
-        void notify.finally(() => host.closeApp());
+        host.closeApp();
       }
     };
 
@@ -985,10 +994,10 @@ export function mountInstallerApp(stage: HTMLElement, host: InstallerAppHost): v
     host.dismissModal(progressOverlay);
     working = false;
     asSystem = false;
+    if (installed.length > 0) {
+      await api.notifyInstallDone().catch(() => undefined);
+    }
     if (cancelled && launchedWithPaths) {
-      if (installed.length > 0) {
-        await api.notifyInstallDone().catch(() => undefined);
-      }
       host.closeApp();
       return true;
     }

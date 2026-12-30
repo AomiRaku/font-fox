@@ -82,6 +82,7 @@ import {
 import {
   attachOverlayScrollbar,
   detachOverlayScrollbar,
+  refreshAllOverlayScrollbars,
   refreshOverlayScrollbar,
 } from "./scrollbar";
 
@@ -2587,7 +2588,7 @@ function syncSwitchPending(): void {
 
 async function toggleHidden(entries: FontEntry[]): Promise<void> {
   const targets = entries.filter(
-    (e) => e.exists && !e.protected && !pendingToggleIds.has(e.id),
+    (e) => e.exists && !e.protected && !pendingToggleIds.has(e.id) && !deletingIds.has(e.id),
   );
   if (targets.length === 0) return;
   const targetIds = targets.map((e) => e.id);
@@ -3017,6 +3018,7 @@ function dismissModal(overlay: HTMLElement): void {
   for (const listEl of overlay.querySelectorAll<HTMLElement>(".modal__list")) {
     detachOverlayScrollbar(listEl);
   }
+  overlay.inert = true;
   overlay.classList.remove("modal--in");
   window.setTimeout(() => overlay.remove(), 140);
   if (removed?.prevFocus?.isConnected) removed.prevFocus.focus();
@@ -3061,11 +3063,18 @@ function openDeleteDialog(entries: FontEntry[]): void {
   footer.appendChild(cancel);
   footer.appendChild(confirm);
 
-  const dismiss = (): void => dismissModal(overlay);
+  let settled = false;
+  const dismiss = (): void => {
+    if (settled) return;
+    settled = true;
+    dismissModal(overlay);
+  };
 
   cancel.addEventListener("click", dismiss);
   confirm.addEventListener("click", () => {
-    dismiss();
+    if (settled) return;
+    settled = true;
+    dismissModal(overlay);
     void performDelete(entries);
   });
 
@@ -3265,12 +3274,18 @@ function openUpdateLatestDialog(currentVersion: string): void {
   changelog.type = "button";
   const ok = el("button", "btn btn--primary", t("update.ok")) as HTMLButtonElement;
   ok.type = "button";
-  footer.classList.add("update__footer");
   footer.append(changelog, ok);
 
-  const dismiss = (): void => dismissModal(overlay);
+  let settled = false;
+  const dismiss = (): void => {
+    if (settled) return;
+    settled = true;
+    dismissModal(overlay);
+  };
   changelog.addEventListener("click", () => {
-    dismiss();
+    if (settled) return;
+    settled = true;
+    dismissModal(overlay);
     void openUpdateLog(currentVersion);
   });
   ok.addEventListener("click", dismiss);
@@ -5088,12 +5103,39 @@ async function checkDisabledFiles(): Promise<void> {
   } catch {
     return;
   }
+  if (report.reinstalledCount > 0) {
+    await refresh();
+    await showReinstalledNotice();
+  }
   if (report.extra.length > 0) {
     await askAdoptDisabled(report.extra);
   }
   if (report.missing.length > 0) {
     await askDropMissingDisabled(report.missing);
   }
+}
+
+function showReinstalledNotice(): Promise<void> {
+  return new Promise((resolve) => {
+    const shell = buildModal({ title: t("reconcile.reinstalledTitle"), closable: false });
+    const { overlay, body, footer } = shell;
+    body.appendChild(el("p", "modal__lead", t("reconcile.reinstalledBody")));
+
+    const ok = el("button", "btn btn--primary", t("dialog.ok")) as HTMLButtonElement;
+    ok.type = "button";
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      dismissModal(overlay);
+      resolve();
+    };
+    ok.addEventListener("click", finish);
+    footer.appendChild(ok);
+
+    presentModal(overlay, finish);
+    ok.focus();
+  });
 }
 
 function askAdoptDisabled(
@@ -5331,6 +5373,7 @@ function bindShellBehavior(): void {
 /** 输入框右键菜单：复制 / 粘贴 / 剪切。 */
 function bindInputMenu(input: HTMLInputElement): void {
   const insert = (text: string): void => {
+    if (!input.isConnected) return;
     const from = input.selectionStart ?? input.value.length;
     const to = input.selectionEnd ?? from;
     const max = input.maxLength;
@@ -5620,6 +5663,7 @@ function syncDetailToggleButton(): void {
   // 先量出内容宽度，再从当前宽度过渡到目标宽度，推动左侧控件平移。
   if (detailToggleTransitionHandler) {
     button.removeEventListener("transitionend", detailToggleTransitionHandler);
+    button.removeEventListener("transitioncancel", detailToggleTransitionHandler);
     detailToggleTransitionHandler = null;
   }
   button.style.width = "";
@@ -5634,9 +5678,9 @@ function syncDetailToggleButton(): void {
   requestAnimationFrame(() => {
     if (token !== detailToggleWidthAnimation) return;
     button.style.width = `${target}px`;
-    const clearWidth = (event: TransitionEvent): void => {
-      if (event.propertyName !== "width") return;
+    const cleanupWidth = (): void => {
       button.removeEventListener("transitionend", clearWidth);
+      button.removeEventListener("transitioncancel", clearWidth);
       if (detailToggleTransitionHandler === clearWidth) {
         detailToggleTransitionHandler = null;
       }
@@ -5644,8 +5688,14 @@ function syncDetailToggleButton(): void {
         button.style.width = "";
       }
     };
+    const clearWidth = (event: TransitionEvent): void => {
+      if (event.propertyName !== "width") return;
+      cleanupWidth();
+    };
     detailToggleTransitionHandler = clearWidth;
     button.addEventListener("transitionend", clearWidth);
+    button.addEventListener("transitioncancel", clearWidth);
+    window.setTimeout(cleanupWidth, 240);
   });
 }
 
@@ -5653,7 +5703,9 @@ function applyDetailOpen(open: boolean): void {
   if (!open) closeAxesPanel();
   state.settings.detailOpen = open;
   document.documentElement.dataset.detail = open ? "open" : "closed";
+  dom.detail.toggleAttribute("inert", !open);
   syncDetailToggleButton();
+  refreshAllOverlayScrollbars();
 }
 
 /** 切换视图并刷新列表。 */
@@ -6054,10 +6106,19 @@ function rowMenuItems(entries: FontEntry[], includeEmptyFileSection = false): Me
       : hasEntries && entries.every((entry) => entry.hidden);
   const allFavorite = hasEntries && entries.every((entry) => isFavorite(entry.id));
   const familyMatch = matchingFamily(entries);
-  const singleOpenable = entries.length === 1 && entries[0].exists ? entries[0] : null;
-  const exportable = entries.filter((entry) => entry.exists);
+  const singleOpenable =
+    entries.length === 1 && entries[0].exists && !pendingToggleIds.has(entries[0].id)
+      ? entries[0]
+      : null;
+  const exportable = entries.filter(
+    (entry) => entry.exists && !pendingToggleIds.has(entry.id),
+  );
   const removable = entries.filter(
-    (entry) => entry.exists && !entry.protected && !deletingIds.has(entry.id),
+    (entry) =>
+      entry.exists &&
+      !entry.protected &&
+      !deletingIds.has(entry.id) &&
+      !pendingToggleIds.has(entry.id),
   );
   const addToCollection = (): MenuItem => ({
     label: t("ctx.addToCollection"),
@@ -6476,7 +6537,7 @@ function bindFileDropOverlay(): void {
     (event) => {
       const payload = event.payload;
       if (payload.type === "enter") {
-        if (modalStack.length > 0 || state.settings.dropAction === "none") {
+        if (modalStack.length > 0 || isGuideOpen() || state.settings.dropAction === "none") {
           hideFileDropOverlay();
           return;
         }
@@ -6491,6 +6552,7 @@ function bindFileDropOverlay(): void {
         hideFileDropOverlay();
         if (
           modalStack.length > 0 ||
+          isGuideOpen() ||
           payload.paths.length === 0 ||
           state.settings.dropAction === "none"
         ) {
@@ -6679,6 +6741,7 @@ function bindEvents(): void {
     toggleMoreMenu();
   });
   dom.viewport.addEventListener("scroll", onListScroll, { passive: true });
+  dom.detail.addEventListener("transitionend", () => refreshAllOverlayScrollbars());
   window.addEventListener("resize", () => updateGroupPin());
 
   // 宫格视图下监听视口宽度变化（窗口缩放 / 侧栏显隐），跨过列数断点时即时重排并播放补位动画
@@ -6712,8 +6775,9 @@ function bindEvents(): void {
   // 列表获得焦点后的键盘操作
   dom.viewport.addEventListener("keydown", (event) => {
     if (
+      modalStack.length > 0 ||
       isGuideOpen() ||
-      document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")
+      document.querySelector(".ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")
     ) {
       return;
     }
@@ -6747,7 +6811,10 @@ function bindEvents(): void {
   // 只有抢在它们之前才能看到仍然打开的浮层，避免同一次 Esc 顺带清空选择。
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover, .sidebar__rename")) {
+    if (
+      modalStack.length > 0 ||
+      document.querySelector(".ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover, .sidebar__rename")
+    ) {
       return;
     }
     if (state.selectedIds.size > 0) {
@@ -6780,20 +6847,25 @@ function bindEvents(): void {
       if (editable) return;
       // 其余位置一律阻止浏览器全选界面文字
       event.preventDefault();
-      if (document.querySelector(".modal") || isGuideOpen()) return;
+      if (modalStack.length > 0 || isGuideOpen()) return;
       selectAllVisible();
       return;
     }
     if (
+      modalStack.length > 0 ||
       isGuideOpen() ||
-      document.querySelector(".modal, .ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")
+      document.querySelector(".ctx, .group-menu, .fmenu, .axes-popover, .viewer-preview-popover")
     ) {
       return;
     }
     if (editable) return;
     if (!mod && !event.altKey && !event.shiftKey && event.key === "Delete") {
       const targets = selectedEntries().filter(
-        (entry) => entry.exists && !entry.protected && !deletingIds.has(entry.id),
+        (entry) =>
+          entry.exists &&
+          !entry.protected &&
+          !deletingIds.has(entry.id) &&
+          !pendingToggleIds.has(entry.id),
       );
       if (targets.length === 0) return;
       event.preventDefault();

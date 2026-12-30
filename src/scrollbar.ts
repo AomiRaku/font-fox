@@ -4,6 +4,7 @@ const THUMB_MIN = 28;
 const FADE_DELAY = 700;
 
 const instances = new WeakMap<HTMLElement, OverlayScrollbar>();
+const activeInstances = new Set<OverlayScrollbar>();
 
 export class OverlayScrollbar {
   private readonly el: HTMLDivElement;
@@ -37,6 +38,7 @@ export class OverlayScrollbar {
     }
     window.addEventListener("resize", this.schedule, { passive: true });
 
+    activeInstances.add(this);
     this.update();
   }
 
@@ -64,6 +66,7 @@ export class OverlayScrollbar {
     this.target.removeEventListener("pointerleave", this.onLeave);
     this.observer?.disconnect();
     window.removeEventListener("resize", this.schedule);
+    activeInstances.delete(this);
     this.el.remove();
   }
 
@@ -105,6 +108,17 @@ export class OverlayScrollbar {
 
   private metrics(): { top: number; height: number; travel: number; maxScroll: number } | null {
     const rect = this.target.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      rect.right <= 0 ||
+      rect.left >= window.innerWidth ||
+      rect.bottom <= 0 ||
+      rect.top >= window.innerHeight ||
+      window.getComputedStyle(this.target).pointerEvents === "none"
+    ) {
+      return null;
+    }
     const viewH = this.target.clientHeight;
     const contentH = this.target.scrollHeight;
     if (contentH <= viewH + 1 || viewH === 0) return null;
@@ -143,6 +157,7 @@ export class OverlayScrollbar {
     const m = this.metrics();
     if (!m) {
       this.el.style.display = "none";
+      this.el.classList.remove("is-visible");
       return;
     }
     const rect = this.target.getBoundingClientRect();
@@ -160,6 +175,7 @@ export class OverlayScrollbar {
   }
 
   private onThumbDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return;
     const m = this.metrics();
     if (!m) return;
     event.preventDefault();
@@ -206,6 +222,13 @@ export function attachOverlayScrollbar(target: HTMLElement | null): OverlayScrol
 export function refreshOverlayScrollbar(target: HTMLElement | null): void {
   if (!target) return;
   instances.get(target)?.refresh();
+}
+
+/** 刷新所有已挂载的悬浮滚动条（侧栏显隐或布局切换后调用）。 */
+export function refreshAllOverlayScrollbars(): void {
+  for (const instance of activeInstances) {
+    instance.refresh();
+  }
 }
 
 /** 容器销毁前解除绑定（弹窗、筛选菜单关闭时调用）。 */
