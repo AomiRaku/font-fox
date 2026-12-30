@@ -85,20 +85,6 @@ FontFox には以下の機能が備わっています：
 
 
 
-## リポジトリ構成
-
-```
-src/                フロントエンド：エントリ main.ts、仮想リスト、行レンダリング、詳細、メニュー、i18n など
-src/assets/icons/   カスタムアイコン拡張ディレクトリ
-src-tauri/src/      Rust：列挙、解析、保護判定、非表示・削除、権限昇格、設定およびコレクション保存
-src-tauri/src/data/ システム内蔵フォントリスト（system_fonts.json / core_fonts.json）
-langBuild/          言語パック編集用ディレクトリ（ビルド時に exe と同じ階層の lang/ へコピー）
-docs/               UI 仕様、アーキテクチャ説明、開発ドキュメント、スクリーンショット
-tools/              言語パックのコピー、サードパーティライセンス生成、デザイン解析スクリプト
-```
-
-
-
 ## 多言語対応
 
 简体中文、English (US)、Français、Русский、日本語、한국어、繁體中文（香港 / 台灣 / 澳門 / 文言）を内蔵し、デフォルトではシステム言語に従います。言語パックは実行ディレクトリ内の `lang` フォルダーに格納されており、手動で翻訳を追加することもできます。
@@ -117,7 +103,37 @@ tools/              言語パックのコピー、サードパーティライセ
 ## その他
 
 - フォント管理機能は完全にローカルで動作し、ネットワークアクセスはアップデート確認時のみ行われます。
+
 - 本プロジェクトは Tauri + Rust で構築されています。UI は WebView2 でレンダリングされ、内蔵ブラウザは含みません。フォントプレビューは Rust バックエンドでラスタライズされ、フロントエンドではフォントをキャッシュしません。
+
 - アンインストール時、無効化モードが動的アンインストールモードになっている場合は、無効化されていたすべてのフォントが復元されます。
+
 - 本プロジェクトのすべての UI と機能は作者が設計し、機能コードは Gemini の支援を受けながら実装しています。
+
 - 本プロジェクトは完全無料で、[Apache 2.0 ライセンス](LICENSE) のもとで公開されています。サードパーティコンポーネントとデータソースについては [NOTICE](NOTICE) をご覧ください。
+
+
+
+## リポジトリ構成
+
+```
+src/                フロントエンド：エントリ main.ts、仮想リスト、行レンダリング、詳細、メニュー、i18n など
+src/assets/icons/   カスタムアイコン拡張ディレクトリ
+src-tauri/src/      Rust：列挙、解析、保護判定、非表示・削除、権限昇格、設定およびコレクション保存
+src-tauri/src/data/ システム内蔵フォントリスト（system_fonts.json / core_fonts.json）
+langBuild/          言語パック編集用ディレクトリ（ビルド時に exe と同じ階層の lang/ へコピー）
+docs/               UI 仕様、アーキテクチャ説明、開発ドキュメント、スクリーンショット
+tools/              言語パックのコピー、サードパーティライセンス生成、デザイン解析スクリプト
+```
+
+
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=aomiraku%2Ffont-fox&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&legend=top-left" />
+ </picture>
+</a>

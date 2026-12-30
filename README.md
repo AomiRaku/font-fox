@@ -88,19 +88,6 @@ FontFox 字体查看器模块 可作为字体文件的**默认打开方式**，�
 
 
 
-## 仓库目录结构
-
-```
-src/                前端：入口 main.ts、虚拟列表、行渲染、详情、菜单、i18n等
-src/assets/icons/   自绘图标扩展目录
-src-tauri/src/      Rust：枚举、解析、保护判定、隐藏/删除、提权、设置与字体单存储
-src-tauri/src/data/ 系统内置字体清单（system_fonts.json / core_fonts.json）
-langBuild/          语言包编辑目录（构建时会复制到 exe 同级 lang/）
-docs/               UI 规范、架构说明、开发文档、截图
-tools/              语言包复制、第三方许可证生成、设计稿解析脚本
-```
-
-
 
 ## 多语言
 
@@ -121,7 +108,39 @@ tools/              语言包复制、第三方许可证生成、设计稿解析
 ## 其他
 
 - 字体管理功能完全本地运行；仅检查更新时会访问网络。
+
 - 本项目以 Tauri + Rust 构建。界面由 WebView2 渲染，无内置浏览器。字体预览由后端 Rust 栅格化，前端不缓存字体。
+
 - 卸载时，若禁用模式处于动态卸载模式，则会恢复所有已停用字体。
+
 - 本项目所有 UI 与功能由我设计，功能代码由我辅助 Gemini 实现。
+
 - 本项目完全免费，采用 [Apache 2.0 协议](LICENSE) ，第三方组件与数据来源见 [NOTICE](NOTICE)。
+
+
+
+## 仓库目录结构
+
+```
+src/                前端：入口 main.ts、虚拟列表、行渲染、详情、菜单、i18n等
+src/assets/icons/   自绘图标扩展目录
+src-tauri/src/      Rust：枚举、解析、保护判定、隐藏/删除、提权、设置与字体单存储
+src-tauri/src/data/ 系统内置字体清单（system_fonts.json / core_fonts.json）
+langBuild/          语言包编辑目录（构建时会复制到 exe 同级 lang/）
+docs/               UI 规范、架构说明、开发文档、截图
+tools/              语言包复制、第三方许可证生成、设计稿解析脚本
+```
+
+
+
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=aomiraku%2Ffont-fox&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&legend=top-left" />
+ </picture>
+</a>
+

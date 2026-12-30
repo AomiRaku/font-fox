@@ -85,20 +85,6 @@ Minimum requirement: Windows 10 1809 (64-bit).
 
 
 
-## Repository Structure
-
-```
-src/                Frontend: entry point main.ts, virtual list, row rendering, details, menus, i18n, etc.
-src/assets/icons/   Directory for custom icon extensions
-src-tauri/src/      Rust: enumeration, parsing, protection rules, hiding/deletion, elevation, settings, and collection storage
-src-tauri/src/data/ Bundled system font lists (system_fonts.json / core_fonts.json)
-langBuild/          Source language packs (copied to lang/ next to the executable at build time)
-docs/               UI specification, architecture notes, development docs, screenshots
-tools/              Language-pack copying, third-party license generation, design parsing scripts
-```
-
-
-
 ## Languages
 
 Built-in languages: 简体中文, English (US), Français, Русский, 日本語, 한국어, and 繁體中文 (Hong Kong / Taiwan / Macau / Classical); follows the system language by default. Language packs are stored in the `lang` folder inside the application directory, and translations can be added manually.
@@ -117,7 +103,37 @@ Built-in languages: 简体中文, English (US), Français, Русский, 日�
 ## Notes
 
 - Font management runs entirely locally; network access is used only when checking for updates.
+
 - Built with Tauri + Rust. The UI is rendered by WebView2 with no bundled browser. Font previews are rasterized by the Rust backend, and the frontend does not cache fonts.
+
 - When uninstalling, if the disable mode is set to Dynamic Mode, all disabled fonts are automatically restored.
+
 - All UI and features of this project are designed by the author, with functional code implemented with the assistance of Gemini.
+
 - Completely free and licensed under the [Apache 2.0 License](LICENSE). See [NOTICE](NOTICE) for third-party components and data sources.
+
+
+
+## Repository Structure
+
+```
+src/                Frontend: entry point main.ts, virtual list, row rendering, details, menus, i18n, etc.
+src/assets/icons/   Directory for custom icon extensions
+src-tauri/src/      Rust: enumeration, parsing, protection rules, hiding/deletion, elevation, settings, and collection storage
+src-tauri/src/data/ Bundled system font lists (system_fonts.json / core_fonts.json)
+langBuild/          Source language packs (copied to lang/ next to the executable at build time)
+docs/               UI specification, architecture notes, development docs, screenshots
+tools/              Language-pack copying, third-party license generation, design parsing scripts
+```
+
+
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=aomiraku%2Ffont-fox&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=aomiraku/font-fox&type=date&legend=top-left" />
+ </picture>
+</a>
