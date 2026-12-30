@@ -76,7 +76,7 @@
 | `src-tauri/src/settings.rs` | 设置校验（枚举值、默认值） |
 | `src-tauri/src/library.rs` | `library.json` 读写（收藏 / 字体单） |
 | `src-tauri/src/i18n.rs` | 外挂语言包解析（`section.key`） |
-| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 共享外观设置（`Theme`、`ViewerTheme`、`ViewerFollowTheme`、`ViewerSidebarOpen`、`RowHover`）变化，分别推送对应事件实现多窗口同步 |
+| `src-tauri/src/theme.rs` | 读取系统应用明暗并后台监听系统明暗与 `config.ini` 共享设置（`Theme`、`ViewerTheme`、`ViewerFollowTheme`、`ViewerSidebarOpen`、`RowHover`、`AutoCheckUpdates`、`UpdateSource`）变化，分别推送对应事件实现多窗口同步 |
 | `src-tauri/src/mica.rs` | Windows 11 Mica 支持检测与窗口效果控制 |
 | `src-tauri/src/restore_dialog.rs` | 卸载恢复失败时的原生重试对话框 |
 | `src-tauri/src/update.rs` | 版本检查、Release 日志与拉起 FontFox Elevator 下载会话 |
@@ -138,9 +138,9 @@
 | `list_languages` | — | exe 同级 `lang/*.ini` 的 `{ id, name, code }` 列表 |
 | `system_locale` | — | 当前 Windows 用户区域设置（BCP 47，如 `zh-CN`） |
 | `update_source_available` | — | 检测系统地区（GeoID 45 / ISO2 `CN`）或系统时区（`China Standard Time`）是否为中国大陆，用于控制「更新来源」设置项显隐 |
-| `check_update` | `source` | `UpdateInfo \| null`：最新版本、原始 release 正文 |
+| `check_update` | `source` | （主程序 / 查看器）`UpdateInfo \| null`：最新版本、原始 release 正文 |
 | `release_notes` | `source`, `version` | 指定版本 Release 的原始正文 |
-| `start_update_download` | `source`, `version` | 写入一次性下载会话并以普通权限拉起 `fontfox-elevator.exe`（已有更新窗口时直接激活前置） |
+| `start_update_download` | `source`, `version` | （主程序 / 查看器）写入一次性下载会话并以普通权限拉起 `fontfox-elevator.exe`（已有更新窗口时直接激活前置） |
 | `open_devtools` | — | 打开当前窗口 DevTools（需要 tauri `devtools` feature） |
 | `open_url` | `url` | 用系统浏览器打开 GitHub HTTPS 链接 |
 | `restore_all_fonts` | — | 恢复全部已停用字体；失败返回错误 |

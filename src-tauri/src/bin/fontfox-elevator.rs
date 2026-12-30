@@ -70,18 +70,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, DrawIconEx, EnableMenuItem, EnumWindows, FindWindowW,
     FlashWindowEx, GetClientRect, GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMenu,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsDialogMessageW,
-    IsIconic, IsWindow, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, ASFW_ANY,
-    BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DI_NORMAL, FLASHWINFO, FLASHW_TIMERNOFG,
-    FLASHW_TRAY, GWLP_USERDATA, HICON, IDC_ARROW, IDYES, IMAGE_ICON, LR_DEFAULTSIZE, MB_DEFBUTTON2,
-    MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MSG,
-    NONCLIENTMETRICSW, SC_CLOSE, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, ASFW_ANY, BM_SETSTYLE, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_NOCLOSE,
+    DI_NORMAL, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY, GWLP_USERDATA, HICON, IDC_ARROW, IDYES,
+    IMAGE_ICON, LR_DEFAULTSIZE, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO,
+    MF_BYCOMMAND, MF_GRAYED, MSG, NONCLIENTMETRICSW, SC_CLOSE, SPI_GETNONCLIENTMETRICS,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFONT, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 const APP_ICON_ID: usize = 32512;
@@ -101,6 +101,12 @@ const WINDOW_CLASS: &str = "FontFoxElevatorWindow";
 const MUTEX_DOWNLOAD: &str = "Local\\FontFoxElevatorDownload";
 const MUTEX_INSTALL: &str = "Local\\FontFoxElevatorInstall";
 const GITHUB_RELEASES: &str = "https://github.com/AomiRaku/font-fox/releases/latest";
+
+const APP_EXES: &[&str] = &[
+    "fontfox.exe",
+    "fontfox-installer.exe",
+    "fontfox-viewer.exe",
+];
 
 const WATCHED_EXES: &[&str] = &[
     "fontfox.exe",
@@ -806,45 +812,66 @@ fn post_close_to_pids(pids: &[u32]) {
     if pids.is_empty() {
         return;
     }
-    let pid_set: HashSet<u32> = pids.iter().copied().collect();
-
+    struct EnumCtx {
+        targets: HashSet<u32>,
+        visible_sent: HashSet<u32>,
+        fallback: Vec<(u32, HWND)>,
+    }
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let set = &*(lparam as *const HashSet<u32>);
+        let ctx = &mut *(lparam as *mut EnumCtx);
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if set.contains(&pid) {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        if ctx.targets.contains(&pid) {
+            if IsWindowVisible(hwnd) != 0 {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                ctx.visible_sent.insert(pid);
+            } else {
+                ctx.fallback.push((pid, hwnd));
+            }
         }
         TRUE
     }
+    let mut ctx = EnumCtx {
+        targets: pids.iter().copied().collect(),
+        visible_sent: HashSet::new(),
+        fallback: Vec::new(),
+    };
     unsafe {
-        EnumWindows(Some(enum_proc), &pid_set as *const _ as LPARAM);
+        EnumWindows(Some(enum_proc), &mut ctx as *mut _ as LPARAM);
+        for (pid, hwnd) in ctx.fallback {
+            if !ctx.visible_sent.contains(&pid) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
     }
 }
 
-fn wait_for_pid_exit(pid: u32, max_wait: Duration, cancelled: &AtomicBool) -> bool {
+fn is_pid_running(pid: u32) -> bool {
     if pid == 0 {
-        return true;
+        return false;
     }
     unsafe {
         let handle = OpenProcess(SYNCHRONIZE, FALSE, pid);
         if handle.is_null() {
-            return true;
+            return false;
         }
-        let start = Instant::now();
-        let mut exited = false;
-        while start.elapsed() < max_wait {
-            if cancelled.load(Ordering::SeqCst) {
-                break;
-            }
-            let r = WaitForSingleObject(handle, 150);
-            if r == WAIT_OBJECT_0 {
-                exited = true;
-                break;
-            }
-        }
+        let running = WaitForSingleObject(handle, 0) != WAIT_OBJECT_0;
         CloseHandle(handle);
-        exited
+        running
+    }
+}
+
+/// 强制终止安装目录内仍未退出的 FontFox 阻塞进程并等待退出完成。
+fn terminate_blocking_processes(install_dir: &Path) {
+    for pid in find_blocking_processes(install_dir) {
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+            if !handle.is_null() {
+                let _ = TerminateProcess(handle, 1);
+                WaitForSingleObject(handle, 2000);
+                CloseHandle(handle);
+            }
+        }
     }
 }
 
@@ -864,16 +891,7 @@ fn close_blocking_processes(install_dir: &Path) {
         std::thread::sleep(Duration::from_millis(120));
     }
 
-    for pid in find_blocking_processes(install_dir) {
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
-            if !handle.is_null() {
-                let _ = TerminateProcess(handle, 1);
-                WaitForSingleObject(handle, 2000);
-                CloseHandle(handle);
-            }
-        }
-    }
+    terminate_blocking_processes(install_dir);
 }
 
 /// 检查目标主机是否命中 `NO_PROXY` 规则。
@@ -2304,7 +2322,7 @@ fn spawn_install_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
         let hwnd = hwnd_raw as HWND;
         let heading = shared.updating_heading();
 
-        // 阶段 1：礼貌关闭主程序（触发主程序 onCloseRequested 自动落盘）并等待退出
+        // 阶段 1：向安装目录内所有 FontFox 模块发送 `WM_CLOSE` 礼貌退出，最长等待 3 秒；超时后自动终止残留进程
         shared.set_ui(
             hwnd,
             Phase::Waiting,
@@ -2315,35 +2333,38 @@ fn spawn_install_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
             None,
         );
 
-        let main_pids = find_matching_processes(&shared.session.install_dir, &["fontfox.exe"]);
-        post_close_to_pids(&main_pids);
+        let app_pids = find_matching_processes(&shared.session.install_dir, APP_EXES);
+        post_close_to_pids(&app_pids);
 
-        let _ = wait_for_pid_exit(
-            shared.session.parent_pid,
-            Duration::from_secs(4),
-            &shared.cancelled,
-        );
-        if shared.cancelled.load(Ordering::SeqCst) {
-            shared.worker_running.store(false, Ordering::SeqCst);
-            unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
-            return;
-        }
-
-        // 等待主程序与旧普通权限更新窗口完成清理退出
-        let grace_deadline = Instant::now() + Duration::from_millis(1500);
+        let grace_deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < grace_deadline {
             if shared.cancelled.load(Ordering::SeqCst) {
                 shared.worker_running.store(false, Ordering::SeqCst);
                 unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
                 return;
             }
-            if find_blocking_processes(&shared.session.install_dir).is_empty() {
+            if find_blocking_processes(&shared.session.install_dir).is_empty()
+                && !is_pid_running(shared.session.parent_pid)
+            {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(100));
         }
 
-        // 若仍有安装目录内的 FontFox 窗口在运行，提示关闭并提供「关闭并继续」
+        if !find_blocking_processes(&shared.session.install_dir).is_empty() {
+            shared.set_ui(
+                hwnd,
+                Phase::ClosingApps,
+                heading.clone(),
+                shared
+                    .strings
+                    .get("statusClosing", "Closing running FontFox processes..."),
+                None,
+            );
+            terminate_blocking_processes(&shared.session.install_dir);
+        }
+
+        // 兜底：若自动终止后仍有进程未能释放，退回提示手动处理
         if !find_blocking_processes(&shared.session.install_dir).is_empty() {
             shared.set_ui(
                 hwnd,
@@ -2866,27 +2887,11 @@ impl WindowData {
         }
         (*ptr).marquee_on = marquee_on;
 
-        // 仅在阶段切换时重配按钮、系统关闭键与焦点，避免下载进度刷新造成按钮闪烁
+        // 仅在阶段切换时重配按钮与焦点，避免下载进度刷新造成按钮闪烁；右上角关闭按钮全程置灰
         if phase_changed {
-            let close_allowed = matches!(
-                snap.phase,
-                Phase::Downloading
-                    | Phase::DownloadReady
-                    | Phase::DownloadFailed
-                    | Phase::DownloadHashMismatch
-                    | Phase::DownloadHashUnavailable
-                    | Phase::Waiting
-                    | Phase::AppsRunning
-                    | Phase::InstallHashFailed
-                    | Phase::Failed
-            );
             let sys_menu = GetSystemMenu(hwnd, FALSE);
             if !sys_menu.is_null() {
-                EnableMenuItem(
-                    sys_menu,
-                    SC_CLOSE,
-                    MF_BYCOMMAND | if close_allowed { MF_ENABLED } else { MF_GRAYED },
-                );
+                EnableMenuItem(sys_menu, SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
             }
 
             let want_shield =
@@ -2995,11 +3000,11 @@ impl WindowData {
                     ShowWindow(btn_tertiary, SW_HIDE);
                     set_default_btn(btn_primary);
                 }
-                Phase::Waiting => {
+                Phase::Waiting | Phase::ClosingApps | Phase::Installing => {
                     ShowWindow(btn_primary, SW_HIDE);
                     ShowWindow(btn_tertiary, SW_HIDE);
                     set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(btn_secondary, TRUE);
+                    EnableWindow(btn_secondary, FALSE);
                     ShowWindow(btn_secondary, SW_SHOW);
                     set_default_btn(null_mut());
                 }
@@ -3015,14 +3020,6 @@ impl WindowData {
                     ShowWindow(btn_secondary, SW_SHOW);
                     ShowWindow(btn_tertiary, SW_HIDE);
                     set_default_btn(btn_primary);
-                }
-                Phase::ClosingApps | Phase::Installing => {
-                    ShowWindow(btn_primary, SW_HIDE);
-                    ShowWindow(btn_tertiary, SW_HIDE);
-                    set_btn_text(btn_secondary, &s.get("btnCancel", "Cancel"));
-                    EnableWindow(btn_secondary, FALSE);
-                    ShowWindow(btn_secondary, SW_SHOW);
-                    set_default_btn(null_mut());
                 }
                 Phase::Done => {
                     ShowWindow(btn_primary, SW_HIDE);
@@ -3430,7 +3427,38 @@ unsafe extern "system" fn wnd_proc(
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as isize;
             if id == 2 {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                // Esc 仅在存在可点击的取消/关闭按钮阶段触发对应退出行为
+                let (phase, shared) = {
+                    let data = &*ptr;
+                    (data.phase, data.shared.clone())
+                };
+                match phase {
+                    Phase::Downloading => request_cancel_download(hwnd),
+                    Phase::AppsRunning => {
+                        shared.cancelled.store(true, Ordering::SeqCst);
+                        if let Ok(mut code) = shared.exit_code.lock() {
+                            *code = 1;
+                        }
+                        DestroyWindow(hwnd);
+                    }
+                    Phase::DownloadFailed
+                    | Phase::DownloadHashMismatch
+                    | Phase::DownloadHashUnavailable
+                    | Phase::InstallHashFailed
+                    | Phase::Failed => {
+                        shared.cleanup_staged_part();
+                        if let Ok(mut code) = shared.exit_code.lock() {
+                            *code = 1;
+                        }
+                        DestroyWindow(hwnd);
+                    }
+                    Phase::Verifying
+                    | Phase::DownloadReady
+                    | Phase::Waiting
+                    | Phase::ClosingApps
+                    | Phase::Installing
+                    | Phase::Done => {}
+                }
                 return 0;
             }
             let btn_hwnd = lparam as HWND;
@@ -3537,40 +3565,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CLOSE => {
-            let (phase, shared) = {
-                let data = &*ptr;
-                (data.phase, data.shared.clone())
-            };
-            match phase {
-                Phase::Downloading => {
-                    request_cancel_download(hwnd);
-                }
-                Phase::DownloadReady => {
-                    if let Ok(mut code) = shared.exit_code.lock() {
-                        *code = 0;
-                    }
-                    DestroyWindow(hwnd);
-                }
-                Phase::Waiting | Phase::AppsRunning => {
-                    shared.cancelled.store(true, Ordering::SeqCst);
-                    if let Ok(mut code) = shared.exit_code.lock() {
-                        *code = 1;
-                    }
-                    DestroyWindow(hwnd);
-                }
-                Phase::DownloadFailed
-                | Phase::DownloadHashMismatch
-                | Phase::DownloadHashUnavailable
-                | Phase::InstallHashFailed
-                | Phase::Failed => {
-                    shared.cleanup_staged_part();
-                    if let Ok(mut code) = shared.exit_code.lock() {
-                        *code = 1;
-                    }
-                    DestroyWindow(hwnd);
-                }
-                Phase::Verifying | Phase::ClosingApps | Phase::Installing | Phase::Done => {}
-            }
+            // 右上角关闭按钮与 Alt+F4 全程禁用，退出统一通过底部操作按钮完成
             0
         }
         WM_DESTROY => {
@@ -3623,7 +3618,7 @@ fn run_window(shared: Arc<SharedState>) -> i32 {
 
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
+            style: CS_NOCLOSE,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,

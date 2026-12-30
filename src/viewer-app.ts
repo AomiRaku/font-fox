@@ -16,10 +16,17 @@ import { api, errorText } from "./api";
 import { openContextMenu, type MenuItem } from "./contextmenu";
 import { icon, mountIcons } from "./icons";
 import { initMarquee } from "./marquee";
-import { applyStaticTranslations, setLanguagePack, t } from "./i18n";
+import { applyStaticTranslations, languageCode, setLanguagePack, t } from "./i18n";
 import { el } from "./rows";
 import { attachOverlayScrollbar, detachOverlayScrollbar } from "./scrollbar";
-import { DEFAULT_SETTINGS, type ResolvedTheme, type Settings, type ThemeMode } from "./types";
+import {
+  DEFAULT_SETTINGS,
+  type ResolvedTheme,
+  type Settings,
+  type ThemeMode,
+  type UpdateInfo,
+  type UpdateSource,
+} from "./types";
 import { mountViewer, type ViewerController } from "./viewer";
 
 const byId = <T extends HTMLElement>(id: string): T =>
@@ -29,6 +36,7 @@ const appWindow = getCurrentWindow();
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 
 const dom = {
+  titlebarUpdate: byId<HTMLButtonElement>("titlebar-update"),
   winMin: byId<HTMLButtonElement>("win-min"),
   winMax: byId<HTMLButtonElement>("win-max"),
   winClose: byId<HTMLButtonElement>("win-close"),
@@ -37,6 +45,8 @@ const dom = {
 let settings: Settings = { ...DEFAULT_SETTINGS };
 let nativeTheme: ResolvedTheme | null = null;
 let viewer: ViewerController | null = null;
+let startupUpdate: UpdateInfo | null = null;
+let updateCheckPending = false;
 
 function activeThemeMode(): ThemeMode {
   return settings.viewerFollowTheme ? settings.theme : settings.viewerTheme;
@@ -364,6 +374,108 @@ async function maybePromptDefaultViewer(): Promise<void> {
   }, 220);
 }
 
+function localizedUpdateNotes(raw: string): string {
+  const log = raw.split(/^\s*\*\*\*\s*$/m)[0] ?? "";
+  const parts = log.split(/^\s*---\s*$/m);
+  const zh = (parts[0] ?? "").replace(/^\s*中文\s*[:：]\s*/, "").trim();
+  const en = (parts[1] ?? "").replace(/^\s*English\s*[:：]\s*/i, "").trim();
+  return languageCode().toLowerCase().startsWith("zh") ? zh || en : en || zh;
+}
+
+function syncTitlebarUpdate(): void {
+  const visible = settings.autoCheckUpdates && startupUpdate !== null;
+  dom.titlebarUpdate.hidden = !visible;
+  if (!visible || !startupUpdate) return;
+  const label = t("update.foundTitle", { version: startupUpdate.latestVersion });
+  dom.titlebarUpdate.textContent = label;
+  dom.titlebarUpdate.title = t("update.viewHint");
+  dom.titlebarUpdate.setAttribute("aria-label", label);
+}
+
+async function launchUpdateDownload(update: UpdateInfo): Promise<void> {
+  try {
+    await api.startUpdateDownload(settings.updateSource, update.latestVersion);
+  } catch (err) {
+    const msg = errorText(err);
+    showAlert(
+      t("update.failedTitle"),
+      msg.includes("ELEVATOR_NOT_FOUND") ? t("update.elevatorMissing") : msg,
+    );
+  }
+}
+
+function openUpdateDialog2(update: UpdateInfo): void {
+  const overlay = el("div", "modal");
+  const panel = el("div", "modal__panel");
+  const titleId = `viewer-modal-title-${++modalTitleSeq}`;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-labelledby", titleId);
+
+  const head = el("div", "modal__head");
+  const titleEl = el("span", "modal__title", t("update.newTitle", { version: update.latestVersion }));
+  titleEl.id = titleId;
+  head.appendChild(titleEl);
+  panel.appendChild(head);
+
+  const body = el("div", "modal__body");
+  attachOverlayScrollbar(body);
+  const notes = el("div", "update__notes");
+  notes.textContent = localizedUpdateNotes(update.notes) || t("update.emptyNotes");
+  body.appendChild(notes);
+  panel.appendChild(body);
+
+  const footer = el("div", "modal__footer");
+  const close = el("button", "btn btn--soft", t("update.close")) as HTMLButtonElement;
+  close.type = "button";
+  const download = el("button", "btn btn--primary", t("update.download")) as HTMLButtonElement;
+  download.type = "button";
+  footer.append(close, download);
+  panel.appendChild(footer);
+
+  overlay.appendChild(panel);
+  const dragRegion = el("div", "modal__drag-region");
+  dragRegion.setAttribute("data-tauri-drag-region", "");
+  overlay.appendChild(dragRegion);
+
+  let settled = false;
+  const dismiss = (): void => {
+    if (settled) return;
+    settled = true;
+    dismissModal(overlay);
+  };
+  close.addEventListener("click", dismiss);
+  download.addEventListener("click", () => {
+    if (settled) return;
+    settled = true;
+    dismissModal(overlay);
+    void launchUpdateDownload(update);
+  });
+
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modalStack.push({ overlay, onEscape: dismiss, prevFocus });
+  overlay.style.zIndex = String(100 + (modalStack.length - 1) * 2);
+  document.body.appendChild(overlay);
+  void overlay.offsetWidth;
+  requestAnimationFrame(() => overlay.classList.add("modal--in"));
+  close.focus();
+}
+
+async function checkViewerUpdate(): Promise<void> {
+  if (!settings.autoCheckUpdates || updateCheckPending) return;
+  updateCheckPending = true;
+  try {
+    const update = await api.checkUpdate(settings.updateSource);
+    if (!update) return;
+    startupUpdate = update;
+    syncTitlebarUpdate();
+  } catch {
+    /* 启动静默检查失败不提示 */
+  } finally {
+    updateCheckPending = false;
+  }
+}
+
 function normalizeLocale(value: string): string {
   return value.trim().toLowerCase().replace(/_/g, "-");
 }
@@ -591,6 +703,21 @@ async function boot(): Promise<void> {
     settings.rowHover = next;
     applyRowHover();
   });
+  void listen<boolean>("app-auto-check-updates", (event) => {
+    const next = Boolean(event.payload);
+    if (settings.autoCheckUpdates === next) return;
+    settings.autoCheckUpdates = next;
+    syncTitlebarUpdate();
+    if (next && !startupUpdate) {
+      void checkViewerUpdate();
+    }
+  });
+  void listen<string>("app-update-source", (event) => {
+    const raw = event.payload;
+    const next: UpdateSource =
+      raw === "mirror1" || raw === "mirror2" || raw === "mirror3" ? raw : "github";
+    settings.updateSource = next;
+  });
   systemTheme.addEventListener("change", () => {
     if (nativeTheme === null && activeThemeMode() === "system") onSystemThemeUpdated();
   });
@@ -613,6 +740,10 @@ async function boot(): Promise<void> {
     void syncMaximizeState();
   });
 
+  dom.titlebarUpdate.addEventListener("click", () => {
+    if (!settings.autoCheckUpdates || !startupUpdate) return;
+    openUpdateDialog2(startupUpdate);
+  });
   dom.winMin.addEventListener("click", () => void appWindow.minimize());
   dom.winMax.addEventListener("click", () => {
     void appWindow.toggleMaximize().then(syncMaximizeState);
@@ -637,7 +768,7 @@ async function boot(): Promise<void> {
   document.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     const target = event.target as HTMLElement | null;
-    if (!target?.closest(".kv__v, .viewer-meta__val")) return;
+    if (!target?.closest(".kv__v, .viewer-meta__val, .update__notes")) return;
     const selection = window.getSelection()?.toString().trim() ?? "";
     if (!selection) return;
     openContextMenu(
@@ -744,6 +875,9 @@ async function boot(): Promise<void> {
     });
   }
   void maybePromptDefaultViewer();
+  if (settings.autoCheckUpdates) {
+    void checkViewerUpdate();
+  }
 }
 
 revealFallbackTimer = window.setTimeout(() => {

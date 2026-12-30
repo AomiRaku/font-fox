@@ -23,6 +23,10 @@ pub const APP_VIEWER_FOLLOW_THEME_EVENT: &str = "app-viewer-follow-theme";
 pub const APP_VIEWER_SIDEBAR_OPEN_EVENT: &str = "app-viewer-sidebar-open";
 /// 事件名：行悬停高亮开关变化，值为 `bool`。
 pub const APP_ROW_HOVER_EVENT: &str = "app-row-hover";
+/// 事件名：自动检查更新开关变化，值为 `bool`。
+pub const APP_AUTO_CHECK_UPDATES_EVENT: &str = "app-auto-check-updates";
+/// 事件名：更新源设置变化，值为更新源键。
+pub const APP_UPDATE_SOURCE_EVENT: &str = "app-update-source";
 
 /// 读取「应用模式」是否为浅色；缺省按浅色处理（与 Windows 默认一致）。
 pub fn apps_use_light() -> bool {
@@ -71,6 +75,8 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
         let mut last_viewer_follow = initial_cfg.viewer_follow_theme;
         let mut last_viewer_sidebar_open = initial_cfg.viewer_sidebar_open;
         let mut last_row_hover = initial_cfg.row_hover;
+        let mut last_auto_check_updates = initial_cfg.auto_check_updates;
+        let mut last_update_source = initial_cfg.update_source;
         let mut ticks = 0u32;
 
         loop {
@@ -105,6 +111,14 @@ pub fn spawn_watcher(app: tauri::AppHandle) {
                 if cfg.row_hover != last_row_hover {
                     last_row_hover = cfg.row_hover;
                     let _ = app.emit(APP_ROW_HOVER_EVENT, last_row_hover);
+                }
+                if cfg.auto_check_updates != last_auto_check_updates {
+                    last_auto_check_updates = cfg.auto_check_updates;
+                    let _ = app.emit(APP_AUTO_CHECK_UPDATES_EVENT, last_auto_check_updates);
+                }
+                if cfg.update_source != last_update_source {
+                    last_update_source = cfg.update_source;
+                    let _ = app.emit(APP_UPDATE_SOURCE_EVENT, last_update_source.as_str());
                 }
             }
 

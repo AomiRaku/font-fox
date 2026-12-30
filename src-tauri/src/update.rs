@@ -279,6 +279,7 @@ fn launch_elevator_download(source: &str, version: &str) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "Unable to locate application directory".to_string())?
         .to_path_buf();
+    let main_exe = install_dir.join("fontfox.exe");
     let elevator_exe = install_dir.join("fontfox-elevator.exe");
     if !elevator_exe.is_file() {
         return Err("ELEVATOR_NOT_FOUND".to_string());
@@ -307,7 +308,7 @@ fn launch_elevator_download(source: &str, version: &str) -> Result<(), String> {
         version,
         parent_pid: std::process::id(),
         install_dir,
-        main_exe: current_exe,
+        main_exe,
         lang_file,
         created_at: crate::elevator::now_unix_secs(),
     };

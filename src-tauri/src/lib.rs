@@ -377,6 +377,8 @@ pub fn run_viewer() {
             commands::inspect_viewer_font,
             commands::peek_viewer_font_name,
             commands::peek_viewer_font_names,
+            update::check_update,
+            update::start_update_download,
             mica::mica_supported,
             mica::set_window_mica,
         ])
