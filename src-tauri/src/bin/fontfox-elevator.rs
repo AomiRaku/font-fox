@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use elevator::{ElevatorMode, ElevatorSession};
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
     CloseHandle, FreeLibrary, GetLastError, BOOL, ERROR_ALREADY_EXISTS, FALSE, HANDLE, HINSTANCE,
     HWND, LPARAM, LRESULT, RECT, SIZE, TRUE, WAIT_OBJECT_0, WPARAM,
@@ -522,7 +523,7 @@ fn show_slow_download_dialog(owner: HWND, strings: &Strings) {
         let title_text = strings.get("slowTitle", "Download Too Slow?");
         let body_text = strings.get(
             "slowBody",
-            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other, switch the update source to “GitHub Mirror”, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
+            "Users in Mainland China may experience slow downloads from GitHub due to network conditions. Try one of these three options:\n\n1. Enable a VPN and try again, or use a network accelerator for “GitHub” or “Academic Resources” and try again.\n2. Go to FontFox Settings > Other, switch the update source to a mirror, and try again.\n3. Go to the <a href=\"release\">Release Page</a> to download the new installer manually.",
         );
         let ok_text = strings.get("btnOk", "OK");
 
@@ -962,22 +963,314 @@ impl Drop for ActiveRequestGuard {
 }
 
 enum DownloadOutcome {
-    Done(PathBuf),
+    Done(PathBuf, String),
     Cancelled,
+    HashMismatch,
+    /// 保留已下载且通过长度与 MZ 校验的 `.part` 与其 SHA-256，供点击「重试」时直接复验而不重下。
+    HashUnavailable {
+        part_path: PathBuf,
+        final_path: PathBuf,
+        actual_sha256: String,
+    },
     Failed(String),
 }
 
-/// 通过 Windows 原生 WinHTTP 下载更新包到 `update_dir` 并校验长度与 `MZ` 头。
-fn download_installer_winhttp<F>(
+enum TextFetchOutcome {
+    Ok(String),
+    Cancelled,
+    Err,
+}
+
+enum DigestFetchOutcome {
+    Ok(String),
+    Cancelled,
+    Err,
+}
+
+/// 通过 WinHTTP 拉取小型 UTF-8 JSON 响应（带 GitHub API 请求头与体积上限，支持中途取消）。
+fn fetch_release_json_winhttp(
+    url: &str,
+    cancelled: &AtomicBool,
+    active_req: Arc<Mutex<Option<isize>>>,
+    connect_ms: i32,
+    io_ms: i32,
+) -> TextFetchOutcome {
+    if cancelled.load(Ordering::SeqCst) {
+        return TextFetchOutcome::Cancelled;
+    }
+
+    let url_w = wide(url);
+    let mut host_buf = [0u16; 256];
+    let mut path_buf = [0u16; 2048];
+    let mut extra_buf = [0u16; 512];
+    let mut comps: URL_COMPONENTS = unsafe { std::mem::zeroed() };
+    comps.dwStructSize = size_of::<URL_COMPONENTS>() as u32;
+    comps.lpszHostName = host_buf.as_mut_ptr();
+    comps.dwHostNameLength = host_buf.len() as u32;
+    comps.lpszUrlPath = path_buf.as_mut_ptr();
+    comps.dwUrlPathLength = path_buf.len() as u32;
+    comps.lpszExtraInfo = extra_buf.as_mut_ptr();
+    comps.dwExtraInfoLength = extra_buf.len() as u32;
+
+    if unsafe { WinHttpCrackUrl(url_w.as_ptr(), 0, 0, &mut comps) } == 0
+        || comps.dwHostNameLength == 0
+    {
+        return TextFetchOutcome::Err;
+    }
+
+    let host = String::from_utf16_lossy(&host_buf[..comps.dwHostNameLength as usize]);
+    let mut full_path = String::from_utf16_lossy(&path_buf[..comps.dwUrlPathLength as usize]);
+    if comps.dwExtraInfoLength > 0 {
+        full_path.push_str(&String::from_utf16_lossy(
+            &extra_buf[..comps.dwExtraInfoLength as usize],
+        ));
+    }
+    if full_path.is_empty() {
+        full_path.push('/');
+    }
+
+    let ua_w = wide(&format!("FontFox/{}", env!("CARGO_PKG_VERSION")));
+    let proxy = env_proxy_for_host(&host);
+    let proxy_w = proxy.as_deref().map(wide);
+    let h_session = unsafe {
+        if let Some(ref pw) = proxy_w {
+            WinHttpOpen(
+                ua_w.as_ptr(),
+                WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                pw.as_ptr(),
+                null(),
+                0,
+            )
+        } else {
+            WinHttpOpen(
+                ua_w.as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                null(),
+                null(),
+                0,
+            )
+        }
+    };
+    if h_session.is_null() {
+        return TextFetchOutcome::Err;
+    }
+
+    unsafe {
+        WinHttpSetTimeouts(h_session, connect_ms, connect_ms, io_ms, io_ms);
+        let tls12_13: u32 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+        if WinHttpSetOption(
+            h_session,
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            &tls12_13 as *const _ as *const c_void,
+            size_of::<u32>() as u32,
+        ) == 0
+        {
+            let tls12: u32 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+            let _ = WinHttpSetOption(
+                h_session,
+                WINHTTP_OPTION_SECURE_PROTOCOLS,
+                &tls12 as *const _ as *const c_void,
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    let host_w = wide(&host);
+    let h_connect = unsafe { WinHttpConnect(h_session, host_w.as_ptr(), comps.nPort, 0) };
+    if h_connect.is_null() {
+        unsafe { WinHttpCloseHandle(h_session) };
+        return TextFetchOutcome::Err;
+    }
+
+    let method_w = wide("GET");
+    let path_w = wide(&full_path);
+    let flags = if comps.nScheme == 2 {
+        WINHTTP_FLAG_SECURE
+    } else {
+        0
+    };
+    let h_request = unsafe {
+        WinHttpOpenRequest(
+            h_connect,
+            method_w.as_ptr(),
+            path_w.as_ptr(),
+            null(),
+            null(),
+            null(),
+            flags,
+        )
+    };
+    if h_request.is_null() {
+        unsafe {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+        }
+        return TextFetchOutcome::Err;
+    }
+
+    let req_guard = ActiveRequestGuard::new(active_req, h_request);
+    let headers_w = wide("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+    let header_len = (headers_w.len() - 1) as u32;
+    let sent = unsafe {
+        WinHttpSendRequest(
+            h_request,
+            headers_w.as_ptr(),
+            header_len,
+            null(),
+            0,
+            0,
+            0,
+        )
+    };
+    let received = if sent != 0 {
+        unsafe { WinHttpReceiveResponse(h_request, null_mut()) }
+    } else {
+        0
+    };
+    if sent == 0 || received == 0 {
+        drop(req_guard);
+        unsafe {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+        }
+        return if cancelled.load(Ordering::SeqCst) {
+            TextFetchOutcome::Cancelled
+        } else {
+            TextFetchOutcome::Err
+        };
+    }
+
+    let mut status_code: u32 = 0;
+    let mut status_len = size_of::<u32>() as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            h_request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            &mut status_code as *mut _ as *mut c_void,
+            &mut status_len,
+            null_mut(),
+        );
+    }
+    if !(200..300).contains(&status_code) {
+        drop(req_guard);
+        unsafe {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+        }
+        return TextFetchOutcome::Err;
+    }
+
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            drop(req_guard);
+            unsafe {
+                WinHttpCloseHandle(h_connect);
+                WinHttpCloseHandle(h_session);
+            }
+            return TextFetchOutcome::Cancelled;
+        }
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                h_request,
+                chunk.as_mut_ptr() as *mut c_void,
+                chunk.len() as u32,
+                &mut read,
+            )
+        } == 0
+        {
+            drop(req_guard);
+            unsafe {
+                WinHttpCloseHandle(h_connect);
+                WinHttpCloseHandle(h_session);
+            }
+            return if cancelled.load(Ordering::SeqCst) {
+                TextFetchOutcome::Cancelled
+            } else {
+                TextFetchOutcome::Err
+            };
+        }
+        if read == 0 {
+            break;
+        }
+        if body.len().saturating_add(read as usize) > elevator::MAX_RELEASE_JSON_BYTES {
+            drop(req_guard);
+            unsafe {
+                WinHttpCloseHandle(h_connect);
+                WinHttpCloseHandle(h_session);
+            }
+            return TextFetchOutcome::Err;
+        }
+        body.extend_from_slice(&chunk[..read as usize]);
+    }
+
+    drop(req_guard);
+    unsafe {
+        WinHttpCloseHandle(h_connect);
+        WinHttpCloseHandle(h_session);
+    }
+    match String::from_utf8(body) {
+        Ok(text) => TextFetchOutcome::Ok(text),
+        Err(_) => TextFetchOutcome::Err,
+    }
+}
+
+/// 获取指定版本安装包在 GitHub Releases 上的官方 SHA-256：
+/// 始终先直连 `api.github.com` 最多 3 次（单次连接与读写超时各 15s）；仅当 3 次直连均超时/失败且当前选用镜像源时才回退走该镜像源。
+fn fetch_expected_sha256(
+    download_url: &str,
+    version: &str,
+    asset_name: &str,
+    cancelled: &AtomicBool,
+    active_req: Arc<Mutex<Option<isize>>>,
+) -> DigestFetchOutcome {
+    let (direct_url, mirror_url) = elevator::release_api_urls_for_download(download_url, version);
+
+    for _attempt in 0..3 {
+        match fetch_release_json_winhttp(&direct_url, cancelled, active_req.clone(), 15_000, 15_000) {
+            TextFetchOutcome::Ok(json) => {
+                return match elevator::extract_asset_sha256_from_release_json(&json, asset_name) {
+                    Ok(sha) => DigestFetchOutcome::Ok(sha),
+                    Err(_) => DigestFetchOutcome::Err,
+                };
+            }
+            TextFetchOutcome::Cancelled => return DigestFetchOutcome::Cancelled,
+            TextFetchOutcome::Err => {}
+        }
+    }
+
+    if let Some(mirror_api_url) = mirror_url {
+        match fetch_release_json_winhttp(&mirror_api_url, cancelled, active_req, 15_000, 15_000) {
+            TextFetchOutcome::Ok(json) => {
+                return match elevator::extract_asset_sha256_from_release_json(&json, asset_name) {
+                    Ok(sha) => DigestFetchOutcome::Ok(sha),
+                    Err(_) => DigestFetchOutcome::Err,
+                };
+            }
+            TextFetchOutcome::Cancelled => return DigestFetchOutcome::Cancelled,
+            TextFetchOutcome::Err => {}
+        }
+    }
+
+    DigestFetchOutcome::Err
+}
+
+/// 通过 Windows 原生 WinHTTP 下载更新包到 `update_dir`，流式计算 SHA-256 并与 GitHub Release 官方 `digest` 比对校验。
+fn download_installer_winhttp<F, V>(
     url: &str,
     update_dir: &Path,
     version: &str,
     cancelled: &AtomicBool,
     active_req: Arc<Mutex<Option<isize>>>,
     mut on_progress: F,
+    mut on_verifying: V,
 ) -> DownloadOutcome
 where
     F: FnMut(u64, u64, f64),
+    V: FnMut(),
 {
     if let Err(err) = std::fs::create_dir_all(update_dir) {
         return DownloadOutcome::Failed(format!("Unable to create download directory: {err}"));
@@ -1096,7 +1389,7 @@ where
         return DownloadOutcome::Failed(format!("WinHttpOpenRequest failed ({code})"));
     }
 
-    let req_guard = ActiveRequestGuard::new(active_req, h_request);
+    let req_guard = ActiveRequestGuard::new(active_req.clone(), h_request);
 
     let sent = unsafe { WinHttpSendRequest(h_request, null(), 0, null(), 0, 0, 0) };
     if sent == 0 {
@@ -1192,6 +1485,7 @@ where
     };
 
     let mut buffer = vec![0u8; 64 * 1024];
+    let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
     let mut last_bytes = 0u64;
     let mut last_emit = Instant::now();
@@ -1236,7 +1530,8 @@ where
         if read == 0 {
             break;
         }
-        if let Err(err) = file.write_all(&buffer[..read as usize]) {
+        let slice = &buffer[..read as usize];
+        if let Err(err) = file.write_all(slice) {
             drop(file);
             let _ = std::fs::remove_file(&part_path);
             drop(req_guard);
@@ -1246,6 +1541,7 @@ where
             }
             return DownloadOutcome::Failed(format!("Failed to write file: {err}"));
         }
+        hasher.update(slice);
         downloaded += read as u64;
 
         let elapsed = last_emit.elapsed();
@@ -1292,13 +1588,36 @@ where
         return DownloadOutcome::Failed("Downloaded installer format is invalid".to_string());
     }
 
+    on_verifying();
+    let asset_name = format!("FontFox_{version}_x64.exe");
+    let actual_sha256 = elevator::bytes_to_hex(&hasher.finalize());
+    match fetch_expected_sha256(url, version, &asset_name, cancelled, active_req) {
+        DigestFetchOutcome::Ok(expected_sha256) => {
+            if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+                let _ = std::fs::remove_file(&part_path);
+                return DownloadOutcome::HashMismatch;
+            }
+        }
+        DigestFetchOutcome::Cancelled => {
+            let _ = std::fs::remove_file(&part_path);
+            return DownloadOutcome::Cancelled;
+        }
+        DigestFetchOutcome::Err => {
+            return DownloadOutcome::HashUnavailable {
+                part_path,
+                final_path,
+                actual_sha256,
+            };
+        }
+    }
+
     let _ = std::fs::remove_file(&final_path);
     if let Err(err) = std::fs::rename(&part_path, &final_path) {
         let _ = std::fs::remove_file(&part_path);
         return DownloadOutcome::Failed(format!("Failed to finalize installer: {err}"));
     }
     on_progress(downloaded, total.max(downloaded), 0.0);
-    DownloadOutcome::Done(final_path)
+    DownloadOutcome::Done(final_path, actual_sha256)
 }
 
 fn quote_arg(value: &str) -> String {
@@ -1309,6 +1628,7 @@ fn quote_arg(value: &str) -> String {
 fn launch_elevated_install_phase(
     session: &ElevatorSession,
     installer_path: &Path,
+    installer_sha256: &str,
 ) -> Result<(), bool> {
     const ERROR_CANCELLED: u32 = 1223;
 
@@ -1331,8 +1651,9 @@ fn launch_elevated_install_phase(
     let install_session = ElevatorSession {
         mode: ElevatorMode::Install,
         token: token.clone(),
-        download_url: String::new(),
+        download_url: session.download_url.clone(),
         installer: elevator::strip_verbatim_prefix(installer_path),
+        installer_sha256: installer_sha256.to_string(),
         update_dir: session.update_dir.clone(),
         version: session.version.clone(),
         parent_pid: session.parent_pid,
@@ -1539,14 +1860,25 @@ unsafe fn try_launch_via_shell_token(exe: &Path, work_dir: &Path) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Downloading,
+    Verifying,
     DownloadReady,
     DownloadFailed,
+    DownloadHashMismatch,
+    DownloadHashUnavailable,
     Waiting,
     AppsRunning,
     ClosingApps,
     Installing,
+    InstallHashFailed,
     Done,
     Failed,
+}
+
+#[derive(Debug, Clone)]
+struct StagedPart {
+    part_path: PathBuf,
+    final_path: PathBuf,
+    actual_sha256: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1562,7 +1894,8 @@ struct SharedState {
     session: ElevatorSession,
     strings: Strings,
     snapshot: Mutex<UiSnapshot>,
-    downloaded_installer: Mutex<Option<PathBuf>>,
+    downloaded_installer: Mutex<Option<(PathBuf, String)>>,
+    staged_part: Mutex<Option<StagedPart>>,
     active_request: Arc<Mutex<Option<isize>>>,
     cancelled: AtomicBool,
     force_close: AtomicBool,
@@ -1624,9 +1957,229 @@ impl SharedState {
             }
         }
     }
+
+    fn cleanup_staged_part(&self) {
+        if let Ok(mut slot) = self.staged_part.lock() {
+            if let Some(staged) = slot.take() {
+                let _ = std::fs::remove_file(&staged.part_path);
+            }
+        }
+    }
+}
+
+fn finish_download_outcome(shared: &Arc<SharedState>, hwnd: HWND, outcome: DownloadOutcome) {
+    match outcome {
+        DownloadOutcome::Done(path, sha256) => {
+            if shared.cancelled.load(Ordering::SeqCst) {
+                let _ = std::fs::remove_file(&path);
+                shared.worker_running.store(false, Ordering::SeqCst);
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                return;
+            }
+            if let Ok(mut slot) = shared.downloaded_installer.lock() {
+                *slot = Some((path, sha256));
+            }
+            shared.set_ui(
+                hwnd,
+                Phase::DownloadReady,
+                shared
+                    .strings
+                    .get("downloadDoneHeading", "Update download complete"),
+                shared.strings.get(
+                    "downloadDoneBody",
+                    "Update downloaded. Restart FontFox to install.",
+                ),
+                Some(100),
+            );
+            // 窗口未置前时温和闪烁任务栏提醒下载完成
+            unsafe {
+                if GetForegroundWindow() != hwnd {
+                    let fw = FLASHWINFO {
+                        cbSize: size_of::<FLASHWINFO>() as u32,
+                        hwnd,
+                        dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+                        uCount: 3,
+                        dwTimeout: 0,
+                    };
+                    FlashWindowEx(&fw);
+                }
+            }
+            shared.worker_running.store(false, Ordering::SeqCst);
+            if shared.cancelled.load(Ordering::SeqCst) {
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+            }
+        }
+        DownloadOutcome::Cancelled => {
+            shared.worker_running.store(false, Ordering::SeqCst);
+            unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+        }
+        DownloadOutcome::HashMismatch => {
+            if shared.cancelled.load(Ordering::SeqCst) {
+                shared.worker_running.store(false, Ordering::SeqCst);
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                return;
+            }
+            shared.set_ui(
+                hwnd,
+                Phase::DownloadHashMismatch,
+                shared
+                    .strings
+                    .get("downloadFailedHeading", "Download failed"),
+                shared.strings.get(
+                    "downloadHashMismatch",
+                    "Installer verification failed. The file may be corrupted or tampered with.",
+                ),
+                Some(100),
+            );
+            shared.worker_running.store(false, Ordering::SeqCst);
+            if shared.cancelled.load(Ordering::SeqCst) {
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+            }
+        }
+        DownloadOutcome::HashUnavailable {
+            part_path,
+            final_path,
+            actual_sha256,
+        } => {
+            if shared.cancelled.load(Ordering::SeqCst) {
+                let _ = std::fs::remove_file(&part_path);
+                shared.worker_running.store(false, Ordering::SeqCst);
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                return;
+            }
+            if let Ok(mut slot) = shared.staged_part.lock() {
+                *slot = Some(StagedPart {
+                    part_path,
+                    final_path,
+                    actual_sha256,
+                });
+            }
+            shared.set_ui(
+                hwnd,
+                Phase::DownloadHashUnavailable,
+                shared
+                    .strings
+                    .get("downloadFailedHeading", "Download failed"),
+                shared.strings.get(
+                    "downloadHashUnavailable",
+                    "Unable to retrieve the official sha-256 to verify installer integrity. Check your network and try again.",
+                ),
+                Some(100),
+            );
+            shared.worker_running.store(false, Ordering::SeqCst);
+            if shared.cancelled.load(Ordering::SeqCst) {
+                shared.cleanup_staged_part();
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+            }
+        }
+        DownloadOutcome::Failed(_detail) => {
+            if shared.cancelled.load(Ordering::SeqCst) {
+                shared.worker_running.store(false, Ordering::SeqCst);
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+                return;
+            }
+            let body = if elevator::is_mainland_china_env() {
+                shared.strings.get(
+                    "downloadFailedBodyCn",
+                    "Unable to download update. Check your network, use a VPN, or switch update source in FontFox settings.",
+                )
+            } else {
+                shared.strings.get(
+                    "downloadFailedBody",
+                    "Unable to download update. Check your network connection.",
+                )
+            };
+            shared.set_ui(
+                hwnd,
+                Phase::DownloadFailed,
+                shared
+                    .strings
+                    .get("downloadFailedHeading", "Download failed"),
+                body,
+                Some(100),
+            );
+            shared.worker_running.store(false, Ordering::SeqCst);
+            if shared.cancelled.load(Ordering::SeqCst) {
+                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
+            }
+        }
+    }
+}
+
+fn spawn_verify_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
+    let staged = shared
+        .staged_part
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some(staged) = staged else {
+        spawn_download_worker(shared, hwnd_raw);
+        return;
+    };
+    if !staged.part_path.is_file() {
+        spawn_download_worker(shared, hwnd_raw);
+        return;
+    }
+    if shared.worker_running.swap(true, Ordering::SeqCst) {
+        if let Ok(mut slot) = shared.staged_part.lock() {
+            *slot = Some(staged);
+        }
+        return;
+    }
+    shared.cancelled.store(false, Ordering::SeqCst);
+
+    std::thread::spawn(move || {
+        let hwnd = hwnd_raw as HWND;
+        let heading = shared.downloading_heading();
+        shared.set_ui(
+            hwnd,
+            Phase::Verifying,
+            heading,
+            shared
+                .strings
+                .get("downloadVerifying", "Verifying installer integrity..."),
+            Some(100),
+        );
+
+        let asset_name = format!("FontFox_{}_x64.exe", shared.session.version);
+        let outcome = match fetch_expected_sha256(
+            &shared.session.download_url,
+            &shared.session.version,
+            &asset_name,
+            &shared.cancelled,
+            shared.active_request.clone(),
+        ) {
+            DigestFetchOutcome::Ok(expected_sha256) => {
+                if !staged.actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+                    let _ = std::fs::remove_file(&staged.part_path);
+                    DownloadOutcome::HashMismatch
+                } else {
+                    let _ = std::fs::remove_file(&staged.final_path);
+                    match std::fs::rename(&staged.part_path, &staged.final_path) {
+                        Ok(()) => DownloadOutcome::Done(staged.final_path, staged.actual_sha256),
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&staged.part_path);
+                            DownloadOutcome::Failed(format!("Failed to finalize installer: {err}"))
+                        }
+                    }
+                }
+            }
+            DigestFetchOutcome::Cancelled => {
+                let _ = std::fs::remove_file(&staged.part_path);
+                DownloadOutcome::Cancelled
+            }
+            DigestFetchOutcome::Err => DownloadOutcome::HashUnavailable {
+                part_path: staged.part_path,
+                final_path: staged.final_path,
+                actual_sha256: staged.actual_sha256,
+            },
+        };
+        finish_download_outcome(&shared, hwnd, outcome);
+    });
 }
 
 fn spawn_download_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
+    shared.cleanup_staged_part();
     if shared.worker_running.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -1676,85 +2229,20 @@ fn spawn_download_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
                 };
                 shared.set_ui(hwnd, Phase::Downloading, heading.clone(), status, pct_opt);
             },
+            || {
+                shared.set_ui(
+                    hwnd,
+                    Phase::Verifying,
+                    heading.clone(),
+                    shared
+                        .strings
+                        .get("downloadVerifying", "Verifying installer integrity..."),
+                    Some(100),
+                );
+            },
         );
 
-        match outcome {
-            DownloadOutcome::Done(path) => {
-                if shared.cancelled.load(Ordering::SeqCst) {
-                    let _ = std::fs::remove_file(&path);
-                    shared.worker_running.store(false, Ordering::SeqCst);
-                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
-                    return;
-                }
-                if let Ok(mut slot) = shared.downloaded_installer.lock() {
-                    *slot = Some(path);
-                }
-                shared.set_ui(
-                    hwnd,
-                    Phase::DownloadReady,
-                    shared
-                        .strings
-                        .get("downloadDoneHeading", "Update download complete"),
-                    shared.strings.get(
-                        "downloadDoneBody",
-                        "Update downloaded. Restart FontFox to install.",
-                    ),
-                    Some(100),
-                );
-                // 窗口未置前时温和闪烁任务栏提醒下载完成
-                unsafe {
-                    if GetForegroundWindow() != hwnd {
-                        let fw = FLASHWINFO {
-                            cbSize: size_of::<FLASHWINFO>() as u32,
-                            hwnd,
-                            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
-                            uCount: 3,
-                            dwTimeout: 0,
-                        };
-                        FlashWindowEx(&fw);
-                    }
-                }
-                shared.worker_running.store(false, Ordering::SeqCst);
-                if shared.cancelled.load(Ordering::SeqCst) {
-                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
-                }
-            }
-            DownloadOutcome::Cancelled => {
-                shared.worker_running.store(false, Ordering::SeqCst);
-                unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
-            }
-            DownloadOutcome::Failed(_detail) => {
-                if shared.cancelled.load(Ordering::SeqCst) {
-                    shared.worker_running.store(false, Ordering::SeqCst);
-                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
-                    return;
-                }
-                let body = if elevator::is_mainland_china_env() {
-                    shared.strings.get(
-                        "downloadFailedBodyCn",
-                        "Unable to download update. Check your network, use a VPN, or switch update source in FontFox settings.",
-                    )
-                } else {
-                    shared.strings.get(
-                        "downloadFailedBody",
-                        "Unable to download update. Check your network connection.",
-                    )
-                };
-                shared.set_ui(
-                    hwnd,
-                    Phase::DownloadFailed,
-                    shared
-                        .strings
-                        .get("downloadFailedHeading", "Download failed"),
-                    body,
-                    Some(100),
-                );
-                shared.worker_running.store(false, Ordering::SeqCst);
-                if shared.cancelled.load(Ordering::SeqCst) {
-                    unsafe { PostMessageW(hwnd, WM_APP_EXIT, 1, 0) };
-                }
-            }
-        }
+        finish_download_outcome(&shared, hwnd, outcome);
     });
 }
 
@@ -1858,7 +2346,38 @@ fn spawn_install_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
             }
         }
 
-        // 阶段 2：静默安装（期间禁止取消或关闭窗口）
+        // 阶段 2：提权静默安装前再次核对安装包 SHA-256，防止 UAC 期间文件被篡改
+        let (installer_path, expected_sha256) = shared
+            .downloaded_installer
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| {
+                (
+                    shared.session.installer.clone(),
+                    shared.session.installer_sha256.clone(),
+                )
+            });
+        let hash_ok = elevator::sha256_file_hex(&installer_path)
+            .map(|actual| actual.eq_ignore_ascii_case(&expected_sha256))
+            .unwrap_or(false);
+        if !hash_ok {
+            let _ = std::fs::remove_file(&installer_path);
+            shared.set_ui(
+                hwnd,
+                Phase::InstallHashFailed,
+                shared.strings.get("headingFailed", "Update failed"),
+                shared.strings.get(
+                    "downloadHashMismatch",
+                    "Installer verification failed. The file may be corrupted or tampered with.",
+                ),
+                Some(100),
+            );
+            shared.worker_running.store(false, Ordering::SeqCst);
+            return;
+        }
+
+        // 阶段 3：静默安装（期间禁止取消或关闭窗口）
         shared.set_ui(
             hwnd,
             Phase::Installing,
@@ -1869,7 +2388,7 @@ fn spawn_install_worker(shared: Arc<SharedState>, hwnd_raw: isize) {
             None,
         );
 
-        match run_nsis_silent(&shared.session.installer, &shared.session.install_dir) {
+        match run_nsis_silent(&installer_path, &shared.session.install_dir) {
             Ok(0) => {
                 let target_exe = if shared.session.main_exe.is_file() {
                     shared.session.main_exe.clone()
@@ -2116,9 +2635,15 @@ impl WindowData {
         let btn_y = footer_top + (footer_h - btn_h) / 2;
         let gap = scale(8, self.dpi);
 
-        // 底部左侧文字链接（下载中 / 下载失败显示）
-        if matches!(self.phase, Phase::Downloading | Phase::DownloadFailed)
-            && !self.link_hwnd.is_null()
+        // 底部左侧文字链接（下载中 / 校验中 / 下载失败显示）
+        if matches!(
+            self.phase,
+            Phase::Downloading
+                | Phase::Verifying
+                | Phase::DownloadFailed
+                | Phase::DownloadHashMismatch
+                | Phase::DownloadHashUnavailable
+        ) && !self.link_hwnd.is_null()
         {
             let label = self.left_link_label();
             let (lw, lh) = self.measure_text_size(hwnd, &label);
@@ -2132,11 +2657,14 @@ impl WindowData {
             Phase::Downloading | Phase::Waiting | Phase::Installing | Phase::ClosingApps => {
                 &[self.btn_secondary]
             }
-            Phase::DownloadReady | Phase::DownloadFailed | Phase::AppsRunning => {
-                &[self.btn_secondary, self.btn_primary]
-            }
+            Phase::DownloadReady => &[self.btn_primary],
+            Phase::DownloadFailed
+            | Phase::DownloadHashMismatch
+            | Phase::DownloadHashUnavailable
+            | Phase::InstallHashFailed
+            | Phase::AppsRunning => &[self.btn_secondary, self.btn_primary],
             Phase::Failed => &[self.btn_tertiary, self.btn_secondary, self.btn_primary],
-            Phase::Done => &[],
+            Phase::Verifying | Phase::Done => &[],
         };
 
         for &btn in buttons {
@@ -2168,7 +2696,14 @@ impl WindowData {
         self.phase = snap.phase;
         self.prev_phase = Some(snap.phase);
 
-        let is_error = matches!(snap.phase, Phase::Failed | Phase::DownloadFailed);
+        let is_error = matches!(
+            snap.phase,
+            Phase::Failed
+                | Phase::DownloadFailed
+                | Phase::DownloadHashMismatch
+                | Phase::DownloadHashUnavailable
+                | Phase::InstallHashFailed
+        );
 
         // 进度条模式与数值
         match snap.progress {
@@ -2210,8 +2745,11 @@ impl WindowData {
                 Phase::Downloading
                     | Phase::DownloadReady
                     | Phase::DownloadFailed
+                    | Phase::DownloadHashMismatch
+                    | Phase::DownloadHashUnavailable
                     | Phase::Waiting
                     | Phase::AppsRunning
+                    | Phase::InstallHashFailed
                     | Phase::Failed
             );
             let sys_menu = GetSystemMenu(hwnd, FALSE);
@@ -2223,7 +2761,8 @@ impl WindowData {
                 );
             }
 
-            let want_shield = snap.phase == Phase::DownloadReady;
+            let want_shield = snap.phase == Phase::DownloadReady
+                && self.shared.session.mode != ElevatorMode::Install;
             if self.primary_has_shield != want_shield {
                 self.primary_has_shield = want_shield;
                 SendMessageW(
@@ -2248,7 +2787,14 @@ impl WindowData {
                     SetFocus(target);
                 }
             };
-            let show_link = matches!(snap.phase, Phase::Downloading | Phase::DownloadFailed);
+            let show_link = matches!(
+                snap.phase,
+                Phase::Downloading
+                    | Phase::Verifying
+                    | Phase::DownloadFailed
+                    | Phase::DownloadHashMismatch
+                    | Phase::DownloadHashUnavailable
+            );
             if show_link {
                 let markup = format!("<a>{}</a>", self.left_link_label());
                 set_btn_text(self.link_hwnd, &markup);
@@ -2266,8 +2812,22 @@ impl WindowData {
                     ShowWindow(self.btn_secondary, SW_SHOW);
                     set_default_btn(null_mut());
                 }
+                Phase::Verifying => {
+                    ShowWindow(self.btn_primary, SW_HIDE);
+                    ShowWindow(self.btn_secondary, SW_HIDE);
+                    ShowWindow(self.btn_tertiary, SW_HIDE);
+                    set_default_btn(null_mut());
+                }
                 Phase::DownloadReady => {
                     set_btn_text(self.btn_primary, &s.get("btnRestart", "Restart"));
+                    EnableWindow(self.btn_primary, TRUE);
+                    ShowWindow(self.btn_primary, SW_SHOW);
+                    ShowWindow(self.btn_secondary, SW_HIDE);
+                    ShowWindow(self.btn_tertiary, SW_HIDE);
+                    set_default_btn(self.btn_primary);
+                }
+                Phase::DownloadFailed => {
+                    set_btn_text(self.btn_primary, &s.get("btnRetry", "Retry"));
                     set_btn_text(self.btn_secondary, &s.get("btnClose", "Close"));
                     EnableWindow(self.btn_primary, TRUE);
                     EnableWindow(self.btn_secondary, TRUE);
@@ -2276,9 +2836,30 @@ impl WindowData {
                     ShowWindow(self.btn_tertiary, SW_HIDE);
                     set_default_btn(self.btn_primary);
                 }
-                Phase::DownloadFailed => {
+                Phase::DownloadHashMismatch | Phase::InstallHashFailed => {
+                    set_btn_text(self.btn_primary, &s.get("btnRedownload", "Redownload"));
+                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
+                    EnableWindow(
+                        self.btn_primary,
+                        if self.shared.session.download_url.is_empty() {
+                            FALSE
+                        } else {
+                            TRUE
+                        },
+                    );
+                    EnableWindow(self.btn_secondary, TRUE);
+                    ShowWindow(self.btn_primary, SW_SHOW);
+                    ShowWindow(self.btn_secondary, SW_SHOW);
+                    ShowWindow(self.btn_tertiary, SW_HIDE);
+                    set_default_btn(if self.shared.session.download_url.is_empty() {
+                        self.btn_secondary
+                    } else {
+                        self.btn_primary
+                    });
+                }
+                Phase::DownloadHashUnavailable => {
                     set_btn_text(self.btn_primary, &s.get("btnRetry", "Retry"));
-                    set_btn_text(self.btn_secondary, &s.get("btnClose", "Close"));
+                    set_btn_text(self.btn_secondary, &s.get("btnCancel", "Cancel"));
                     EnableWindow(self.btn_primary, TRUE);
                     EnableWindow(self.btn_secondary, TRUE);
                     ShowWindow(self.btn_primary, SW_SHOW);
@@ -2505,7 +3086,13 @@ unsafe fn request_cancel_download(hwnd: HWND) {
         if !shared.worker_running.load(Ordering::SeqCst) {
             DestroyWindow(hwnd);
         }
-    } else if matches!(phase, Phase::DownloadReady | Phase::DownloadFailed) {
+    } else if matches!(
+        phase,
+        Phase::DownloadReady
+            | Phase::DownloadFailed
+            | Phase::DownloadHashMismatch
+            | Phase::DownloadHashUnavailable
+    ) {
         SetFocus(btn_primary);
     }
 }
@@ -2638,7 +3225,13 @@ unsafe extern "system" fn wnd_proc(
                             let cur = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowData;
                             if !cur.is_null() {
                                 let (phase, btn_primary) = ((*cur).phase, (*cur).btn_primary);
-                                if matches!(phase, Phase::DownloadReady | Phase::DownloadFailed) {
+                                if matches!(
+                                    phase,
+                                    Phase::DownloadReady
+                                        | Phase::DownloadFailed
+                                        | Phase::DownloadHashMismatch
+                                        | Phase::DownloadHashUnavailable
+                                ) {
                                     SetFocus(btn_primary);
                                 }
                             }
@@ -2720,45 +3313,55 @@ unsafe extern "system" fn wnd_proc(
                     request_cancel_download(hwnd);
                 }
                 (Phase::DownloadReady, ID_BTN_PRIMARY) => {
-                    let installer = shared
-                        .downloaded_installer
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.clone());
-                    if let Some(path) = installer {
-                        match launch_elevated_install_phase(&shared.session, &path) {
-                            Ok(()) => {
-                                if let Ok(mut code) = shared.exit_code.lock() {
-                                    *code = 0;
+                    if shared.session.mode == ElevatorMode::Install {
+                        // 已处于提权安装进程（如安装前校验失败后点击「重新下载」完成）：直接安装，无需二次 UAC
+                        spawn_install_worker(shared, hwnd as isize);
+                    } else {
+                        let installer = shared
+                            .downloaded_installer
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone());
+                        if let Some((path, sha256)) = installer {
+                            match launch_elevated_install_phase(&shared.session, &path, &sha256) {
+                                Ok(()) => {
+                                    if let Ok(mut code) = shared.exit_code.lock() {
+                                        *code = 0;
+                                    }
+                                    DestroyWindow(hwnd);
                                 }
-                                DestroyWindow(hwnd);
-                            }
-                            Err(true) => {
-                                // 用户取消 UAC：保留完成页面以便再次点击「重新启动」
-                            }
-                            Err(false) => {
-                                show_warning_dialog(
-                                    &shared.strings.get("title", "FontFox Elevator"),
-                                    &shared.strings.get("headingFailed", "Update failed"),
-                                    &shared.strings.get(
-                                        "elevationFailed",
-                                        "Unable to start the elevated installer. Please try again.",
-                                    ),
-                                );
+                                Err(true) => {
+                                    // 用户取消 UAC：保留完成页面以便再次点击「重新启动」
+                                }
+                                Err(false) => {
+                                    show_warning_dialog(
+                                        &shared.strings.get("title", "FontFox Elevator"),
+                                        &shared.strings.get("headingFailed", "Update failed"),
+                                        &shared.strings.get(
+                                            "elevationFailed",
+                                            "Unable to start the elevated installer. Please try again.",
+                                        ),
+                                    );
+                                }
                             }
                         }
                     }
                 }
-                (Phase::DownloadReady, ID_BTN_SECONDARY) => {
-                    if let Ok(mut code) = shared.exit_code.lock() {
-                        *code = 0;
+                (Phase::DownloadFailed, ID_BTN_PRIMARY)
+                | (Phase::DownloadHashMismatch, ID_BTN_PRIMARY)
+                | (Phase::InstallHashFailed, ID_BTN_PRIMARY) => {
+                    if !shared.session.download_url.is_empty() {
+                        spawn_download_worker(shared, hwnd as isize);
                     }
-                    DestroyWindow(hwnd);
                 }
-                (Phase::DownloadFailed, ID_BTN_PRIMARY) => {
-                    spawn_download_worker(shared, hwnd as isize);
+                (Phase::DownloadHashUnavailable, ID_BTN_PRIMARY) => {
+                    spawn_verify_worker(shared, hwnd as isize);
                 }
-                (Phase::DownloadFailed, ID_BTN_SECONDARY) => {
+                (Phase::DownloadFailed, ID_BTN_SECONDARY)
+                | (Phase::DownloadHashMismatch, ID_BTN_SECONDARY)
+                | (Phase::DownloadHashUnavailable, ID_BTN_SECONDARY)
+                | (Phase::InstallHashFailed, ID_BTN_SECONDARY) => {
+                    shared.cleanup_staged_part();
                     if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
@@ -2816,13 +3419,18 @@ unsafe extern "system" fn wnd_proc(
                     }
                     DestroyWindow(hwnd);
                 }
-                Phase::DownloadFailed | Phase::Failed => {
+                Phase::DownloadFailed
+                | Phase::DownloadHashMismatch
+                | Phase::DownloadHashUnavailable
+                | Phase::InstallHashFailed
+                | Phase::Failed => {
+                    shared.cleanup_staged_part();
                     if let Ok(mut code) = shared.exit_code.lock() {
                         *code = 1;
                     }
                     DestroyWindow(hwnd);
                 }
-                Phase::ClosingApps | Phase::Installing | Phase::Done => {}
+                Phase::Verifying | Phase::ClosingApps | Phase::Installing | Phase::Done => {}
             }
             0
         }
@@ -2833,6 +3441,7 @@ unsafe extern "system" fn wnd_proc(
         WM_NCDESTROY => {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let boxed = Box::from_raw(ptr);
+            boxed.shared.cleanup_staged_part();
             if !boxed.icon_large.is_null() {
                 DestroyIcon(boxed.icon_large);
             }
@@ -3104,6 +3713,7 @@ fn main() {
             progress: None,
         }),
         downloaded_installer: Mutex::new(None),
+        staged_part: Mutex::new(None),
         active_request: Arc::new(Mutex::new(None)),
         cancelled: AtomicBool::new(false),
         force_close: AtomicBool::new(false),

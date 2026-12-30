@@ -168,7 +168,7 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 - `Inactive Fonts` 的系统语义是「隐藏」，不是内核级禁用。部分缓存了字体表的旧应用可能仍能枚举到，
   通常需要重启或重新登录才完全生效。
 - 卸载器以提升权限运行；若使用与原用户不同的管理员账户执行卸载，`$PROFILE` 指向该管理员账户，可能无法恢复或清理原用户数据。
-- 更新包校验 HTTP 长度与 `MZ` 头，未验证 Authenticode 签名。
+- 更新包校验 HTTP 长度、`MZ` 头与 GitHub Releases 官方 `assets[].digest` SHA-256（提权执行前再次复验），未验证 Authenticode 代码签名。
 - 删除时若字体文件被当前会话的 GDI 锁定，注册表会先清理（重启后不再加载），文件登记到待清理清单，
   下次启动重试；提权子进程会直接完成删除，不经过清单。
 - 预览由 Rust 直接读取字体文件（mmap）；若文件被权限或安全软件拦截，行与详情会显示加载失败。
@@ -193,11 +193,11 @@ tools/              语言包复制、第三方许可证生成、版本与资源
 
 ## 软件更新
 
-- 更新检查通过 GitHub Releases API 读取最新 `tag_name` 与原始 `body`；GitHub 直接下载源直连 `api.github.com`，镜像源加 `https://gh-proxy.org/` 前缀。网络请求跟随 Windows 系统代理，并支持 `HTTP(S)_PROXY` / `NO_PROXY` 环境变量。
+- 更新检查通过 GitHub Releases API 读取最新 `tag_name` 与原始 `body`；GitHub 直接下载源直连 `api.github.com`，镜像源支持 `gh-proxy.com 镜像源1`（`https://v4.gh-proxy.org/`）、`gh-proxy.com 镜像源2`（`https://gh-proxy.org/`）与 `gh-proxy.com 镜像源3`（`https://v6.gh-proxy.org/`）。网络请求跟随 Windows 系统代理，并支持 `HTTP(S)_PROXY` / `NO_PROXY` 环境变量。
 - 版本比较按 `tag` 去掉 `v` 后的数字段补零后比较，只有更高版本才视为更新。
 - 启动后静默检查（仅「自动检查更新」开关开启时）；关于窗口打开时也自动检查但不弹窗（同样受开关控制）。手动检查才显示「已是最新版本」「更新失败」等结果。
 - Release 正文只取第一个 `***` 之前的内容，再按 `---` 分为中文 / 英文；当前语言代码为 `zh-*` 时取中文，否则取英文，空段回退另一段。按纯文本展示，不渲染 Markdown。
-- 下载地址为 `https://github.com/AomiRaku/font-fox/releases/download/v[版本号]/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式。用户在主程序点击「下载更新」后，主程序写入一次性下载会话并以普通权限拉起同目录 `fontfox-elevator.exe` 独立窗口，主程序可继续使用；Elevator 通过 WinHTTP 下载安装包至 `%USERPROFILE%\.FontFox\update\`（取消或失败时删除临时文件），完成后提示点击「重新启动」，随即暂存副本并以 `runas` 单次提权接管安装阶段，礼貌关闭主程序、静默执行安装包（`/S /UPDATE /D=<安装目录>`）并以普通用户权限重启更新后的 `fontfox.exe`。主程序启动时在无更新进程运行的情况下清理 update 目录中遗留文件。
+- 下载地址为 `https://github.com/AomiRaku/font-fox/releases/download/v[版本号]/FontFox_[版本号]_x64.exe`；`npm run tauri:build` 会在打包后自动重命名为该格式。用户在主程序点击「下载更新」后，主程序写入一次性下载会话并以普通权限拉起同目录 `fontfox-elevator.exe` 独立窗口，主程序可继续使用；Elevator 通过 WinHTTP 下载安装包至 `%USERPROFILE%\.FontFox\update\` 并流式计算 SHA-256，下载完成后拉取 GitHub Releases API 的 `assets[].digest` 校验完整性（始终优先直连 `api.github.com` 最多 3 次，单次连接与读写超时各 15s，均超时/失败且当前选用镜像源时才回退对应镜像源；取消、校验失败或下载失败时删除临时文件），完成后提示点击「重新启动」，随即暂存副本并以 `runas` 单次提权接管安装阶段，礼貌关闭主程序、复验安装包 SHA-256、静默执行安装包（`/S /UPDATE /D=<安装目录>`）并以普通用户权限重启更新后的 `fontfox.exe`。主程序启动时在无更新进程运行的情况下清理 update 目录中遗留文件。
 ## 安装器外观
 
 - 欢迎页 / 完成页左侧插图：`docs/img/install.bmp`（164×314 BMP），由 `bundle.windows.nsis.sidebarImage` 引用。

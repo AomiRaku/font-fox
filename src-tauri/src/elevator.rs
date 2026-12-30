@@ -10,6 +10,13 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
+/// GitHub Release API 仓库路径（与 `update.rs` 保持一致）。
+const GITHUB_RELEASE_API_BASE: &str = "https://api.github.com/repos/AomiRaku/font-fox/releases/tags";
+/// 允许拉取 Release 元信息 JSON 的体积上限（字节）。
+pub const MAX_RELEASE_JSON_BYTES: usize = 512 * 1024;
+
 /// 会话文件首行标记：确保校验方只识别并消费自己签发的会话文件。
 const SESSION_HEADER: &str = "# FontFox Elevator Session";
 /// 会话文件大小上限（字节）。
@@ -54,6 +61,8 @@ pub struct ElevatorSession {
     pub download_url: String,
     /// 安装模式为已校验的安装包路径；下载模式为空。
     pub installer: PathBuf,
+    /// 安装模式为已与 GitHub 官方 `digest` 比对通过的 64 位小写 SHA-256；下载模式为空。
+    pub installer_sha256: String,
     /// 更新暂存目录（`%USERPROFILE%\.FontFox\update`）。
     pub update_dir: PathBuf,
     pub version: String,
@@ -193,6 +202,7 @@ pub fn write_session(path: &Path, session: &ElevatorSession) -> Result<(), Strin
          token={}\r\n\
          download_url={}\r\n\
          installer={}\r\n\
+         installer_sha256={}\r\n\
          update_dir={}\r\n\
          version={}\r\n\
          parent_pid={}\r\n\
@@ -204,6 +214,7 @@ pub fn write_session(path: &Path, session: &ElevatorSession) -> Result<(), Strin
         sanitize_line(&session.token),
         sanitize_line(&session.download_url),
         sanitize_line(&session.installer.to_string_lossy()),
+        sanitize_line(&session.installer_sha256),
         sanitize_line(&session.update_dir.to_string_lossy()),
         sanitize_line(&session.version),
         session.parent_pid,
@@ -258,12 +269,354 @@ fn is_valid_version(version: &str) -> bool {
         && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
+/// 识别下载地址对应的镜像源前缀（GitHub 直连返回 `None`）。
+pub fn mirror_prefix_from_download_url(url: &str) -> Option<&'static str> {
+    const PREFIXES: [&str; 3] = [
+        "https://v4.gh-proxy.org/",
+        "https://gh-proxy.org/",
+        "https://v6.gh-proxy.org/",
+    ];
+    PREFIXES.into_iter().find(|prefix| {
+        url.starts_with(prefix) && url[prefix.len()..].starts_with("https://github.com/")
+    })
+}
+
+/// 构造用于获取 GitHub Release 官方 `assets[].digest` 的直连 API URL 与可选镜像回退 URL。
+pub fn release_api_urls_for_download(download_url: &str, version: &str) -> (String, Option<String>) {
+    let direct = format!("{GITHUB_RELEASE_API_BASE}/v{version}");
+    let mirror = mirror_prefix_from_download_url(download_url).map(|prefix| format!("{prefix}{direct}"));
+    (direct, mirror)
+}
+
+/// 检查字符串是否为合法的 64 位十六进制 SHA-256。
+pub fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 将字节数组编码为小写十六进制字符串。
+pub fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// 流式计算文件的 SHA-256（小写十六进制）。
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|err| format!("Unable to read installer file: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| format!("Unable to hash installer file: {err}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(bytes_to_hex(&hasher.finalize()))
+}
+
+enum JsonVal {
+    Null,
+    Bool,
+    Number,
+    Str(String),
+    Array(Vec<JsonVal>),
+    Object(Vec<(String, JsonVal)>),
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        let trimmed = input.trim_start_matches('\u{feff}');
+        Self {
+            bytes: trimmed.as_bytes(),
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self) -> Result<JsonVal, String> {
+        self.skip_ws();
+        let ch = self.peek().ok_or_else(|| "Unexpected end of JSON".to_string())?;
+        match ch {
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b'"' => self.parse_string().map(JsonVal::Str),
+            b't' => self.expect_literal(b"true").map(|_| JsonVal::Bool),
+            b'f' => self.expect_literal(b"false").map(|_| JsonVal::Bool),
+            b'n' => self.expect_literal(b"null").map(|_| JsonVal::Null),
+            b'-' | b'0'..=b'9' => self.parse_number().map(|_| JsonVal::Number),
+            _ => Err("Invalid JSON token".to_string()),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8]) -> Result<(), String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err("Invalid JSON literal".to_string())
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<(), String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        let mut has_digit = false;
+        while let Some(b) = self.peek() {
+            if b.is_ascii_digit() {
+                has_digit = true;
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if !has_digit {
+            return Err("Invalid JSON number".to_string());
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while let Some(b) = self.peek() {
+                if b.is_ascii_digit() {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            while let Some(b) = self.peek() {
+                if b.is_ascii_digit() {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if self.pos > start {
+            Ok(())
+        } else {
+            Err("Invalid JSON number".to_string())
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or_else(|| "Truncated JSON unicode escape".to_string())?;
+        let text = std::str::from_utf8(slice).map_err(|_| "Invalid JSON escape".to_string())?;
+        let val = u16::from_str_radix(text, 16).map_err(|_| "Invalid JSON hex escape".to_string())?;
+        self.pos += 4;
+        Ok(val)
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err("Expected JSON string".to_string());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| "Unterminated JSON escape".to_string())?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code)
+                            && self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u")
+                        {
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if (0xDC00..=0xDFFF).contains(&low) {
+                                let cp = 0x10000
+                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                if let Some(ch) = char::from_u32(cp) {
+                                    out.push(ch);
+                                }
+                            }
+                        } else if let Some(ch) = char::from_u32(code as u32) {
+                            out.push(ch);
+                        }
+                    }
+                    _ => return Err("Unsupported JSON escape".to_string()),
+                }
+            } else {
+                let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                    .map_err(|_| "Invalid UTF-8 in JSON string".to_string())?;
+                let ch = rest.chars().next().ok_or_else(|| "Unexpected EOF".to_string())?;
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        Err("Unterminated JSON string".to_string())
+    }
+
+    fn parse_array(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > 32 {
+            return Err("JSON nesting too deep".to_string());
+        }
+        self.pos += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            self.depth -= 1;
+            return Ok(JsonVal::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(JsonVal::Array(items));
+                }
+                _ => return Err("Expected ',' or ']' in JSON array".to_string()),
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > 32 {
+            return Err("JSON nesting too deep".to_string());
+        }
+        self.pos += 1;
+        let mut pairs = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            self.depth -= 1;
+            return Ok(JsonVal::Object(pairs));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err("Expected ':' in JSON object".to_string());
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            pairs.push((key, val));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(JsonVal::Object(pairs));
+                }
+                _ => return Err("Expected ',' or '}' in JSON object".to_string()),
+            }
+        }
+    }
+}
+
+/// 从 GitHub Releases API JSON 中提取指定附件的官方 `digest`（`sha256:<64-hex>`）并返回 64 位小写十六进制哈希。
+pub fn extract_asset_sha256_from_release_json(
+    json: &str,
+    asset_name: &str,
+) -> Result<String, String> {
+    let mut parser = JsonParser::new(json);
+    let root = parser.parse_value()?;
+    let JsonVal::Object(fields) = root else {
+        return Err("Release API payload is not a JSON object".to_string());
+    };
+    let assets = fields
+        .iter()
+        .find_map(|(k, v)| (k == "assets").then_some(v))
+        .ok_or_else(|| "Release API payload is missing assets array".to_string())?;
+    let JsonVal::Array(items) = assets else {
+        return Err("Release API assets field is not an array".to_string());
+    };
+    for item in items {
+        let JsonVal::Object(asset_fields) = item else {
+            continue;
+        };
+        let name = asset_fields.iter().find_map(|(k, v)| match (k.as_str(), v) {
+            ("name", JsonVal::Str(s)) => Some(s.as_str()),
+            _ => None,
+        });
+        if !name.map(|n| n.eq_ignore_ascii_case(asset_name)).unwrap_or(false) {
+            continue;
+        }
+        let digest = asset_fields
+            .iter()
+            .find_map(|(k, v)| match (k.as_str(), v) {
+                ("digest", JsonVal::Str(s)) => Some(s.as_str()),
+                _ => None,
+            })
+            .ok_or_else(|| "Release asset does not publish a SHA-256 digest".to_string())?;
+        let hex = digest
+            .trim()
+            .strip_prefix("sha256:")
+            .or_else(|| digest.trim().strip_prefix("SHA256:"))
+            .ok_or_else(|| "Unsupported release asset digest algorithm".to_string())?;
+        if !is_valid_sha256_hex(hex) {
+            return Err("Release asset SHA-256 digest is malformed".to_string());
+        }
+        return Ok(hex.to_ascii_lowercase());
+    }
+    Err(format!("Release asset “{asset_name}” was not found in release metadata"))
+}
+
 fn is_valid_download_url(url: &str) -> bool {
     if url.len() <= 12 || url.chars().any(char::is_whitespace) {
         return false;
     }
     let allowed_origin = url.starts_with("https://github.com/")
-        || url.starts_with("https://gh-proxy.org/https://github.com/")
+        || mirror_prefix_from_download_url(url).is_some()
         || (cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:"));
     allowed_origin
 }
@@ -388,13 +741,13 @@ pub fn read_and_consume_session(
         None => strip_verbatim_prefix(&session_dir),
     };
 
-    let (download_url, installer) = match mode {
+    let (download_url, installer, installer_sha256) = match mode {
         ElevatorMode::Download => {
             let url = map.remove("download_url").ok_or(SessionError::Invalid)?;
             if !is_valid_download_url(&url) || version.is_empty() {
                 return Err(SessionError::Invalid);
             }
-            (url, PathBuf::new())
+            (url, PathBuf::new(), String::new())
         }
         ElevatorMode::Install => {
             let installer_raw = map
@@ -408,7 +761,21 @@ pub fn read_and_consume_session(
             {
                 return Err(SessionError::InvalidInstaller);
             }
-            (String::new(), strip_verbatim_prefix(&canonical_installer))
+            let sha = map
+                .remove("installer_sha256")
+                .ok_or(SessionError::InvalidInstaller)?;
+            if !is_valid_sha256_hex(&sha) {
+                return Err(SessionError::InvalidInstaller);
+            }
+            let url = map.remove("download_url").unwrap_or_default();
+            if !url.is_empty() && !is_valid_download_url(&url) {
+                return Err(SessionError::Invalid);
+            }
+            (
+                url,
+                strip_verbatim_prefix(&canonical_installer),
+                sha.to_ascii_lowercase(),
+            )
         }
     };
 
@@ -417,6 +784,7 @@ pub fn read_and_consume_session(
         token,
         download_url,
         installer,
+        installer_sha256,
         update_dir,
         version,
         parent_pid,
@@ -639,9 +1007,62 @@ mod tests {
             "https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe"
         ));
         assert!(is_valid_download_url(
+            "https://v4.gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe"
+        ));
+        assert!(is_valid_download_url(
             "https://gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe"
         ));
+        assert!(is_valid_download_url(
+            "https://v6.gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe"
+        ));
         assert!(!is_valid_download_url("https://evil.example/FontFox.exe"));
+
+        let (direct, mirror) = release_api_urls_for_download(
+            "https://v4.gh-proxy.org/https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe",
+            "1201",
+        );
+        assert_eq!(
+            direct,
+            "https://api.github.com/repos/AomiRaku/font-fox/releases/tags/v1201"
+        );
+        assert_eq!(
+            mirror.as_deref(),
+            Some("https://v4.gh-proxy.org/https://api.github.com/repos/AomiRaku/font-fox/releases/tags/v1201")
+        );
+        let (_, no_mirror) = release_api_urls_for_download(
+            "https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe",
+            "1201",
+        );
+        assert!(no_mirror.is_none());
+    }
+
+    #[test]
+    fn extracts_sha256_digest_from_github_release_json() {
+        let sample = r#"{
+          "tag_name": "v1201",
+          "body": "Notes mentioning \"assets\" and \"digest\": \"sha256:0000\"",
+          "assets": [
+            {
+              "name": "other.zip",
+              "uploader": { "login": "bot", "name": "FontFox_1201_x64.exe" },
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "name": "FontFox_1201_x64.exe",
+              "size": 15000000,
+              "uploader": { "login": "AomiRaku", "id": 1 },
+              "digest": "sha256:DC8586EFCFDDE7121C7FA7922F9C500000000000000000000000000000000001"
+            }
+          ]
+        }"#;
+        assert_eq!(
+            extract_asset_sha256_from_release_json(sample, "FontFox_1201_x64.exe").unwrap(),
+            "dc8586efcfdde7121c7fa7922f9c500000000000000000000000000000000001"
+        );
+        assert!(extract_asset_sha256_from_release_json(sample, "Missing.exe").is_err());
+
+        let no_digest = r#"{"assets":[{"name":"FontFox_1201_x64.exe","digest":null}]}"#;
+        assert!(extract_asset_sha256_from_release_json(no_digest, "FontFox_1201_x64.exe").is_err());
     }
 
     #[test]
@@ -658,6 +1079,7 @@ mod tests {
             token: dl_token.clone(),
             download_url: "https://github.com/AomiRaku/font-fox/releases/download/v1201/FontFox_1201_x64.exe".to_string(),
             installer: PathBuf::new(),
+            installer_sha256: String::new(),
             update_dir: root.clone(),
             version: "1201".to_string(),
             parent_pid: 4321,
@@ -683,6 +1105,7 @@ mod tests {
             token: inst_token.clone(),
             download_url: String::new(),
             installer: installer.clone(),
+            installer_sha256: sha256_file_hex(&installer).unwrap(),
             update_dir: root.clone(),
             version: "1201".to_string(),
             parent_pid: 4321,
@@ -725,6 +1148,7 @@ mod tests {
             token: token.clone(),
             download_url: String::new(),
             installer: installer.clone(),
+            installer_sha256: sha256_file_hex(&installer).unwrap(),
             update_dir: root.clone(),
             version: "1201".to_string(),
             parent_pid: 1,

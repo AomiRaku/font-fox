@@ -198,7 +198,7 @@ export interface FontAxis {
 
 export type DisableMode = "windows" | "dynamic";
 
-export type UpdateSource = "github" | "mirror2";
+export type UpdateSource = "github" | "mirror1" | "mirror2" | "mirror3";
 
 export type MicaMode = "off" | "sidebar" | "full";
 

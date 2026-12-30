@@ -35,6 +35,7 @@ Rust Dependencies
   rfd                               MIT OR Apache-2.0   https://github.com/PolyMeilex/rfd
   serde                             MIT OR Apache-2.0   https://github.com/serde-rs/serde
   serde_json                        MIT OR Apache-2.0   https://github.com/serde-rs/json
+  sha2                              MIT OR Apache-2.0   https://github.com/RustCrypto/hashes
   tauri                             Apache-2.0 OR MIT   https://tauri.app
   tauri-plugin-clipboard-manager    Apache-2.0 OR MIT   https://tauri.app
   ttf-parser                        MIT OR Apache-2.0   https://github.com/harfbuzz/ttf-parser
@@ -97,6 +98,13 @@ Embedded Data
 Font Files
   FontFox does not include any font files. Previews load fonts installed on the
   local system; no font data is redistributed with the application.
+
+Optional Update Mirrors
+  Users in Mainland China may optionally switch the update source to third-party
+  public reverse proxies provided by gh-proxy.com (v4.gh-proxy.org,
+  gh-proxy.org, v6.gh-proxy.org). FontFox is not affiliated with gh-proxy.com;
+  downloaded installers are verified against the official SHA-256 digest from
+  GitHub Releases before installation.
 
 Trademarks
   Windows is a trademark of Microsoft Corporation. Other product and company

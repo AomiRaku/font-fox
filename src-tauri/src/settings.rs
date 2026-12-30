@@ -9,7 +9,7 @@ use crate::model::Settings;
 const VIEW_MODES: [&str; 3] = ["compact", "preview", "grid"];
 const THEMES: [&str; 3] = ["system", "dark", "light"];
 const DISABLE_MODES: [&str; 2] = ["windows", "dynamic"];
-const UPDATE_SOURCES: [&str; 2] = ["github", "mirror2"];
+const UPDATE_SOURCES: [&str; 4] = ["github", "mirror1", "mirror2", "mirror3"];
 const MICA_MODES: [&str; 3] = ["off", "sidebar", "full"];
 const DROP_ACTIONS: [&str; 3] = ["none", "install", "view"];
 
@@ -24,7 +24,7 @@ fn pick_optional_mode(value: &str, current: &str) -> String {
 
 fn normalize_update_source(value: &str, fallback: &str) -> String {
     let value = match value {
-        "mirror" | "mirror1" => "mirror2",
+        "mirror" => "mirror2",
         other => other,
     };
     pick(value, &UPDATE_SOURCES, fallback)
@@ -152,17 +152,22 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_mirror_source() {
+    fn normalizes_update_sources() {
         assert_eq!(normalize_update_source("mirror", "github"), "mirror2");
-        assert_eq!(normalize_update_source("mirror1", "github"), "mirror2");
+        assert_eq!(normalize_update_source("mirror1", "github"), "mirror1");
         assert_eq!(normalize_update_source("mirror2", "github"), "mirror2");
+        assert_eq!(normalize_update_source("mirror3", "github"), "mirror3");
         assert_eq!(normalize_update_source("other", "github"), "github");
     }
 
     #[test]
     fn resets_mirror_source_outside_mainland_china() {
+        assert_eq!(resolve_update_source("mirror1", "github", true), "mirror1");
         assert_eq!(resolve_update_source("mirror2", "github", true), "mirror2");
+        assert_eq!(resolve_update_source("mirror3", "github", true), "mirror3");
+        assert_eq!(resolve_update_source("mirror1", "github", false), "github");
         assert_eq!(resolve_update_source("mirror2", "github", false), "github");
+        assert_eq!(resolve_update_source("mirror3", "github", false), "github");
         assert_eq!(resolve_update_source("mirror", "github", false), "github");
         assert_eq!(resolve_update_source("github", "github", false), "github");
     }

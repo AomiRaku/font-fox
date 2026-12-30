@@ -221,7 +221,7 @@ pub struct Settings {
     /// 启动与打开关于页时是否自动检查更新。
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
-    /// 软件更新源：`github` 或 `mirror2`。
+    /// 软件更新源：`github`、`mirror1`、`mirror2` 或 `mirror3`。
     #[serde(default = "default_update_source")]
     pub update_source: String,
     /// 启动更新弹窗当日取消记录（本地日期 `YYYY-MM-DD`，空串表示未记录）。

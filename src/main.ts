@@ -3077,7 +3077,6 @@ function openDeleteDialog(entries: FontEntry[]): void {
 
 const GITHUB_PROFILE = "https://github.com/AomiRaku";
 const GITHUB_REPO = "https://github.com/AomiRaku/font-fox";
-const GITHUB_CONTRIBUTORS = "https://github.com/AomiRaku/font-fox/graphs/contributors";
 const GITHUB_ISSUES = "https://github.com/AomiRaku/font-fox/issues";
 
 function openExternal(url: string): void {
@@ -3396,17 +3395,10 @@ async function openAbout(): Promise<void> {
   const links = el("div", "about__links");
   const openSource = el("button", "about__link link", t("about.openSource")) as HTMLButtonElement;
   openSource.type = "button";
-  const contributors = el(
-    "button",
-    "about__link link",
-    t("about.contributors"),
-  ) as HTMLButtonElement;
-  contributors.type = "button";
-  contributors.addEventListener("click", () => openExternal(GITHUB_CONTRIBUTORS));
   const feedback = el("button", "about__link link", t("about.feedback")) as HTMLButtonElement;
   feedback.type = "button";
   feedback.addEventListener("click", () => openExternal(GITHUB_ISSUES));
-  links.append(openSource, contributors, feedback);
+  links.append(openSource, feedback);
 
   main.append(logo, wordmark, tagline, version, credits, licenseLine, links);
 
@@ -4228,7 +4220,9 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   const updateSourceSelect = createDropdown(
     [
       { value: "github", label: t("settings.updateSourceGithub") },
-      { value: "mirror2", label: t("settings.updateSourceMirror") },
+      { value: "mirror1", label: t("settings.updateSourceMirror1") },
+      { value: "mirror2", label: t("settings.updateSourceMirror2") },
+      { value: "mirror3", label: t("settings.updateSourceMirror3") },
     ],
     state.settings.updateSource,
     (value) => {
