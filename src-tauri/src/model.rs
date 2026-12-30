@@ -224,6 +224,9 @@ pub struct Settings {
     /// 软件更新源：`github` 或 `mirror2`。
     #[serde(default = "default_update_source")]
     pub update_source: String,
+    /// 启动更新弹窗当日取消记录（本地日期 `YYYY-MM-DD`，空串表示未记录）。
+    #[serde(default)]
+    pub update_dismissed_date: String,
     /// 右侧详情面板是否展开。
     #[serde(default = "default_true")]
     pub detail_open: bool,
@@ -299,6 +302,7 @@ impl Default for Settings {
             disable_font_thumbnails: false,
             auto_check_updates: true,
             update_source: default_update_source(),
+            update_dismissed_date: String::new(),
             detail_open: true,
             auto_detail: false,
             dbl_click_show_detail: false,

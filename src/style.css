@@ -3785,6 +3785,10 @@ html[data-detail="closed"] .pane--detail {
   html[data-detail-ready="true"] .viewer-sidebar {
     transition: none;
   }
+
+  .viewer-sidebar-open.is-entering {
+    animation: none;
+  }
 }
 /* ── 分组菜单 ─────────────────────────────────────────────────────── */
 .group-menu {
@@ -5244,6 +5248,19 @@ html[data-focused="false"] .viewer-titlebar__title {
   white-space: nowrap;
 }
 
+@keyframes viewer-sidebar-open-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.viewer-sidebar-open.is-entering {
+  animation: viewer-sidebar-open-in 160ms ease-out both;
+}
+
 .viewer-face-slot {
   flex: 0 1 auto;
   min-width: 0;
@@ -5693,6 +5710,7 @@ html[data-detail-ready="true"] .viewer-sidebar {
 
 .viewer-dir-head__count {
   flex: 0 0 auto;
+  white-space: nowrap;
   font-size: var(--fs-xs);
   color: var(--muted);
   font-variant-numeric: tabular-nums;

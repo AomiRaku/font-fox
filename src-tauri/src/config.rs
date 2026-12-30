@@ -193,6 +193,9 @@ pub fn load() -> Settings {
     if let Some(v) = entry(&entries, "UpdateSource") {
         settings.update_source = v.to_string();
     }
+    if let Some(v) = entry(&entries, "UpdateDismissedDate") {
+        settings.update_dismissed_date = v.to_string();
+    }
     // 预览文字只存在于本次会话，启动时为空。
     settings.preview_text = String::new();
     if let Some(v) = entry(&entries, "DetailOpen") {
@@ -302,6 +305,7 @@ fn format_config(settings: &Settings, window: &WindowState, viewer_launch_count:
          DisableModeNext={}\r\n\
          AutoCheckUpdates={}\r\n\
          UpdateSource={}\r\n\
+         UpdateDismissedDate={}\r\n\
          OnboardingDone={}\r\n\
          ViewerLaunchCount={}\r\n\
          \r\n\
@@ -332,6 +336,7 @@ fn format_config(settings: &Settings, window: &WindowState, viewer_launch_count:
         one_line(&settings.disable_mode_next),
         settings.auto_check_updates,
         one_line(&settings.update_source),
+        one_line(&settings.update_dismissed_date),
         settings.onboarding_done,
         viewer_launch_count,
         window.main.width,

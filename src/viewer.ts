@@ -394,10 +394,15 @@ export function mountViewer(host: ViewerHost): ViewerController {
     host.setWindowTitle(fullTitle);
   };
 
-  const syncSidebarVisibility = (): void => {
+  const syncSidebarVisibility = (animate = false): void => {
     dom.sidebar.classList.toggle("is-collapsed", !sidebarOpen);
     dom.sidebar.toggleAttribute("inert", !sidebarOpen);
+    dom.sidebarOpenBtn.classList.remove("is-entering");
     dom.sidebarOpenBtn.hidden = sidebarOpen;
+    if (!sidebarOpen && animate) {
+      void dom.sidebarOpenBtn.offsetWidth;
+      dom.sidebarOpenBtn.classList.add("is-entering");
+    }
     dom.sidebarOpenBtn.setAttribute("aria-expanded", String(sidebarOpen));
   };
 
@@ -949,13 +954,19 @@ export function mountViewer(host: ViewerHost): ViewerController {
     }
   };
 
-  /** 同目录切换字体时原地更新选中项与计数，避免大型目录重复重建全部 DOM 与滚动条。 */
+  const formatDirectoryCount = (): string =>
+    t("viewer.dirCount", {
+      current: activeIndex >= 0 ? activeIndex + 1 : 0,
+      total: entries.length,
+    });
+
+  /** 同文件夹切换字体时原地更新选中项与计数，避免大型文件夹重复重建全部 DOM 与滚动条。 */
   const updateDirectorySelection = (scrollToActive = false): boolean => {
     const list = dom.sidebarContent.querySelector<HTMLElement>(".viewer-dir-list");
     if (!list || list.dataset.directory !== directory) return false;
     const countEl = dom.sidebarContent.querySelector<HTMLElement>(".viewer-dir-head__count");
     if (countEl) {
-      countEl.textContent = `${activeIndex >= 0 ? activeIndex + 1 : 0} / ${entries.length}`;
+      countEl.textContent = formatDirectoryCount();
     }
     const items = list.querySelectorAll<HTMLElement>(".viewer-dir-item");
     if (items.length !== entries.length) return false;
@@ -993,7 +1004,7 @@ export function mountViewer(host: ViewerHost): ViewerController {
     const countEl = el(
       "span",
       "viewer-dir-head__count",
-      `${activeIndex >= 0 ? activeIndex + 1 : 0} / ${entries.length}`,
+      formatDirectoryCount(),
     );
     const openDirBtn = el("button", "icon-btn viewer-dir-head__btn") as HTMLButtonElement;
     openDirBtn.type = "button";
@@ -1741,11 +1752,14 @@ export function mountViewer(host: ViewerHost): ViewerController {
   const setSidebarOpen = (open: boolean): void => {
     if (sidebarOpen === open) return;
     sidebarOpen = open;
-    syncSidebarVisibility();
+    syncSidebarVisibility(true);
     syncPreviewLayout();
     host.onSidebarOpenChange(open);
   };
 
+  dom.sidebarOpenBtn.addEventListener("animationend", () => {
+    dom.sidebarOpenBtn.classList.remove("is-entering");
+  });
   dom.sidebarOpenBtn.addEventListener("click", () => setSidebarOpen(true));
   dom.sidebarCloseBtn.addEventListener("click", () => setSidebarOpen(false));
 

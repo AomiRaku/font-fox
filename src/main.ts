@@ -3162,7 +3162,19 @@ function openUpdateFailure(message = t("update.failedBody")): void {
   ok.focus();
 }
 
-function openUpdateDialog(update: UpdateInfo, titleKey: "update.foundTitle" | "update.newTitle"): void {
+function localDateStamp(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function openUpdateDialog(
+  update: UpdateInfo,
+  titleKey: "update.foundTitle" | "update.newTitle",
+  onCancel?: () => void,
+): void {
   const shell = buildModal({
     title: t(titleKey, { version: update.latestVersion }),
     closable: false,
@@ -3177,17 +3189,26 @@ function openUpdateDialog(update: UpdateInfo, titleKey: "update.foundTitle" | "u
   footer.append(close, download);
 
   const dismiss = (): void => dismissModal(overlay);
+  const cancel = (): void => {
+    dismiss();
+    onCancel?.();
+  };
   download.addEventListener("click", () => {
     dismiss();
     void launchUpdateDownload(update);
   });
-  close.addEventListener("click", dismiss);
-  presentModal(overlay, dismiss);
+  close.addEventListener("click", cancel);
+  presentModal(overlay, cancel);
   close.focus();
 }
 
 function openUpdateDialog1(update: UpdateInfo): void {
-  openUpdateDialog(update, "update.foundTitle");
+  openUpdateDialog(update, "update.foundTitle", () => {
+    const today = localDateStamp();
+    if (state.settings.updateDismissedDate === today) return;
+    state.settings.updateDismissedDate = today;
+    void api.saveSettings(state.settings).catch(() => undefined);
+  });
 }
 
 function openUpdateDialog2(update: UpdateInfo): void {
@@ -3310,6 +3331,7 @@ async function checkStartupUpdate(): Promise<void> {
     startupUpdate = update;
     syncTitlebarUpdate();
     if (!state.settings.autoCheckUpdates) return;
+    if (state.settings.updateDismissedDate === localDateStamp()) return;
     if (document.querySelector(".modal") || isGuideOpen()) return;
     openUpdateDialog1(update);
   } catch {
@@ -3733,17 +3755,6 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     })
     .catch(() => undefined);
 
-  const rowHoverRow = switchRow(
-    t("settings.rowHover"),
-    state.settings.rowHover,
-    (value) => {
-      state.settings.rowHover = value;
-      applyRowHover();
-      scheduleSave();
-    },
-    t("settings.rowHoverHint"),
-  );
-
   const rowStripesRow = switchRow(
     t("settings.rowStripes"),
     state.settings.rowStripes,
@@ -3758,11 +3769,22 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
   appearancePane.append(
     section(t("settings.groupLanguage"), [languageRow]),
     section(t("settings.groupTheme"), [themeRow, viewerFollowThemeRow, micaRow]),
-    section(t("settings.groupList"), [rowHoverRow, rowStripesRow]),
+    section(t("settings.groupList"), [rowStripesRow]),
   );
 
   // ── 操作 ──
   const behaviorPane = el("div", "settings-list");
+  const rowHoverRow = switchRow(
+    t("settings.rowHover"),
+    state.settings.rowHover,
+    (value) => {
+      state.settings.rowHover = value;
+      applyRowHover();
+      scheduleSave();
+    },
+    t("settings.rowHoverHint"),
+  );
+
   const autoDetailRow = switchRow(
     t("settings.autoDetail"),
     state.settings.autoDetail,
@@ -3805,8 +3827,8 @@ function openSettings(initialTab: SettingsTab = "appearance"): void {
     t("settings.dropActionHint"),
   );
   behaviorPane.append(
-    section(t("settings.groupInteraction"), [autoDetailRow, dblClickRow]),
     section(t("settings.groupDragDrop"), [dropActionRow]),
+    section(t("settings.groupInteraction"), [rowHoverRow, autoDetailRow, dblClickRow]),
   );
 
   // ── 文件关联 ──

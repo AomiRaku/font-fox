@@ -180,7 +180,7 @@
 
 ## 设置与字体单
 
-- `config.ini`：`[general]` 存 `viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`onboardingDone`、`ViewerLaunchCount`（预览文字只在会话内，不写入配置）；`[window]` 存主窗口与字体查看器上次的常规尺寸及最大化状态（`MainWindowWidth`、`MainWindowHeight`、`MainWindowMaximized`、`ViewerWindowWidth`、`ViewerWindowHeight`、`ViewerWindowMaximized`）。
+- `config.ini`：`[general]` 存 `viewMode`、`theme`、`viewerFollowTheme`、`viewerTheme`、`language`、`showRasterFonts`、`disableFontThumbnails`、`detailOpen`、`autoDetail`、`dblClickShowDetail`、`dropAction`、`devTools`、`rowHover`、`rowStripes`、`micaMode`、`disableMode`、`disableModeNext`、`autoCheckUpdates`、`updateSource`、`updateDismissedDate`、`onboardingDone`、`ViewerLaunchCount`（预览文字只在会话内，不写入配置）；`[window]` 存主窗口与字体查看器上次的常规尺寸及最大化状态（`MainWindowWidth`、`MainWindowHeight`、`MainWindowMaximized`、`ViewerWindowWidth`、`ViewerWindowHeight`、`ViewerWindowMaximized`）。
 - `library.json`：`favorites`（字体 id 列表）与 `collections`（名称、标记色、字体 id 列表）。
 - 偏好改动 350ms 防抖后写入；字体单改动 250ms 防抖后写入；两者都用临时文件 + rename 原子落盘。
 - 配置与字体单在 `%USERPROFILE%\.FontFox\`，随用户数据删除；语言包在 exe 同级 `lang/`，随安装目录删除。

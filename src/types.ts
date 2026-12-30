@@ -174,6 +174,8 @@ export interface Settings {
   autoCheckUpdates: boolean;
   /** 软件更新源。 */
   updateSource: UpdateSource;
+  /** 启动更新弹窗当日取消记录（本地日期 `YYYY-MM-DD`，空串表示未记录）。 */
+  updateDismissedDate: string;
   /** 字体禁用方式：windows（Inactive Fonts）或 dynamic（注销 + 隔离文件）。 */
   disableMode: DisableMode;
   /** 下次启动时应用的禁用方式；空串表示没有待应用变更。 */
@@ -340,6 +342,7 @@ export const DEFAULT_SETTINGS: Settings = {
   disableFontThumbnails: false,
   autoCheckUpdates: true,
   updateSource: "github",
+  updateDismissedDate: "",
   detailOpen: true,
   autoDetail: false,
   dblClickShowDetail: false,

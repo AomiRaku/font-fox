@@ -48,6 +48,22 @@ fn normalize_language(value: &str, fallback: &str) -> String {
     }
 }
 
+fn normalize_iso_date(value: &str) -> String {
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
 fn pick(value: &str, allowed: &[&str], fallback: &str) -> String {
     if allowed.contains(&value) {
         value.to_string()
@@ -76,6 +92,7 @@ pub fn load() -> Settings {
     let reset_update_source = !allow_mirror && normalized_source != defaults.update_source;
     settings.update_source =
         resolve_update_source(&normalized_source, &defaults.update_source, allow_mirror);
+    settings.update_dismissed_date = normalize_iso_date(&settings.update_dismissed_date);
     settings.mica_mode = pick(&settings.mica_mode, &MICA_MODES, &defaults.mica_mode);
     settings.drop_action = pick(&settings.drop_action, &DROP_ACTIONS, &defaults.drop_action);
     if !crate::mica::is_supported() {
@@ -106,6 +123,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         &defaults.update_source,
         crate::elevator::is_mainland_china_env(),
     );
+    normalized.update_dismissed_date = normalize_iso_date(&settings.update_dismissed_date);
     normalized.mica_mode = pick(&settings.mica_mode, &MICA_MODES, &defaults.mica_mode);
     normalized.drop_action = pick(&settings.drop_action, &DROP_ACTIONS, &defaults.drop_action);
     if !crate::mica::is_supported() {
@@ -147,5 +165,13 @@ mod tests {
         assert_eq!(resolve_update_source("mirror2", "github", false), "github");
         assert_eq!(resolve_update_source("mirror", "github", false), "github");
         assert_eq!(resolve_update_source("github", "github", false), "github");
+    }
+
+    #[test]
+    fn validates_iso_date_stamp() {
+        assert_eq!(normalize_iso_date("2026-12-30"), "2026-12-30");
+        assert_eq!(normalize_iso_date(" 2026-01-05 "), "2026-01-05");
+        assert_eq!(normalize_iso_date("2026-1-5"), "");
+        assert_eq!(normalize_iso_date("invalid"), "");
     }
 }
