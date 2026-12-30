@@ -5,15 +5,13 @@
 # FontFox
 ### A fast, fluid, and easy-to-use local font manager
 
-Made with ❤️ by [羽梦千景 Raku Inkyetta](https://github.com/AomiRaku)
+Made with ❤️ by 羽梦千景 Raku Inkyetta
+
+**English** | [简体中文](README.md) | [日本語](README-ja.md) | [Русский](README-ru.md)
 
 
 
 </div>
-
-
-
-[简体中文](README.md) | **English** | [日本語](README-ja.md) | [Русский](README-ru.md)
 
 
 

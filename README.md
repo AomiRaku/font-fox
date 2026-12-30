@@ -4,15 +4,15 @@
 # FontFox 字狐
 ### 快速流畅且易用的本地字体管理器
 
-Made with ❤️ by [羽梦千景 Raku Inkyetta](https://github.com/AomiRaku)
+Made with ❤️ by 羽梦千景 Raku Inkyetta
+
+[English](README-en.md) | **简体中文** | [日本語](README-ja.md) | [Русский](README-ru.md)
 
 
 
 </div>
 
 
-
-**简体中文** | [English](README-en.md) | [日本語](README-ja.md) | [Русский](README-ru.md)
 
 
 
