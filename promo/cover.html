@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, initial-scale=1.0" />
+    <title>FontFox B站封面（1920×1080）</title>
+    <link rel="stylesheet" href="../src/style.css" />
+    <link rel="stylesheet" href="./promo.css" />
+    <style>
+      html,
+      body {
+        width: 1920px;
+        height: 1080px;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #111214;
+      }
+
+      .cover-stage {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #111214;
+        font-family: var(--promo-sans);
+      }
+
+      /* Signature tilted multilingual glyph backdrop */
+      .cover-glyphs {
+        position: absolute;
+        inset: -360px -560px;
+        transform: rotate(-18deg);
+        background-repeat: repeat;
+        background-size: 1040px 600px;
+        opacity: 0.085;
+        pointer-events: none;
+        z-index: 1;
+      }
+
+      /* Subtle Swiss editorial outer frame */
+      .cover-frame {
+        position: absolute;
+        inset: 44px;
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        pointer-events: none;
+        z-index: 2;
+      }
+
+      /* Centered composition strictly locked inside the 1280x720 safe zone (x:320..1600, y:180..900) */
+      .cover-stack {
+        position: absolute;
+        inset: 0;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0;
+      }
+
+      /* Row 1: Fox Logo + 流畅好用 · 开源免费 */
+      .cover-brand-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 28px;
+      }
+
+      .cover-brand-lockup {
+        display: inline-flex;
+        align-items: center;
+        --logo-ink: #ffffff;
+      }
+
+      .cover-brand-lockup .brand__logo {
+        width: 390px;
+        height: auto;
+        display: block;
+      }
+
+      .cover-brand-sep {
+        width: 2px;
+        height: 50px;
+        background: rgba(255, 255, 255, 0.22);
+      }
+
+      .cover-pill {
+        height: 70px;
+        padding: 0 32px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.085);
+        border: 1.5px solid rgba(255, 255, 255, 0.17);
+        display: inline-flex;
+        align-items: center;
+        gap: 14px;
+        font-size: 38px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        color: rgba(247, 248, 248, 0.96);
+        white-space: nowrap;
+      }
+
+      .cover-pill__dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #e5484d;
+        flex-shrink: 0;
+      }
+
+      /* Row 2: Huge Two-Line Hero Headline */
+      .cover-title-block {
+        margin-top: 34px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .cover-title-line1 {
+        display: inline-flex;
+        align-items: center;
+        gap: 24px;
+        font-size: 132px;
+        font-weight: 700;
+        line-height: 1.08;
+        letter-spacing: 0.02em;
+        color: #ffffff;
+        white-space: nowrap;
+      }
+
+      .cover-title-bar {
+        width: 15px;
+        height: 108px;
+        background: #e5484d;
+        flex-shrink: 0;
+      }
+
+      .cover-title-line2 {
+        margin: 0;
+        font-size: 104px;
+        font-weight: 700;
+        line-height: 1.12;
+        letter-spacing: -0.02em;
+        color: #ffffff;
+        white-space: nowrap;
+      }
+
+      /* Hairline divider with centered brand-red accent */
+      .cover-divider {
+        margin-top: 38px;
+        position: relative;
+        width: 1120px;
+        height: 2px;
+        background: rgba(255, 255, 255, 0.14);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .cover-divider__accent {
+        width: 108px;
+        height: 4px;
+        background: #e5484d;
+      }
+
+      /* Row 3: Large Supported Format Icons Strip */
+      .cover-formats {
+        margin-top: 38px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      .cover-format-icons {
+        display: inline-flex;
+        align-items: center;
+        gap: 36px;
+      }
+
+      .cover-fmt-icon {
+        width: 172px;
+        height: 172px;
+        object-fit: contain;
+        display: block;
+        filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.52));
+      }
+
+      /* Safe-zone guides toggled with ?guides=1 */
+      .safe-guides {
+        display: none;
+        position: absolute;
+        inset: 0;
+        z-index: 999;
+        pointer-events: none;
+      }
+      body.show-guides .safe-guides {
+        display: block;
+      }
+      .guide-1280 {
+        position: absolute;
+        left: 320px;
+        top: 180px;
+        width: 1280px;
+        height: 720px;
+        border: 2px dashed rgba(0, 220, 140, 0.85);
+      }
+      .guide-1x1 {
+        position: absolute;
+        left: 420px;
+        top: 0;
+        width: 1080px;
+        height: 1080px;
+        border: 2px dashed rgba(255, 190, 0, 0.85);
+      }
+      .guide-br {
+        position: absolute;
+        right: 24px;
+        bottom: 24px;
+        width: 240px;
+        height: 72px;
+        background: rgba(229, 72, 77, 0.3);
+        border: 2px solid #e5484d;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="cover-stage">
+      <div id="cover-glyphs" class="cover-glyphs"></div>
+      <div class="cover-frame"></div>
+
+      <main class="cover-stack">
+        <div class="cover-brand-row">
+          <div id="cover-logo" class="cover-brand-lockup"></div>
+          <span class="cover-brand-sep"></span>
+          <span class="cover-pill"><span class="cover-pill__dot"></span>流畅轻量 · 开源免费</span>
+        </div>
+
+        <div class="cover-title-block">
+          <div class="cover-title-line1">
+            <span class="cover-title-bar"></span>
+            <span>更好用的</span>
+          </div>
+          <h1 class="cover-title-line2">Windows 本地字体管理查看器</h1>
+        </div>
+
+        <div class="cover-divider">
+          <span class="cover-divider__accent"></span>
+        </div>
+
+        <div class="cover-formats">
+          <div class="cover-format-icons">
+            <img class="cover-fmt-icon" src="./assets/formats/ttf.png" alt="TTF" />
+            <img class="cover-fmt-icon" src="./assets/formats/otf.png" alt="OTF" />
+            <img class="cover-fmt-icon" src="./assets/formats/ttc.png" alt="TTC" />
+            <img class="cover-fmt-icon" src="./assets/formats/woff.png" alt="WOFF" />
+            <img class="cover-fmt-icon" src="./assets/formats/woff2.png" alt="WOFF2" />
+            <img class="cover-fmt-icon" src="./assets/formats/fnt.png" alt="FNT" />
+          </div>
+        </div>
+      </main>
+
+      <div class="safe-guides">
+        <div class="guide-1280"></div>
+        <div class="guide-1x1"></div>
+        <div class="guide-br"></div>
+      </div>
+    </div>
+
+    <script type="module">
+      import { FOX_LOGO_SVG } from "./ui-builders.js";
+
+      if (new URLSearchParams(location.search).get("guides") === "1") {
+        document.body.classList.add("show-guides");
+      }
+
+      document.getElementById("cover-logo").innerHTML = FOX_LOGO_SVG;
+
+      const GLYPH_MATRIX = [
+        [
+          { ch: "永", font: '300 50px "Source Han Serif SC", "MiSans", serif', a: 1.0 },
+          { ch: "Aa", font: '600 44px "Georgia", serif', a: 0.86 },
+          { ch: "한", font: '300 46px "Malgun Gothic", sans-serif', a: 0.74 },
+          { ch: "Ω", font: '400 46px "Georgia", "MiSans", serif', a: 0.92 },
+          { ch: "あ", font: '300 48px "Yu Gothic UI", "Meiryo", sans-serif', a: 0.8 },
+          { ch: "Ж", font: '400 44px "Georgia", "MiSans", serif', a: 0.7 },
+          { ch: "ع", font: '400 48px "Segoe UI", "Tahoma", sans-serif', a: 0.84 },
+          { ch: "Qq", font: '300 44px "MiSans", sans-serif', a: 0.74 },
+        ],
+        [
+          { ch: "Gg", font: '400 48px "Georgia", serif', a: 0.9 },
+          { ch: "字", font: '600 44px "MiSans", sans-serif', a: 0.76 },
+          { ch: "अ", font: '400 46px "Nirmala UI", sans-serif', a: 0.8 },
+          { ch: "ア", font: '300 46px "Yu Gothic UI", "Meiryo", sans-serif', a: 0.7 },
+          { ch: "Д", font: '300 44px "MiSans", sans-serif', a: 0.82 },
+          { ch: "글", font: '600 42px "Malgun Gothic", sans-serif', a: 0.74 },
+          { ch: "ß", font: '400 48px "Georgia", serif', a: 0.88 },
+          { ch: "韵", font: '300 48px "Source Han Serif SC", "MiSans", serif', a: 0.78 },
+        ],
+        [
+          { ch: "Δ", font: '300 46px "MiSans", sans-serif', a: 0.78 },
+          { ch: "書", font: '400 48px "Source Han Serif SC", "MiSans", serif', a: 0.95 },
+          { ch: "ก", font: '400 46px "Leelawadee UI", sans-serif', a: 0.76 },
+          { ch: "Rr", font: '600 44px "MiSans", sans-serif', a: 0.86 },
+          { ch: "빛", font: '300 46px "Malgun Gothic", sans-serif', a: 0.72 },
+          { ch: "ق", font: '400 48px "Segoe UI", "Tahoma", sans-serif', a: 0.82 },
+          { ch: "の", font: '300 48px "Yu Gothic UI", "Meiryo", sans-serif', a: 0.9 },
+          { ch: "Ф", font: '400 44px "Georgia", "MiSans", serif', a: 0.74 },
+        ],
+        [
+          { ch: "Æ", font: '400 46px "Georgia", serif', a: 0.86 },
+          { ch: "墨", font: '300 48px "MiSans", sans-serif', a: 0.76 },
+          { ch: "λ", font: '400 48px "Georgia", "MiSans", serif', a: 0.92 },
+          { ch: "カ", font: '600 42px "Yu Gothic UI", "Meiryo", sans-serif', a: 0.72 },
+          { ch: "क", font: '400 46px "Nirmala UI", sans-serif', a: 0.78 },
+          { ch: "가", font: '400 44px "Malgun Gothic", sans-serif', a: 0.84 },
+          { ch: "Я", font: '300 44px "MiSans", sans-serif', a: 0.72 },
+          { ch: "文", font: '600 46px "Source Han Serif SC", "MiSans", serif', a: 0.88 },
+        ],
+        [
+          { ch: "Σ", font: '400 46px "Georgia", "MiSans", serif', a: 0.8 },
+          { ch: "ن", font: '400 48px "Segoe UI", "Tahoma", sans-serif', a: 0.74 },
+          { ch: "明", font: '300 48px "MiSans", sans-serif', a: 0.92 },
+          { ch: "Œ", font: '400 46px "Georgia", serif', a: 0.74 },
+          { ch: "ข", font: '400 46px "Leelawadee UI", sans-serif', a: 0.82 },
+          { ch: "봄", font: '300 46px "Malgun Gothic", sans-serif', a: 0.76 },
+          { ch: "Б", font: '600 42px "MiSans", sans-serif', a: 0.74 },
+          { ch: "&", font: '400 50px "Georgia", serif', a: 0.94 },
+        ],
+      ];
+
+      async function initCover() {
+        if (document.fonts) await document.fonts.ready.catch(() => {});
+        const imgs = Array.from(document.querySelectorAll("img"));
+        await Promise.all(
+          imgs.map((im) =>
+            im.complete
+              ? im.decode
+                ? im.decode().catch(() => {})
+                : Promise.resolve()
+              : new Promise((res) => {
+                  im.addEventListener("load", () => (im.decode ? im.decode().then(res, res) : res()), { once: true });
+                  im.addEventListener("error", res, { once: true });
+                }),
+          ),
+        );
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 2080;
+        canvas.height = 1200;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(2, 2);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#ffffff";
+        const cellW = 1040 / 8;
+        const cellH = 600 / 5;
+        for (let r = 0; r < 5; r++) {
+          const ro = r % 2 === 1 ? cellW * 0.5 : 0;
+          const y = (r + 0.5) * cellH;
+          for (let c = 0; c < 8; c++) {
+            const it = GLYPH_MATRIX[r][c];
+            const x = (c + 0.5) * cellW + ro;
+            ctx.font = it.font;
+            ctx.globalAlpha = it.a;
+            ctx.fillText(it.ch, x, y);
+            if (x + cellW * 0.5 > 1040) ctx.fillText(it.ch, x - 1040, y);
+            else if (x - cellW * 0.5 < 0) ctx.fillText(it.ch, x + 1040, y);
+          }
+        }
+        document.getElementById("cover-glyphs").style.backgroundImage = `url("${canvas.toDataURL("image/png")}")`;
+        window.__coverReady = true;
+      }
+      initCover();
+    </script>
+  </body>
+</html>
